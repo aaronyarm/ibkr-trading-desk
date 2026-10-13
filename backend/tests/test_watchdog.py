@@ -224,7 +224,9 @@ def test_slow_chart_load_for_old_symbol_does_not_overwrite_new_one():
             gates[symbol] = asyncio.Event()
             await gates[symbol].wait()
             price = 350.0 if symbol == "GOOG" else 36.7
-            return [SimpleNamespace(close=price)], None
+            from app.bars import Bar
+
+            return [Bar(0, price, price, price, price, 1)], None
 
         broker._history = fake_history
         pane = broker.book.panes[0]
@@ -239,6 +241,9 @@ def test_slow_chart_load_for_old_symbol_does_not_overwrite_new_one():
         gates["GOOG"].set()
         await old
         assert pane.bars[0].close == 36.7
+        assert pane.symbol == "NVDL"
+        from app.book import last_bars
+        assert all(row["symbol"] == "NVDL" for row in last_bars(broker.book))
 
     _run(go())
 

@@ -4,7 +4,8 @@ function mergeBars(panes: Pane[], updates: LastBar[]): Pane[] {
   if (updates.length === 0) return panes;
   return panes.map((pane) => {
     const update = updates.find((item) => item.paneId === pane.id);
-    if (!update || pane.bars.length === 0) return pane;
+    // A bar for another symbol (a switch in flight) never lands on this chart.
+    if (!update || pane.bars.length === 0 || update.symbol !== pane.symbol) return pane;
     const last = pane.bars[pane.bars.length - 1];
     if (update.bar.time < last.time) return pane;
     const bars = pane.bars.slice();

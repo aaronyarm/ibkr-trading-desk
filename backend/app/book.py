@@ -79,6 +79,9 @@ class Pane:
     error: str = ""
     # Intraday panes can include pre- and post-market bars.
     ext: bool = False
+    # The symbol the bars belong to. During a symbol switch it still names the old one,
+    # so the page never draws one symbol's bars under another's name.
+    symbol: str = ""
 
 
 @dataclass
@@ -334,7 +337,7 @@ class FakeBroker:
                 self.ensure_quote(symbol)
         ext = self.store.pane_ext()
         self.book.panes = [
-            Pane(pane_id, bar_size, range_key, self.history(self.book.symbol, bar_size, range_key), ext=ext.get(pane_id, False))
+            Pane(pane_id, bar_size, range_key, self.history(self.book.symbol, bar_size, range_key), ext=ext.get(pane_id, False), symbol=self.book.symbol)
             for pane_id, bar_size, range_key in self.store.panes()
         ]
         self._paint_opening(self.book.symbol)
@@ -385,6 +388,7 @@ class FakeBroker:
         self.book.symbol = symbol
         for pane in self.book.panes:
             pane.bars = self.history(symbol, pane.bar_size, pane.range_key)
+            pane.symbol = symbol
             pane.error = ""
         self._paint_depth(symbol)
         self._paint_opening(symbol)
@@ -399,6 +403,7 @@ class FakeBroker:
         pane.bar_size = bar_size
         pane.range_key = range_key
         pane.bars = self.history(self.book.symbol, bar_size, range_key)
+        pane.symbol = self.book.symbol
         pane.error = ""
         self.store.save_pane(pane_id, bar_size, range_key)
 
@@ -894,6 +899,7 @@ def _pane_dict(pane: Pane) -> dict:
         "id": pane.id,
         "barSize": pane.bar_size,
         "range": pane.range_key,
+        "symbol": pane.symbol,
         "bars": [bar.as_dict() for bar in pane.bars],
         "error": pane.error,
         "ext": pane.ext,
@@ -904,7 +910,7 @@ def last_bars(book: Book) -> list[dict]:
     rows = []
     for pane in book.panes:
         if pane.bars:
-            rows.append({"paneId": pane.id, "bar": pane.bars[-1].as_dict()})
+            rows.append({"paneId": pane.id, "symbol": pane.symbol, "bar": pane.bars[-1].as_dict()})
     return rows
 
 

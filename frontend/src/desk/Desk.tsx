@@ -15,6 +15,7 @@ import { PositionCard, type TrailConfig } from "./PositionCard";
 import { BAR_SIZES, RANGES, type AuditEntry, type DeskState, type Pane, type Events, type NewsDetail, type Pending, type Preview, type Quote } from "./types";
 
 const DESK = import.meta.env.VITE_DESK ?? "127.0.0.1:8787";
+const NO_BARS: Pane["bars"] = [];
 const TOAST_MS = 4000;
 const ARM = new Set(["arm_trim", "arm_move"]);
 type Command = { id: number; type: "fit" | "in" | "out" | "hline" };
@@ -393,7 +394,8 @@ export function Desk(props: { popout?: string }) {
         symbol={state.symbol}
         barSize={pane.barSize}
         range={pane.range}
-        bars={pane.bars}
+        // Bars still from the previous symbol show as loading, never under the new name.
+        bars={pane.symbol === state.symbol ? pane.bars : NO_BARS}
         error={pane.error}
         ext={pane.ext}
         fitKey={fitKey}

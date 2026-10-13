@@ -151,6 +151,7 @@ export function ChartPane(props: Props) {
   const drag = useRef<{ id: string; origin: number; price: number } | null>(null);
   const signature = useRef("");
   const shown = useRef(0);
+  const settledRef = useRef<Bar | undefined>(undefined);
   const [hover, setHover] = useState<Hover>(null);
   const [flash, setFlash] = useState<number | null>(null);
   const overlays = useMemo(() => overlaysFor(props.barSize), [props.barSize]);
@@ -330,7 +331,10 @@ export function ChartPane(props: Props) {
     const nextSig = `${props.symbol}|${props.barSize}|${props.range}|${props.bars[0]?.time}`;
     const volumeColor = (bar: Bar) => (bar.close >= bar.open ? "rgba(46,189,133,0.35)" : "rgba(240,97,109,0.35)");
     const grew = props.bars.length - shown.current;
-    if (signature.current !== nextSig || grew < 0 || grew > 1) {
+    // The bar before the newest must be the one already drawn; if not, this is different data.
+    const settled = props.bars[props.bars.length - 1 - Math.max(grew, 0) - 1];
+    const same = !settled || (settledRef.current?.time === settled.time && settledRef.current?.close === settled.close);
+    if (signature.current !== nextSig || grew < 0 || grew > 1 || !same) {
       candles.setData(props.bars.map(candle));
       volumeRef.current?.setData(props.bars.map((bar) => ({ time: bar.time as UTCTimestamp, value: bar.volume, color: volumeColor(bar) })));
       for (const overlay of computed) {
@@ -339,6 +343,7 @@ export function ChartPane(props: Props) {
       if (signature.current !== nextSig) chart.timeScale().fitContent();
       signature.current = nextSig;
       shown.current = props.bars.length;
+      settledRef.current = props.bars[props.bars.length - 2];
       return;
     }
     const bar = props.bars[props.bars.length - 1];
@@ -350,6 +355,7 @@ export function ChartPane(props: Props) {
       if (last) overlayRef.current.get(overlay.key)?.update({ time: last.time as UTCTimestamp, value: last.value });
     }
     shown.current = props.bars.length;
+    settledRef.current = props.bars[props.bars.length - 2];
   }, [props.bars, props.symbol, props.barSize, props.range, computed]);
 
   // News markers: one per bar, sized by how many stories, coloured by Massive's sentiment.

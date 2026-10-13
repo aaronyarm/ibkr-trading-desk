@@ -66,6 +66,7 @@ export type Pane = {
   id: string;
   barSize: string;
   range: string;
+  symbol: string;
   bars: Bar[];
   error: string;
   ext: boolean;
@@ -85,7 +86,7 @@ export type Account = {
 
 export type DepthLevel = { price: number; size: number };
 export type Print = { time: string; price: number; size: number; side: "buy" | "sell" | "mid" };
-export type LastBar = { paneId: string; bar: Bar };
+export type LastBar = { paneId: string; symbol: string; bar: Bar };
 
 export type DeskState = {
   mode: "demo" | "paper" | "down";

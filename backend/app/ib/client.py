@@ -428,6 +428,7 @@ class IbBroker:
         except Exception as exc:
             if self._pane_gen.get(pane_id) == gen:
                 pane.bars = []
+                pane.symbol = symbol
                 pane.error = str(exc)
             return
         if self._pane_gen.get(pane_id) != gen or symbol != self.book.symbol:
@@ -439,6 +440,7 @@ class IbBroker:
                     pass
             return
         pane.bars = bars
+        pane.symbol = symbol
         pane.error = ""
         self._histories[pane_id] = handle
         if handle is not None:
