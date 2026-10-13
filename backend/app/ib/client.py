@@ -59,7 +59,10 @@ class IbBroker:
         self.book.lists = {
             name: [symbol for symbol in symbols if symbol] for name, symbols in store.lists().items()
         }
-        self.book.panes = [Pane(pane_id, bar_size, range_key) for pane_id, bar_size, range_key in store.panes()]
+        ext = store.pane_ext()
+        self.book.panes = [
+            Pane(pane_id, bar_size, range_key, ext=ext.get(pane_id, False)) for pane_id, bar_size, range_key in store.panes()
+        ]
         self.ready = False
         self.ib = None
         self.want = False
@@ -77,6 +80,8 @@ class IbBroker:
         self._daily_task: asyncio.Task | None = None
         self._daily_queue: list[str] = []
         self._or_key: tuple[str, object] | None = None
+        self.events = None
+        self._last_status: dict[int, str] = {}
 
     async def connect(self, host: str, port: int, client_id: int) -> None:
         assert_local_paper(host, port)
@@ -111,6 +116,7 @@ class IbBroker:
         self.ib.execDetailsEvent += self._on_exec
         self.ib.newOrderEvent += self._on_open
         self.ib.positionEvent += self._on_position
+        self.ib.commissionReportEvent += self._on_commission
         self.ib.accountValueEvent += self._on_account_value
         self.ib.accountSummaryEvent += self._on_account_value
 
@@ -312,10 +318,13 @@ class IbBroker:
         except Exception as exc:
             self.book.tape_error = str(exc)
 
-    async def set_pane(self, pane_id: str, bar_size: str, range_key: str) -> None:
+    async def set_pane(self, pane_id: str, bar_size: str, range_key: str, ext: bool | None = None) -> None:
         pane = next((item for item in self.book.panes if item.id == pane_id), None)
         if pane is None:
             raise DeskError("Unknown chart pane")
+        if ext is not None:
+            pane.ext = ext
+            self.store.set_pane_ext(pane_id, ext)
         previous = self._histories.pop(pane_id, None)
         if previous is not None and self.ib is not None:
             try:
@@ -326,7 +335,7 @@ class IbBroker:
         pane.range_key = range_key
         self.store.save_pane(pane_id, bar_size, range_key)
         try:
-            bars, handle = await self._history(self.book.symbol, bar_size, range_key)
+            bars, handle = await self._history(self.book.symbol, bar_size, range_key, pane.ext)
             pane.bars = bars
             pane.error = ""
             self._histories[pane_id] = handle
@@ -336,7 +345,7 @@ class IbBroker:
             pane.bars = []
             pane.error = str(exc)
 
-    async def _history(self, symbol: str, bar_size: str, range_key: str):
+    async def _history(self, symbol: str, bar_size: str, range_key: str, ext: bool = False):
         size, duration, aggregate = ib_history_params(bar_size, range_key)
         contract = await self._contract(symbol)
         handle = await self.ib.reqHistoricalDataAsync(
@@ -345,7 +354,8 @@ class IbBroker:
             durationStr=duration,
             barSizeSetting=size,
             whatToShow="TRADES",
-            useRTH=True,
+            # Extended hours only mean something on intraday bars.
+            useRTH=not (ext and bar_size not in {"1 day", "1 week", "1 month"}),
             formatDate=2,
             keepUpToDate=not aggregate,
         )
@@ -581,9 +591,32 @@ class IbBroker:
             self.book.realized = realized
         self.on_change()
 
+    def _emit(self, kind: str, symbol: str, ref, **data) -> None:
+        if self.events is not None:
+            self.events(kind, symbol, str(ref), **data)
+
     def _on_status(self, trade) -> None:
         self._take_trade(trade)
+        order_id = int(trade.order.orderId)
+        status = trade.orderStatus.status or ""
+        if self._last_status.get(order_id) != status:
+            self._last_status[order_id] = status
+            self._emit(
+                "status",
+                trade.contract.symbol,
+                order_id,
+                status=status,
+                filled=_num(trade.orderStatus.filled, 0),
+                remaining=_num(trade.orderStatus.remaining, 0),
+                why=getattr(trade.orderStatus, "whyHeld", "") or "",
+            )
         self.on_change()
+
+    def _on_commission(self, trade, fill, report) -> None:
+        # IB sends realized P&L with the commission report. Opening fills carry an unset value.
+        value = _num(getattr(report, "realizedPNL", None))
+        if value is not None and value != 0:
+            self._emit("realized", trade.contract.symbol, trade.order.orderId, value=round(value, 2))
 
     def _on_open(self, trade) -> None:
         self._take_trade(trade)
@@ -602,6 +635,16 @@ class IbBroker:
             ),
         )
         self.book.fills = self.book.fills[:40]
+        self._emit(
+            "fill",
+            trade.contract.symbol,
+            trade.order.orderId,
+            side=trade.order.action,
+            qty=int(float(execution.shares)),
+            price=float(execution.price),
+            exec_id=getattr(execution, "execId", ""),
+            label=trade.order.orderRef or "",
+        )
         self._take_trade(trade)
         self.on_change()
 
@@ -710,6 +753,8 @@ class IbBroker:
     def _on_disconnect(self) -> None:
         self.ready = False
         self.book.note = "Gateway disconnected. Orders are off until it syncs again."
+        if self.want:
+            self._emit("disconnect", "", "", status="Gateway dropped the connection")
         self._forget_streams()
         self._histories.clear()
         self._pnl = None
@@ -731,6 +776,7 @@ class IbBroker:
                     await self.sync()
                     await self.open_streams()
                     self.book.note = "Paper"
+                    self._emit("connect", "", "", status=f"Reconnected after {self._attempt} tries")
                     self._attempt = 0
                     self.on_change()
                     return

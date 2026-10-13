@@ -3,7 +3,7 @@ import { Splitter } from "./Splitter";
 import type { Account, DeskState, Fill, Position, Quote, WorkingOrder } from "./types";
 import { compact, money, num, orderPrice, pct, px, signed, tone } from "./format";
 
-export type DockTab = "news" | "positions" | "orders" | "fills" | "tape";
+export type DockTab = "news" | "positions" | "orders" | "fills" | "tape" | "log";
 type SortKey = "symbol" | "last" | "changePct" | "adr" | "rvol" | "fromHigh";
 
 const NEW_LIST = "__new__";
@@ -29,6 +29,7 @@ type Props = {
   setTab: (tab: DockTab) => void;
   news: ReactNode;
   newsCount: number;
+  log: ReactNode;
   onListsDrag: (delta: number) => void;
   onListsReset: () => void;
 };
@@ -60,6 +61,7 @@ export function BottomDock(props: Props) {
     orders: props.state.orders.length,
     fills: props.state.fills.length,
     tape: 0,
+    log: 0,
   };
 
   return (
@@ -163,7 +165,7 @@ export function BottomDock(props: Props) {
 
       <section className="table-wrap">
         <div className="tabs" role="tablist">
-          {(["news", "positions", "orders", "fills", "tape"] as DockTab[]).map((item) => (
+          {(["news", "positions", "orders", "fills", "tape", "log"] as DockTab[]).map((item) => (
             <button key={item} role="tab" aria-selected={tab === item} className={tab === item ? "on" : ""} onClick={() => setTab(item)}>
               {item}
               {counts[item] ? <span className="count">{counts[item]}</span> : null}
@@ -171,6 +173,7 @@ export function BottomDock(props: Props) {
           ))}
         </div>
         {tab === "news" ? props.news : null}
+        {tab === "log" ? props.log : null}
         {tab === "positions" ? <Positions rows={props.state.positions} active={props.state.symbol} onSymbol={props.onSymbol} /> : null}
         {tab === "orders" ? <Orders rows={props.state.orders} onSymbol={props.onSymbol} /> : null}
         {tab === "fills" ? <Fills rows={props.state.fills} /> : null}

@@ -16,6 +16,9 @@ DEFAULT_SETTINGS = {
     "max_shares": "10000",
     "max_notional": "50000",
     "confirm_orders": "0",
+    # Kill switch. 0 turns a limit off.
+    "max_loss_r": "3",
+    "max_losers": "0",
 }
 DEFAULT_LISTS = {
     "Markets": ["SPY", "QQQ", "IWM"],
@@ -27,7 +30,11 @@ class Store:
     def __init__(self, path: str = ":memory:"):
         if path != ":memory:":
             Path(path).parent.mkdir(parents=True, exist_ok=True)
+        self.path = path
         self.conn = sqlite3.connect(path, check_same_thread=False)
+        if path != ":memory:":
+            self.conn.execute("pragma journal_mode=wal")
+            self.conn.execute("pragma synchronous=normal")
         self.conn.execute("create table if not exists settings (key text primary key, value text)")
         self.conn.execute(
             """create table if not exists symbols (
@@ -38,6 +45,10 @@ class Store:
         self.conn.execute(
             "create table if not exists panes (id text primary key, bar_size text, range_key text)"
         )
+        # Extended hours per pane. Added after the first release, so older files gain the column here.
+        columns = {row[1] for row in self.conn.execute("pragma table_info(panes)")}
+        if "ext" not in columns:
+            self.conn.execute("alter table panes add column ext integer default 0")
         self.conn.execute(
             """create table if not exists trails (
                 symbol text primary key, mode text, length integer, mult real, ma_kind text
@@ -51,7 +62,7 @@ class Store:
         self.conn.execute(
             f"delete from panes where id not in ({','.join('?' * len(ids))})", ids
         )
-        self.conn.executemany("insert or ignore into panes values (?, ?, ?)", DEFAULT_PANES)
+        self.conn.executemany("insert or ignore into panes (id, bar_size, range_key) values (?, ?, ?)", DEFAULT_PANES)
         if self.conn.execute("select count(*) from symbols").fetchone()[0] == 0:
             rows = [
                 (name, symbol, index)
@@ -80,7 +91,7 @@ class Store:
 
     def save_pane(self, pane_id: str, bar_size: str, range_key: str) -> None:
         self.conn.execute(
-            """insert into panes values (?, ?, ?)
+            """insert into panes (id, bar_size, range_key) values (?, ?, ?)
                on conflict(id) do update set bar_size = excluded.bar_size, range_key = excluded.range_key""",
             (pane_id, bar_size, range_key),
         )
@@ -134,4 +145,11 @@ class Store:
 
     def delete_trail(self, symbol: str) -> None:
         self.conn.execute("delete from trails where symbol = ?", (symbol,))
+        self.conn.commit()
+
+    def pane_ext(self) -> dict[str, bool]:
+        return {pane_id: bool(ext) for pane_id, ext in self.conn.execute("select id, coalesce(ext, 0) from panes")}
+
+    def set_pane_ext(self, pane_id: str, ext: bool) -> None:
+        self.conn.execute("update panes set ext = ? where id = ?", (1 if ext else 0, pane_id))
         self.conn.commit()

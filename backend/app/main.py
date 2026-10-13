@@ -11,7 +11,7 @@ from pathlib import Path
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, PlainTextResponse
 
 from app.desk import Desk
 from app.errors import DeskError
@@ -61,6 +61,21 @@ async def state():
     return desk.state()
 
 
+@app.get("/api/audit")
+async def audit(limit: int = 300, kind: str | None = None, symbol: str | None = None):
+    return desk.audit.recent(limit, kind, symbol)
+
+
+@app.get("/api/audit.csv")
+async def audit_csv(day: str | None = None):
+    name = f"desk-audit-{day or 'all'}.csv"
+    return PlainTextResponse(
+        desk.audit.csv(day),
+        media_type="text/csv",
+        headers={"Content-Disposition": f'attachment; filename="{name}"'},
+    )
+
+
 @app.websocket("/ws")
 async def socket(ws: WebSocket):
     # Browsers do not apply CORS to WebSockets. Without this check any open web page
@@ -74,7 +89,7 @@ async def socket(ws: WebSocket):
     desk.sockets.add(ws)
     try:
         await ws.send_json(desk.state())
-        await ws.send_json(desk.news.payload(desk.state()["symbol"]))
+        await ws.send_text(await desk.news.payload_json(desk.state()["symbol"]))
         while True:
             raw = await ws.receive_text()
             try:

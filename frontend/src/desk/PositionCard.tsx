@@ -29,10 +29,13 @@ type Props = {
   preview: ReactNode;
   news: ReactNode;
   ready: boolean;
+  locked: string;
 };
 
 type KeyProps = {
   action: string;
+  // Entries stay off while the kill switch is on. Exits never do.
+  entry?: boolean;
   label: string;
   sub?: string;
   keys?: string;
@@ -47,8 +50,14 @@ const TRAIL_DEFAULTS: Record<TrailMode, { length: number; mult: number }> = {
   ma: { length: 20, mult: 0 },
 };
 
-const KeyContext = createContext<{ off: boolean; onAction: (action: string) => void; onHover: (action: string | null) => void }>({
+const KeyContext = createContext<{
+  off: boolean;
+  locked: string;
+  onAction: (action: string) => void;
+  onHover: (action: string | null) => void;
+}>({
   off: true,
+  locked: "",
   onAction: () => {},
   onHover: () => {},
 });
@@ -58,8 +67,8 @@ function Key(key: KeyProps) {
   return (
     <button
       className={`btn ${key.kind ?? ""}`}
-      title={key.title}
-      disabled={desk.off || key.disabled}
+      title={key.entry && desk.locked ? desk.locked : key.title}
+      disabled={desk.off || key.disabled || (key.entry && Boolean(desk.locked))}
       onClick={() => desk.onAction(key.action)}
       onMouseEnter={() => desk.onHover(key.action)}
       onMouseLeave={() => desk.onHover(null)}
@@ -87,7 +96,7 @@ export function PositionCard(props: Props) {
   if (props.trail) flags.push(<span key="tr" className="pill orh">Trailing · {trailName(props.trail)}</span>);
 
   return (
-    <KeyContext.Provider value={{ off, onAction: props.onAction, onHover: props.onHover }}>
+    <KeyContext.Provider value={{ off, locked: props.locked, onAction: props.onAction, onHover: props.onHover }}>
     <aside className="rail" id="position-card" tabIndex={-1}>
       <div className="preview-dock">{props.preview}</div>
       <div className="rail-section">
@@ -123,19 +132,20 @@ export function PositionCard(props: Props) {
 
 
       <div className="rail-section">
+        {props.locked ? <div className="lock-note">Entries locked for today. {props.locked}. Exits and stops still work.</div> : null}
         <div className="section-head">
           <h2>Breakout entry</h2>
           <span className="faint">1R = {money(props.rDollars)}</span>
         </div>
         <div className="grid-2">
-          <Key action="buy_orh_1" label="ORH 1 min" sub={props.openingRange.m1 ? `over ${px(props.openingRange.m1)}` : "range not set"} keys="F8" kind="orh" />
-          <Key action="buy_orh_5" label="ORH 5 min" sub={props.openingRange.m5 ? `over ${px(props.openingRange.m5)}` : "range not set"} keys="F9" kind="orh" />
+          <Key entry action="buy_orh_1" label="ORH 1 min" sub={props.openingRange.m1 ? `over ${px(props.openingRange.m1)}` : "range not set"} keys="F8" kind="orh" />
+          <Key entry action="buy_orh_5" label="ORH 5 min" sub={props.openingRange.m5 ? `over ${px(props.openingRange.m5)}` : "range not set"} keys="F9" kind="orh" />
         </div>
         <div className="grid-2" style={{ marginTop: 6 }}>
-          <Key action="buy_100_lod" label="$100 · low" keys="Ctrl+2" kind="buy" />
-          <Key action="buy_50_lod" label="$50 · low" keys="Ctrl+3" kind="buy" />
-          <Key action="buy_100_mid" label="$100 · mid" keys="Ctrl+Y" kind="buy" />
-          <Key action="buy_50_mid" label="$50 · mid" keys="F11" kind="buy" />
+          <Key entry action="buy_100_lod" label="$100 · low" keys="Ctrl+2" kind="buy" />
+          <Key entry action="buy_50_lod" label="$50 · low" keys="Ctrl+3" kind="buy" />
+          <Key entry action="buy_100_mid" label="$100 · mid" keys="Ctrl+Y" kind="buy" />
+          <Key entry action="buy_50_mid" label="$50 · mid" keys="F11" kind="buy" />
         </div>
       </div>
 
@@ -192,18 +202,23 @@ export function PositionCard(props: Props) {
             value={props.price}
             onChange={(event) => props.setPrice(event.target.value)}
           />
-          <button className={`btn ${props.side === "BUY" ? "buy" : "sell"}`} type="submit" disabled={off}>
+          <button
+            className={`btn ${props.side === "BUY" ? "buy" : "sell"}`}
+            type="submit"
+            disabled={off || (props.side === "BUY" && Boolean(props.locked))}
+            title={props.side === "BUY" && props.locked ? props.locked : undefined}
+          >
             {props.side === "BUY" ? "Buy" : "Sell"} {props.shares || 0} {props.symbol} {props.orderType === "STP" ? "stop" : props.orderType.toLowerCase()}
           </button>
         </form>
         <details style={{ marginTop: 8 }}>
           <summary className="faint" style={{ cursor: "pointer", fontSize: 12 }}>More keys</summary>
           <div className="grid-2" style={{ marginTop: 8 }}>
-            <Key action="buy" label="Buy · ask" kind="buy" />
-            <Key action="pyramid" label="Add · ask" kind="buy" disabled={flat} />
-            <Key action="buy_10" label="$10 · $1 stop" keys="Ctrl+P" kind="buy" />
-            <Key action="freeroll" label="Freeroll add" keys="Ctrl+=" kind="buy" disabled={flat} />
-            <Key action="test_open" label="Test at open" keys="F10" />
+            <Key entry action="buy" label="Buy · ask" kind="buy" />
+            <Key entry action="pyramid" label="Add · ask" kind="buy" disabled={flat} />
+            <Key entry action="buy_10" label="$10 · $1 stop" keys="Ctrl+P" kind="buy" />
+            <Key entry action="freeroll" label="Freeroll add" keys="Ctrl+=" kind="buy" disabled={flat} />
+            <Key entry action="test_open" label="Test at open" keys="F10" />
             <Key action="sell_50" label="50% · bid" kind="sell" disabled={flat} />
           </div>
         </details>

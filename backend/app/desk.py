@@ -21,6 +21,7 @@ from app.book import (
     make_view,
     plan_modify,
 )
+from app.audit import Audit, ny_day
 from app.errors import DeskError
 from app.hotkeys import Intent, Modify, Plan, build_manual, build_plan, round_px
 from app.ib.session import assert_local_paper
@@ -39,6 +40,8 @@ SETTING_FIELDS = {
     "rDollars": ("r_dollars", lambda value: value > 0),
     "maxShares": ("max_shares", lambda value: value >= 1),
     "maxNotional": ("max_notional", lambda value: value > 0),
+    "maxLossR": ("max_loss_r", lambda value: 0 <= value <= 100),
+    "maxLosers": ("max_losers", lambda value: 0 <= value <= 100),
 }
 
 
@@ -48,7 +51,10 @@ class Desk:
         # Tests build a Desk with no store and must never reach the network.
         self.news = news or NewsService(self.store.conn, key=None if store is not None else "")
         self._news_task: asyncio.Task | None = None
+        self.audit = Audit(self.store.conn, on_entry=self._stream_audit)
+        self._locked_day = ""
         self.fake = FakeBroker(self.store)
+        self.fake.events = self._broker_event
         self.ib = None
         self.mode = "demo"
         self.message = ""
@@ -71,9 +77,19 @@ class Desk:
             payload["message"] = self.message
         payload["type"] = "snapshot"
         payload["trails"] = self._trail_view(self._active().book)
+        payload["guard"] = self.guard()
         return payload
 
     async def submit(self, msg: dict) -> dict:
+        symbol = self._active().book.symbol
+        self.audit.log("request", self.mode, symbol, str(msg.get("id", "")), _describe_request(msg), request=_clean(msg))
+        try:
+            return await self._submit(msg)
+        except DeskError as exc:
+            self.audit.log("refused", self.mode, symbol, str(msg.get("id", "")), exc.message)
+            raise
+
+    async def _submit(self, msg: dict) -> dict:
         started = time.perf_counter()
         outbound: Plan | tuple | None = None
         ib = None
@@ -102,9 +118,13 @@ class Desk:
             else:
                 plan = self._plan(broker.book, msg)
                 fit_sells(broker.book, plan)
+                self._enforce_guard(plan)
+                lines = describe_plan(broker.book, plan)["lines"]
                 if paper:
                     outbound = plan
                 else:
+                    # Demo fills happen inside apply, so the send is logged first.
+                    self.audit.log("sent", self.mode, broker.book.symbol, str(msg.get("id", "")), "; ".join(lines), lines=lines)
                     broker.apply(plan, str(msg.get("id", "")))
         if outbound is not None:
             try:
@@ -116,10 +136,16 @@ class Desk:
                 raise
             except Exception as exc:
                 raise DeskError(f"The order did not reach IB. {exc}") from exc
-        elapsed = (time.perf_counter() - started) * 1_000_000
-        log.info("order %s %.0fus", msg.get("action") or msg.get("type"), elapsed)
-        await self.push_book()
-        return {"ok": True, "message": "Sent"}
+            elapsed = int((time.perf_counter() - started) * 1_000_000)
+            # Paper: logged only once IB took it, with the time from request to the socket write.
+            sent = [f"Cancel {outbound[1]}"] if isinstance(outbound, tuple) else describe_plan(ib.book, outbound)["lines"]
+            self.audit.log("sent", "paper", ib.book.symbol, str(msg.get("id", "")), "; ".join(sent), lines=sent, latency_us=elapsed)
+        else:
+            elapsed = int((time.perf_counter() - started) * 1_000_000)
+        log.info("order %s %dus", msg.get("action") or msg.get("type"), elapsed)
+        # The ack goes out now; the book follows on the next push.
+        self._on_ib()
+        return {"ok": True, "message": "Sent", "latencyUs": elapsed}
 
     async def preview(self, msg: dict) -> dict:
         """Plan an order without sending it. No id is used up and nothing changes."""
@@ -131,6 +157,7 @@ class Desk:
                 book = self._active().book
                 plan = self._plan(book, order)
                 fit_sells(book, plan)
+                self._enforce_guard(plan)
                 return {**reply, "ok": True, "message": "", **describe_plan(book, plan)}
         except DeskError as exc:
             return {**reply, "ok": False, "message": exc.message}
@@ -151,8 +178,12 @@ class Desk:
             await self._set_symbol(str(msg.get("symbol", "")))
             return
         if kind == "pane":
+            ext = msg.get("ext")
             await self._set_pane(
-                _required(msg, "paneId"), _required(msg, "barSize"), _required(msg, "range")
+                _required(msg, "paneId"),
+                _required(msg, "barSize"),
+                _required(msg, "range"),
+                None if ext is None else bool(ext),
             )
             return
         if kind == "watch":
@@ -188,6 +219,7 @@ class Desk:
             clean[key] = str(number)
         if "confirmOrders" in values:
             clean["confirm_orders"] = "1" if values["confirmOrders"] else "0"
+        self.audit.log("settings", self.mode, message=", ".join(f"{k}={v}" for k, v in clean.items()), values=clean)
         async with self.lock:
             for key, value in clean.items():
                 self.store.set_setting(key, value)
@@ -262,6 +294,15 @@ class Desk:
                     except DeskError:
                         continue
                 log.info("trail %s %s -> %s", symbol, stop.stop_price if stop else None, target)
+                self.audit.log(
+                    "trail",
+                    self.mode,
+                    symbol,
+                    stop.id if stop else "",
+                    f"{trail.mode} trail {stop.stop_price if stop else 'new'} -> {target}",
+                    old=stop.stop_price if stop else None,
+                    new=target,
+                )
                 changed = True
                 if self.mode == "paper":
                     moves.append(plan)
@@ -283,6 +324,7 @@ class Desk:
                 old.close()
                 self.mode = "down"
         broker = IbBroker(self.store, self._on_ib)
+        broker.events = self._broker_event
         try:
             await broker.connect(host, port, client_id)
         except DeskError:
@@ -295,6 +337,7 @@ class Desk:
             self.ib = broker
             self.mode = "paper"
             self.message = ""
+        self.audit.log("connect", "paper", message=f"Gateway {host}:{port} account {broker.book.account_id}", account=broker.book.account_id)
         await broker.open_streams()
         await self._send(self.state())
 
@@ -305,6 +348,7 @@ class Desk:
             self.ib = None
             self.mode = "down"
             self.message = "Disconnected. Orders are off until paper connects again."
+        self.audit.log("disconnect", "paper", message="Disconnected by the trader")
         await self._send(self.state())
 
     async def use_demo(self) -> None:
@@ -320,6 +364,7 @@ class Desk:
         if self.ib is not None:
             self.ib.close()
             self.ib = None
+        self.audit.close()
 
     async def run_ticks(self) -> None:
         while True:
@@ -353,7 +398,58 @@ class Desk:
         payload.pop("panes", None)
         payload["bars"] = last_bars(book)
         payload["trails"] = self._trail_view(book)
+        payload["guard"] = self.guard()
         return payload
+
+    def guard(self) -> dict:
+        """Kill switch state for the page. Entries lock for the rest of the New York day."""
+        book = self._active().book
+        account_r = 0.0
+        if book.r_dollars:
+            from app.book import _account
+
+            account_r = _account(book)["dayPnl"] / book.r_dollars
+        losers = self.audit.losing_trades(ny_day(), self.mode)
+        reason = ""
+        if book.max_loss_r and account_r <= -book.max_loss_r:
+            reason = f"Day is {account_r:.2f}R, past the {book.max_loss_r:g}R loss limit"
+        elif book.max_losers and losers >= book.max_losers:
+            reason = f"{losers} losing {'trade' if losers == 1 else 'trades'} today, the limit is {book.max_losers}"
+        if reason and self._locked_day != ny_day():
+            self._locked_day = ny_day()
+            self.audit.log("lock", self.mode, book.symbol, message=f"New entries locked. {reason}")
+        return {
+            "locked": bool(reason),
+            "reason": reason,
+            "dayR": round(account_r, 2),
+            "losers": losers,
+            "maxLossR": book.max_loss_r,
+            "maxLosers": book.max_losers,
+        }
+
+    def _enforce_guard(self, plan: Plan) -> None:
+        """Exits always pass. Anything that buys waits for tomorrow once a limit is hit."""
+        if not any(intent.side == "BUY" and intent.qty >= 1 for intent in plan.intents):
+            return
+        state = self.guard()
+        if state["locked"]:
+            raise DeskError(f"Entries are locked for today. {state['reason']}.")
+
+    def _broker_event(self, kind: str, symbol: str, ref: str, **data) -> None:
+        if kind == "fill":
+            message = f"{data.get('side')} {data.get('qty')} {symbol} @ {data.get('price')}"
+        elif kind == "realized":
+            message = f"Realized {data.get('value')}"
+        else:
+            message = str(data.get("status", ""))
+        self.audit.log(kind, self.mode, symbol, ref, message, **data)
+
+    def _stream_audit(self, entry: dict) -> None:
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        loop.create_task(self._send({"type": "audit", "entry": entry}))
 
     def _active(self):
         if self.mode == "paper" and self.ib is not None:
@@ -408,7 +504,7 @@ class Desk:
             await ib.reload_panes()
             ib.load_daily([symbol])
         await self._send(self.state())
-        await self._send(self.news.payload(symbol))
+        await self._send_raw(await self.news.payload_json(symbol))
         self._load_news(symbol, force=True)
 
     def _load_news(self, symbol: str, force: bool = False) -> None:
@@ -421,7 +517,7 @@ class Desk:
     async def _refresh_news(self, symbol: str, force: bool) -> None:
         changed = await self.news.refresh(symbol, force=force)
         if (changed or self.news.error) and symbol == self._active().book.symbol:
-            await self._send(self.news.payload(symbol))
+            await self._send_raw(await self.news.payload_json(symbol))
 
     async def run_news(self) -> None:
         """Keep the active symbol's news current. The service paces itself per symbol."""
@@ -438,17 +534,17 @@ class Desk:
             raise DeskError("News ids look wrong")
         return self.news.details(self._active().book.symbol, ids)
 
-    async def _set_pane(self, pane_id: str, bar_size: str, range_key: str) -> None:
+    async def _set_pane(self, pane_id: str, bar_size: str, range_key: str, ext: bool | None = None) -> None:
         if bar_size not in STEP_SECONDS or range_key not in RANGE_DAYS:
             raise DeskError("Unknown chart range")
         async with self.lock:
             if self.mode == "paper" and self.ib is not None:
                 broker = self.ib
             else:
-                self.fake.set_pane(pane_id, bar_size, range_key)
+                self.fake.set_pane(pane_id, bar_size, range_key, ext)
                 broker = None
         if broker is not None:
-            await broker.set_pane(pane_id, bar_size, range_key)
+            await broker.set_pane(pane_id, bar_size, range_key, ext)
         await self._send(self.state())
 
     async def _watch(self, msg: dict) -> None:
@@ -488,7 +584,9 @@ class Desk:
             log.exception("book push failed")
 
     async def _send(self, message: dict) -> None:
-        raw = json.dumps(message)
+        await self._send_raw(json.dumps(message))
+
+    async def _send_raw(self, raw: str) -> None:
         dead = []
         # Copy: a socket can join or leave while a send is awaited.
         for socket in list(self.sockets):
@@ -527,3 +625,20 @@ def _optional_int(value) -> int | None:
     if value is None or value == "":
         return None
     return int(_number(value, "Share size looks wrong"))
+
+
+def _clean(msg: dict) -> dict:
+    return {key: value for key, value in msg.items() if key in {"type", "action", "orderId", "price", "shares", "side", "qty", "orderType"}}
+
+
+def _describe_request(msg: dict) -> str:
+    kind = msg.get("type")
+    if kind == "order":
+        return f"Key {msg.get('action')}"
+    if kind == "manual":
+        return f"Ticket {msg.get('side')} {msg.get('qty')} {msg.get('orderType')} {msg.get('price') or ''}".strip()
+    if kind == "modify":
+        return f"Move {msg.get('orderId')} to {msg.get('price')}"
+    if kind == "cancel":
+        return f"Cancel {msg.get('orderId')}"
+    return str(kind)

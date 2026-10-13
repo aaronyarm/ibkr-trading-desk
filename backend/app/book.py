@@ -20,6 +20,8 @@ SETTINGS = (
     ("max_shares", "max_shares", lambda value: int(float(value))),
     ("max_notional", "max_notional", float),
     ("confirm_orders", "confirm_orders", lambda value: str(value) in {"1", "true", "True"}),
+    ("max_loss_r", "max_loss_r", float),
+    ("max_losers", "max_losers", lambda value: int(float(value))),
 )
 
 
@@ -73,6 +75,8 @@ class Pane:
     range_key: str
     bars: list[Bar] = field(default_factory=list)
     error: str = ""
+    # Intraday panes can include pre- and post-market bars.
+    ext: bool = False
 
 
 @dataclass
@@ -104,6 +108,8 @@ class Book:
     excess_override: float | None = None
     unreal_override: float | None = None
     confirm_orders: bool = False
+    max_loss_r: float = 3
+    max_losers: int = 0
     stats: dict[str, DailyStats] = field(default_factory=dict)
     daily: dict[str, list[Bar]] = field(default_factory=dict)
     or_high: dict[int, float] = field(default_factory=dict)
@@ -257,6 +263,8 @@ class FakeBroker:
         self.book = Book()
         load_settings(self.book, store)
         self.ready = True
+        # Set by the desk: events(kind, symbol, ref, **data) for the audit log.
+        self.events = None
         self._seq = 10
         self._rng = random.Random(7)
         self._cache: dict[tuple[str, str, str], list[Bar]] = {}
@@ -270,8 +278,9 @@ class FakeBroker:
         for _name, symbols in self.book.lists.items():
             for symbol in symbols:
                 self.ensure_quote(symbol)
+        ext = self.store.pane_ext()
         self.book.panes = [
-            Pane(pane_id, bar_size, range_key, self.history(self.book.symbol, bar_size, range_key))
+            Pane(pane_id, bar_size, range_key, self.history(self.book.symbol, bar_size, range_key), ext=ext.get(pane_id, False))
             for pane_id, bar_size, range_key in self.store.panes()
         ]
         self._paint_opening(self.book.symbol)
@@ -326,10 +335,13 @@ class FakeBroker:
         self._paint_depth(symbol)
         self._paint_opening(symbol)
 
-    def set_pane(self, pane_id: str, bar_size: str, range_key: str) -> None:
+    def set_pane(self, pane_id: str, bar_size: str, range_key: str, ext: bool | None = None) -> None:
         pane = next((item for item in self.book.panes if item.id == pane_id), None)
         if pane is None:
             raise DeskError("Unknown chart pane")
+        if ext is not None:
+            pane.ext = ext
+            self.store.set_pane_ext(pane_id, ext)
         pane.bar_size = bar_size
         pane.range_key = range_key
         pane.bars = self.history(self.book.symbol, bar_size, range_key)
@@ -476,7 +488,9 @@ class FakeBroker:
             position = self.book.positions.get(order.symbol)
             if position is None or order.qty > position.qty:
                 raise DeskError("Sell is larger than the long" if position else "No position to close")
-            self.book.realized += (price - position.avg) * order.qty
+            realized = (price - position.avg) * order.qty
+            self._emit("realized", order.symbol, order.id, value=round(realized, 2))
+            self.book.realized += realized
             self.book.cash += price * order.qty
             position.qty -= order.qty
             if position.qty == 0:
@@ -486,6 +500,7 @@ class FakeBroker:
             0,
             Fill(datetime.now().strftime("%H:%M:%S"), order.symbol, order.side, order.qty, price),
         )
+        self._emit("fill", order.symbol, order.id, side=order.side, qty=order.qty, price=price, label=order.label)
         self._cap_stops(order.symbol)
 
     def _work_resting(self) -> None:
@@ -523,6 +538,10 @@ class FakeBroker:
                     continue
             self._fill(order)
         self._drop_empty_stops()
+
+    def _emit(self, kind: str, symbol: str, ref: str, **data) -> None:
+        if self.events is not None:
+            self.events(kind, symbol, ref, **data)
 
     def _cap_stops(self, symbol: str) -> None:
         position = self.book.positions.get(symbol)
@@ -635,6 +654,8 @@ def public_state(book: Book, mode: str, ready: bool, message: str) -> dict:
             "maxShares": book.max_shares,
             "maxNotional": book.max_notional,
             "confirmOrders": book.confirm_orders,
+            "maxLossR": book.max_loss_r,
+            "maxLosers": book.max_losers,
         },
         "openingRange": {"m1": book.or_high.get(1), "m5": book.or_high.get(5)},
         "daily": _daily_dict(book.stats.get(book.symbol)),
@@ -791,6 +812,7 @@ def _pane_dict(pane: Pane) -> dict:
         "range": pane.range_key,
         "bars": [bar.as_dict() for bar in pane.bars],
         "error": pane.error,
+        "ext": pane.ext,
     }
 
 

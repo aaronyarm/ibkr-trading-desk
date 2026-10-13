@@ -138,6 +138,14 @@ def test_bad_numbers_become_desk_errors():
     _run(go())
 
 
+def _ack(ws):
+    # Pushes (audit lines, book updates) can arrive between a request and its ack.
+    while True:
+        message = ws.receive_json()
+        if message.get("type") == "ack":
+            return message
+
+
 def test_socket_refuses_foreign_origins_and_survives_bad_messages():
     from app import main
 
@@ -147,11 +155,12 @@ def test_socket_refuses_foreign_origins_and_survives_bad_messages():
             ws.receive_json()
     with client.websocket_connect("/ws", headers={"origin": "http://127.0.0.1:5173"}) as ws:
         assert ws.receive_json()["type"] == "snapshot"
-        assert ws.receive_json()["type"] == "events"
+        while ws.receive_json()["type"] != "events":
+            pass
         ws.send_text("not json")
-        assert ws.receive_json()["ok"] is False
+        assert _ack(ws)["ok"] is False
         ws.send_json({"type": "pane", "paneId": "d"})
-        reply = ws.receive_json()
+        reply = _ack(ws)
         assert reply["ok"] is False and "missing" in reply["message"]
 
 

@@ -532,3 +532,52 @@ button.link:hover { text-decoration: underline; }
   .btn { min-height: 44px; }
   .status { display: none; }
 }
+
+/* Kill switch */
+.lock-pill {
+  display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 600;
+  color: var(--down); background: var(--down-soft); border: 1px solid rgba(240, 97, 109, 0.45); white-space: nowrap;
+  animation: pulse-red 2.4s ease-in-out infinite;
+}
+@keyframes pulse-red { 0%, 100% { box-shadow: 0 0 0 0 rgba(240, 97, 109, 0); } 50% { box-shadow: 0 0 0 4px rgba(240, 97, 109, 0.12); } }
+.lock-note { margin: -2px 0 10px; padding: 8px 10px; border-radius: var(--radius-sm); background: var(--down-soft); color: #ffb3b9; font-size: 12px; border: 1px solid rgba(240, 97, 109, 0.3); }
+.dialog-section { display: grid; gap: 8px; padding-top: 12px; border-top: 1px solid var(--line); }
+.dialog-section .quiet { margin: 0; }
+
+/* Audit log */
+.log { display: flex; flex-direction: column; min-height: 0; }
+.log-table td { text-align: left; font-family: var(--sans); vertical-align: top; }
+.log-table td.mono { font-family: var(--mono); white-space: nowrap; }
+.log-table .log-message { white-space: normal; width: 100%; color: var(--text); font-size: 12px; }
+.kind { font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; padding: 1px 6px; border-radius: 4px; background: var(--raised); color: var(--muted); border: 1px solid var(--line-strong); }
+.kind.sent, .kind.connect { color: var(--accent); border-color: rgba(110, 155, 255, 0.4); }
+.kind.fill { color: var(--up); border-color: rgba(46, 189, 133, 0.4); }
+.kind.refused, .kind.lock, .kind.disconnect { color: var(--down); border-color: rgba(240, 97, 109, 0.4); }
+.kind.trail { color: var(--stop); border-color: rgba(232, 176, 74, 0.4); }
+.kind.realized { color: var(--orh); border-color: rgba(167, 139, 250, 0.4); }
+a.btn { text-decoration: none; color: inherit; }
+
+/* Timeframe menu */
+.tf { position: relative; }
+.tf-button {
+  display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 8px; border-radius: var(--radius-sm);
+  border: 1px solid transparent; background: transparent; font-size: 12px; white-space: nowrap;
+}
+.tf-button:hover, .tf-button.open { background: var(--hover); border-color: var(--line-strong); }
+.tf-button b { font-weight: 600; }
+.ext-badge { font-size: 9px; font-weight: 700; letter-spacing: 0.06em; color: var(--stop); border: 1px solid rgba(232, 176, 74, 0.45); border-radius: 3px; padding: 0 3px; }
+.tf-menu {
+  position: absolute; left: 0; top: calc(100% + 6px); z-index: 30; width: 300px; padding: 8px;
+  background: var(--raised); border: 1px solid var(--line-strong); border-radius: var(--radius); box-shadow: 0 18px 40px rgba(0, 0, 0, 0.5);
+  animation: rise 0.12s ease-out; display: grid; gap: 10px;
+}
+.tf-presets { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }
+.tf-presets button {
+  display: grid; gap: 1px; padding: 6px 4px; border-radius: var(--radius-sm); border: 1px solid var(--line); background: var(--bg); text-align: center;
+}
+.tf-presets button:hover { border-color: var(--faint); }
+.tf-presets button.on { border-color: var(--accent); background: var(--accent-soft); color: var(--text); }
+.tf-presets small { color: var(--faint); font-size: 10px; }
+.tf-custom { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.tf-ext.disabled { opacity: 0.5; cursor: default; }
+.latency { margin-left: 8px; font-family: var(--mono); font-size: 10px; color: var(--up); border: 1px solid rgba(46, 189, 133, 0.35); border-radius: 4px; padding: 0 4px; }

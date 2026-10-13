@@ -40,7 +40,34 @@ The desk also refuses a Gateway login whose account is not a paper account (`DU�
 - Watchlist columns: ADR %, RVOL and distance from the 52-week high. Click a header to sort.
 - Press ? for the full key list.
 
+## Kill switch
+
+Settings has two limits: the most you may lose in a day, in R, and the most losing trades in a day. A limit of 0 is off. Once either one is hit, every key or ticket that buys is refused until the next New York day, and the header says why. Sells, stops, cancels, flatten and panic always work.
+
+## Audit log
+
+Every order request, refusal, send, IB status change, fill, realized P&L, trail move, settings change and Gateway connect or drop goes into the `audit` table in `backend/data/desk.sqlite`. The Log tab shows it live; Export CSV downloads it (`/api/audit.csv?day=YYYY-MM-DD` for one day). Each paper send records the time from the request arriving to the order being written to IB.
+
+Logging never waits on the disk: an entry is appended in memory and a writer thread stores it within a quarter second. A hard crash can lose at most that last quarter second of log lines; it cannot slow or block an order.
+
+## Speed
+
+Run `.\.venv\Scripts\python -m tools.bench_orders` from `backend` to time the order path. On this machine, with a file-backed store: p50 0.08 ms, p99 0.17 ms from request to the book change. The only deliberate wait is on a sell that replaces a resting stop: the desk waits for IB to confirm the old stop is cancelled (it stops waiting as soon as IB confirms, at most 0.4 s), so the old stop and the new sell can never both fill into a short.
+
+## Paper smoke test
+
+With IB Gateway running in paper, from `backend`:
+
+```powershell
+.\.venv\Scripts\python -m tools.smoke_paper              # read only
+.\.venv\Scripts\python -m tools.smoke_paper --orders     # also places and cancels far-away 1-share orders
+```
+
+It uses client id 9 so it does not clash with a running desk, and refuses anything but a paper account.
+
 ## Layout
+
+The chart header shows the timeframe (for example `5m · 5D`); click it for presets (1m, 5m, 15m, 1h, D, W, M), any bar size and range, and Extended hours on intraday charts. Pre- and post-market bars draw dimmed. Charts re-fit when the layout changes.
 
 The buttons in the top bar switch between one chart, two side by side, or two stacked, and show or hide the order panel and the bottom panel. Drag any divider to resize: between the charts, the charts and the order panel, the charts and the bottom panel, and the watchlist. Double-click a divider to reset it. The ⤢ button on a chart, or a double-click on its header, shows only that chart. The layout is kept in this browser.
 

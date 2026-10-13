@@ -68,6 +68,7 @@ export type Pane = {
   range: string;
   bars: Bar[];
   error: string;
+  ext: boolean;
 };
 
 export type Account = {
@@ -110,6 +111,20 @@ export type DeskState = {
   daily: Daily;
   trails: Record<string, TrailState>;
   sparks: Record<string, number[]>;
+  guard: Guard;
+};
+
+export type Guard = { locked: boolean; reason: string; dayR: number; losers: number; maxLossR: number; maxLosers: number };
+
+export type AuditEntry = {
+  id: number;
+  ts: number;
+  mode: string;
+  kind: string;
+  symbol: string;
+  ref: string;
+  message: string;
+  data: Record<string, unknown>;
 };
 
 export type Sentiment = "positive" | "negative" | "neutral" | null;
@@ -123,6 +138,8 @@ export type Settings = {
   maxShares: number;
   maxNotional: number;
   confirmOrders: boolean;
+  maxLossR: number;
+  maxLosers: number;
 };
 
 export type Daily = {

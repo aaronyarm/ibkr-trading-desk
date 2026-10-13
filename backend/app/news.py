@@ -8,9 +8,11 @@ Earnings are not shown because this Massive plan has no earnings data.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import sqlite3
+import threading
 import time
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
@@ -77,8 +79,16 @@ def parse_article(row: dict, symbol: str) -> Article | None:
 
 
 class NewsStore:
+    """Its own connection when the desk uses a file, so news work can run off the event loop."""
+
     def __init__(self, conn: sqlite3.Connection):
+        path = next((row[2] for row in conn.execute("pragma database_list") if row[1] == "main"), "")
+        if path:
+            conn = sqlite3.connect(path, check_same_thread=False, timeout=5)
+            conn.execute("pragma journal_mode=wal")
+            conn.execute("pragma synchronous=normal")
         self.conn = conn
+        self.lock = threading.Lock()
         conn.execute(
             """create table if not exists news (
                 symbol text, id text, time integer, title text, publisher text, url text,
@@ -90,6 +100,10 @@ class NewsStore:
         conn.commit()
 
     def save(self, symbol: str, articles: list[Article]) -> None:
+        with self.lock:
+            self._save(symbol, articles)
+
+    def _save(self, symbol: str, articles: list[Article]) -> None:
         self.conn.executemany(
             "insert or replace into news values (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             [(symbol, a.id, a.time, a.title, a.publisher, a.url, a.sentiment, a.reason, a.tickers) for a in articles],
@@ -97,6 +111,10 @@ class NewsStore:
         self.conn.commit()
 
     def load(self, symbol: str, since: int) -> list[Article]:
+        with self.lock:
+            return self._load(symbol, since)
+
+    def _load(self, symbol: str, since: int) -> list[Article]:
         rows = self.conn.execute(
             "select id, time, title, publisher, url, sentiment, reason, tickers from news "
             "where symbol = ? and time >= ? order by time",
@@ -107,6 +125,10 @@ class NewsStore:
     def by_ids(self, symbol: str, ids: list[str]) -> list[Article]:
         if not ids:
             return []
+        with self.lock:
+            return self._by_ids(symbol, ids)
+
+    def _by_ids(self, symbol: str, ids: list[str]) -> list[Article]:
         marks = ",".join("?" * len(ids))
         rows = self.conn.execute(
             "select id, time, title, publisher, url, sentiment, reason, tickers from news "
@@ -116,10 +138,15 @@ class NewsStore:
         return [Article(*row) for row in rows]
 
     def meta(self, symbol: str) -> tuple[int | None, int | None]:
-        row = self.conn.execute("select oldest, newest from news_meta where symbol = ?", (symbol,)).fetchone()
+        with self.lock:
+            row = self.conn.execute("select oldest, newest from news_meta where symbol = ?", (symbol,)).fetchone()
         return (row[0], row[1]) if row else (None, None)
 
     def set_meta(self, symbol: str, oldest: int, newest: int) -> None:
+        with self.lock:
+            self._set_meta(symbol, oldest, newest)
+
+    def _set_meta(self, symbol: str, oldest: int, newest: int) -> None:
         self.conn.execute(
             "insert into news_meta values (?, ?, ?) on conflict(symbol) do update set oldest = excluded.oldest, newest = excluded.newest",
             (symbol, oldest, newest),
@@ -188,7 +215,7 @@ class NewsService:
                 return False
             self._checked[symbol] = time.time()
             floor = int((datetime.now(timezone.utc) - timedelta(days=BACKFILL_DAYS)).timestamp())
-            oldest, newest = self.store.meta(symbol)
+            oldest, newest = await asyncio.to_thread(self.store.meta, symbol)
             try:
                 if newest is None:
                     fresh, more = await self._pull(symbol, floor, None)
@@ -201,8 +228,8 @@ class NewsService:
                         older, more = await self._pull(symbol, floor, oldest)
                         fresh += older
                         oldest = min((a.time for a in older), default=floor) if more else floor
-                self.store.save(symbol, fresh)
-                self.store.set_meta(symbol, oldest if oldest is not None else floor, newest)
+                await asyncio.to_thread(self.store.save, symbol, fresh)
+                await asyncio.to_thread(self.store.set_meta, symbol, oldest if oldest is not None else floor, newest)
                 self.error = ""
                 return bool(fresh)
             except Exception as exc:
@@ -218,6 +245,10 @@ class NewsService:
         else:
             status = self.error
         return {"type": "events", "symbol": symbol, "status": status, "news": [a.brief() for a in articles]}
+
+    async def payload_json(self, symbol: str) -> str:
+        """The events message, read and encoded in a worker thread. NVDA alone is about 1.5 MB."""
+        return await asyncio.to_thread(lambda: json.dumps(self.payload(symbol)))
 
     def details(self, symbol: str, ids: list[str]) -> dict:
         return {

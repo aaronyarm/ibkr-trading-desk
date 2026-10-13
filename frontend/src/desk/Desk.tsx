@@ -5,13 +5,14 @@ import { ChartPane, type Goto } from "./ChartPane";
 import { DEFAULT_LAYOUT, LIMITS, clamp, loadLayout, saveLayout, useNarrow, type Layout } from "./layout";
 import { SENTIMENT_COLOR, ago } from "./news";
 import { NewsPanel, type NewsFocus } from "./NewsPanel";
+import { LogPanel } from "./LogPanel";
 import { Splitter } from "./Splitter";
 import { SymbolSearch } from "./SymbolSearch";
 import { KeysDialog, SettingsDialog } from "./Dialogs";
 import { money, num, pct, px, signed, tone } from "./format";
 import { IMMEDIATE, actionFor, chartFor } from "./keys";
 import { PositionCard, type TrailConfig } from "./PositionCard";
-import { BAR_SIZES, RANGES, type DeskState, type Events, type NewsDetail, type Pending, type Preview, type Quote } from "./types";
+import { BAR_SIZES, RANGES, type AuditEntry, type DeskState, type Events, type NewsDetail, type Pending, type Preview, type Quote } from "./types";
 
 const DESK = import.meta.env.VITE_DESK ?? "127.0.0.1:8787";
 const TOAST_MS = 4000;
@@ -46,6 +47,7 @@ export function Desk() {
   const [newsFocus, setNewsFocus] = useState<NewsFocus>(null);
   const [goto, setGoto] = useState<Goto>(null);
   const [flash, setFlash] = useState<"up" | "down" | null>(null);
+  const [audit, setAudit] = useState<AuditEntry[]>([]);
   const narrow = useNarrow();
   const chartsRef = useRef<HTMLDivElement>(null);
   const asked = useRef(new Set<string>());
@@ -120,6 +122,8 @@ export function Desk() {
         else if (message.type === "book") setState((current) => (current ? applyBook(current, message) : current));
         else if (message.type === "events") {
           if (message.symbol === shownSymbol.current || !shownSymbol.current) setEvents(message as Events);
+        } else if (message.type === "audit") {
+          setAudit((current) => [message.entry as AuditEntry, ...current].slice(0, 1000));
         } else if (message.type === "newsDetail") {
           setDetails((current) => {
             const next = new Map(current);
@@ -131,7 +135,10 @@ export function Desk() {
         } else if (message.type === "ack") {
           setPending((items) => items.filter((item) => item.id !== message.id));
           if (!message.ok && message.message) notify(message.message, "error");
-          else if (message.ok && message.message) notify(message.message === "Sent" ? "Order sent" : message.message, "ok");
+          else if (message.ok && message.message) {
+            const took = typeof message.latencyUs === "number" ? ` · ${(message.latencyUs / 1000).toFixed(2)} ms` : "";
+            notify(message.message === "Sent" ? `Order sent${took}` : message.message, "ok");
+          }
         }
       };
     };
@@ -139,6 +146,15 @@ export function Desk() {
       .then((response) => response.json())
       .then((payload: DeskState) => takeSnapshot(payload))
       .catch(() => notify("The desk service is not running.", "error"));
+    fetch(`http://${DESK}/api/audit?limit=500`)
+      .then((response) => response.json())
+      .then((rows: AuditEntry[]) =>
+        setAudit((current) => {
+          const seen = new Set(current.map((entry) => entry.id));
+          return [...current, ...rows.filter((entry) => !seen.has(entry.id))].sort((a, b) => b.id - a.id).slice(0, 1000);
+        }),
+      )
+      .catch(() => {});
     open();
     return () => {
       closed = true;
@@ -432,6 +448,12 @@ export function Desk() {
           </span>
         </div>
         <span className="spacer" />
+        {state.guard?.locked ? (
+          <span className="lock-pill" title={`${state.guard.reason}. Exits and stops still work.`}>
+            <Icon path="M7 11V8a5 5 0 0 1 10 0v3M5 11h14v10H5z" />
+            Entries locked
+          </span>
+        ) : null}
         <div className="layout-tools" role="group" aria-label="Layout">
           <button className={!narrow && layout.charts === 1 ? "on" : ""} onClick={() => setLayout((current) => ({ ...current, charts: 1, single: focused }))} title="One chart">
             <Icon path="M4 5h16v14H4z" />
@@ -514,6 +536,8 @@ export function Desk() {
                     range={pane.range}
                     bars={pane.bars}
                     error={pane.error}
+                    ext={pane.ext}
+                    fitKey={`${layout.charts}|${layout.dir}|${layout.railOpen}|${layout.dockOpen}|${shownPanes.length}`}
                     orders={orders}
                     avgCost={position?.avgCost ?? null}
                     openingRange={state.openingRange}
@@ -529,7 +553,7 @@ export function Desk() {
                     barSizes={BAR_SIZES}
                     ranges={RANGES}
                     onFocus={() => setFocused(pane.id)}
-                    onRange={(barSize, nextRange) => control({ type: "pane", paneId: pane.id, barSize, range: nextRange })}
+                    onRange={(barSize, nextRange, ext) => control({ type: "pane", paneId: pane.id, barSize, range: nextRange, ...(ext === undefined ? {} : { ext }) })}
                     onModify={(orderId, next) => {
                       setArmed(null);
                       send({ type: "modify", orderId, price: next });
@@ -603,6 +627,7 @@ export function Desk() {
               preview={previewCard}
               news={railNews}
               ready={ready}
+              locked={state.guard?.locked ? state.guard.reason : ""}
             />
           </>
         ) : null}
@@ -631,6 +656,7 @@ export function Desk() {
               if (next !== "news") setNewsFocus(null);
             }}
             newsCount={news.length}
+            log={<LogPanel entries={audit} exportUrl={`http://${DESK}/api/audit.csv`} onSymbol={(next) => control({ type: "symbol", symbol: next })} />}
             news={
               <NewsPanel
                 symbol={state.symbol}

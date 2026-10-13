@@ -32,7 +32,7 @@ def _daily(count=60, start=10.0, step=0.1) -> list[Bar]:
 
 def test_store_keeps_two_panes_and_drops_the_old_third():
     store = Store()
-    store.conn.execute("insert into panes values ('h', '4 hour', '6M')")
+    store.conn.execute("insert into panes (id, bar_size, range_key) values ('h', '4 hour', '6M')")
     store.conn.execute("update panes set bar_size = '1 min' where id = 'm'")
     store._seed()
     assert store.panes() == [("d", "1 day", "1Y"), ("m", "1 min", "5D")]

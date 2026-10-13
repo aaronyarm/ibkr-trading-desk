@@ -65,6 +65,8 @@ export function SettingsDialog(props: {
                 rDollars: Number(draft.rDollars),
                 maxShares: Number(draft.maxShares),
                 maxNotional: Number(draft.maxNotional),
+                maxLossR: Number(draft.maxLossR),
+                maxLosers: Number(draft.maxLosers),
                 confirmOrders: draft.confirmOrders,
               })
             }
@@ -79,6 +81,14 @@ export function SettingsDialog(props: {
         {field("accountSize", "Account size", "Risk buys stay under a quarter of it")}
         {field("maxShares", "Max shares", "Per buy order")}
         {field("maxNotional", "Max order value", "Per buy order, in dollars")}
+      </div>
+      <div className="dialog-section">
+        <span className="label">Kill switch</span>
+        <p className="quiet">Once a limit is hit, new entries stay off until tomorrow (New York time). Exits and stops always work.</p>
+        <div className="grid-2">
+          {field("maxLossR", "Max daily loss, in R", "0 turns it off")}
+          {field("maxLosers", "Max losing trades", "Per day. 0 turns it off")}
+        </div>
       </div>
       <label className="toggle">
         <input
@@ -101,6 +111,8 @@ function toDraft(settings: Settings) {
     rDollars: String(settings.rDollars),
     maxShares: String(settings.maxShares),
     maxNotional: String(settings.maxNotional),
+    maxLossR: String(settings.maxLossR ?? 0),
+    maxLosers: String(settings.maxLosers ?? 0),
     confirmOrders: settings.confirmOrders,
   };
 }

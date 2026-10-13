@@ -59,6 +59,8 @@ type Props = {
   range: string;
   bars: Bar[];
   error: string;
+  ext: boolean;
+  fitKey: string;
   orders: WorkingOrder[];
   avgCost: number | null;
   openingRange: { m1: number | null; m5: number | null };
@@ -72,7 +74,7 @@ type Props = {
   command: Command;
   goto: Goto;
   onFocus: () => void;
-  onRange: (barSize: string, range: string) => void;
+  onRange: (barSize: string, range: string, ext?: boolean) => void;
   onModify: (orderId: string, price: number) => void;
   onTrimClick: (price: number) => void;
   onDisarm: () => void;
@@ -196,6 +198,14 @@ export function ChartPane(props: Props) {
     [overlays, props.bars],
   );
 
+  // Pre- and post-market bars draw dimmed so the regular session stands out.
+  const candle = (bar: Bar) => {
+    const base = { time: bar.time as UTCTimestamp, open: bar.open, high: bar.high, low: bar.low, close: bar.close };
+    if (!intraday || inSession(bar.time)) return base;
+    const tint = bar.close >= bar.open ? "rgba(46,189,133,0.32)" : "rgba(240,97,109,0.32)";
+    return { ...base, color: tint, borderColor: tint, wickColor: tint };
+  };
+
   useEffect(() => {
     const chart = chartRef.current;
     const candles = candleRef.current;
@@ -204,7 +214,7 @@ export function ChartPane(props: Props) {
     const volumeColor = (bar: Bar) => (bar.close >= bar.open ? "rgba(46,189,133,0.35)" : "rgba(240,97,109,0.35)");
     const grew = props.bars.length - shown.current;
     if (signature.current !== nextSig || grew < 0 || grew > 1) {
-      candles.setData(props.bars.map((bar) => ({ time: bar.time as UTCTimestamp, open: bar.open, high: bar.high, low: bar.low, close: bar.close })));
+      candles.setData(props.bars.map(candle));
       volumeRef.current?.setData(props.bars.map((bar) => ({ time: bar.time as UTCTimestamp, value: bar.volume, color: volumeColor(bar) })));
       for (const overlay of computed) {
         overlayRef.current.get(overlay.key)?.setData(overlay.points.map((point) => ({ time: point.time as UTCTimestamp, value: point.value })));
@@ -216,7 +226,7 @@ export function ChartPane(props: Props) {
     }
     const bar = props.bars[props.bars.length - 1];
     const time = bar.time as UTCTimestamp;
-    candles.update({ time, open: bar.open, high: bar.high, low: bar.low, close: bar.close });
+    candles.update(candle(bar));
     volumeRef.current?.update({ time, value: bar.volume, color: volumeColor(bar) });
     for (const overlay of computed) {
       const last = overlay.points[overlay.points.length - 1];
@@ -270,6 +280,13 @@ export function ChartPane(props: Props) {
     const timer = window.setTimeout(() => setFlash(null), 2600);
     return () => window.clearTimeout(timer);
   }, [props.goto]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => chartRef.current?.timeScale().fitContent());
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [props.fitKey]);
 
   const orh1 = intraday ? props.openingRange.m1 : null;
   const orh5 = intraday ? props.openingRange.m5 : null;
@@ -396,16 +413,14 @@ export function ChartPane(props: Props) {
   return (
     <section className={`pane ${props.focused ? "focused" : ""}`} onPointerDown={props.onFocus}>
       <header className="pane-head" onDoubleClick={(event) => event.target === event.currentTarget && props.onMaximize()}>
-        <select aria-label="Bar size" value={props.barSize} onChange={(event) => props.onRange(event.target.value, props.range)}>
-          {props.barSizes.map((size) => (
-            <option key={size}>{size}</option>
-          ))}
-        </select>
-        <select aria-label="Range" value={props.range} onChange={(event) => props.onRange(props.barSize, event.target.value)}>
-          {props.ranges.map((range) => (
-            <option key={range}>{range}</option>
-          ))}
-        </select>
+        <TimeframeMenu
+          barSize={props.barSize}
+          range={props.range}
+          ext={props.ext}
+          barSizes={props.barSizes}
+          ranges={props.ranges}
+          onPick={props.onRange}
+        />
         {shownBar ? (
           <div className="ohlc num">
             <span>O <b>{px(shownBar.open)}</b></span>
@@ -552,6 +567,130 @@ function NewsMenu(props: { mode: NewsMode; count: number; total: number; onMode:
           ))}
           <li className="menu-foot">{props.total} stories in the last year</li>
         </ul>
+      ) : null}
+    </div>
+  );
+}
+
+const SESSION = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", hour: "numeric", minute: "numeric", hourCycle: "h23" });
+
+function inSession(stamp: number): boolean {
+  const [hour, minute] = SESSION.format(new Date(stamp * 1000)).split(":").map(Number);
+  const minutes = hour * 60 + minute;
+  return minutes >= 570 && minutes < 960;
+}
+
+const SHORT: Record<string, string> = {
+  "1 min": "1m",
+  "3 min": "3m",
+  "5 min": "5m",
+  "15 min": "15m",
+  "30 min": "30m",
+  "1 hour": "1h",
+  "4 hour": "4h",
+  "12 hour": "12h",
+  "1 day": "D",
+  "1 week": "W",
+  "1 month": "M",
+};
+
+const PRESETS: { label: string; barSize: string; range: string; hint: string }[] = [
+  { label: "1m", barSize: "1 min", range: "session", hint: "Today" },
+  { label: "5m", barSize: "5 min", range: "5D", hint: "5 days" },
+  { label: "15m", barSize: "15 min", range: "15D", hint: "15 days" },
+  { label: "1h", barSize: "1 hour", range: "1M", hint: "1 month" },
+  { label: "D", barSize: "1 day", range: "1Y", hint: "1 year" },
+  { label: "W", barSize: "1 week", range: "4Y", hint: "4 years" },
+  { label: "M", barSize: "1 month", range: "5Y", hint: "5 years" },
+];
+
+function TimeframeMenu(props: {
+  barSize: string;
+  range: string;
+  ext: boolean;
+  barSizes: string[];
+  ranges: string[];
+  onPick: (barSize: string, range: string, ext?: boolean) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  const intraday = !DAILY.includes(props.barSize);
+  useEffect(() => {
+    if (!open) return;
+    const close = (event: PointerEvent) => {
+      if (!box.current?.contains(event.target as Node)) setOpen(false);
+    };
+    const escape = (event: KeyboardEvent) => event.key === "Escape" && setOpen(false);
+    window.addEventListener("pointerdown", close);
+    window.addEventListener("keydown", escape);
+    return () => {
+      window.removeEventListener("pointerdown", close);
+      window.removeEventListener("keydown", escape);
+    };
+  }, [open]);
+
+  return (
+    <div className="tf" ref={box}>
+      <button className={`tf-button ${open ? "open" : ""}`} onClick={() => setOpen((value) => !value)} aria-haspopup="menu" aria-expanded={open}>
+        <b>{SHORT[props.barSize] ?? props.barSize}</b>
+        <span className="faint">· {props.range}</span>
+        {intraday && props.ext ? <span className="ext-badge">EXT</span> : null}
+        <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" aria-hidden="true">
+          <path d="m6 9 6 6 6-6" />
+        </svg>
+      </button>
+      {open ? (
+        <div className="tf-menu" role="menu">
+          <div className="tf-presets">
+            {PRESETS.map((preset) => {
+              const on = preset.barSize === props.barSize && preset.range === props.range;
+              return (
+                <button
+                  key={preset.label}
+                  className={on ? "on" : ""}
+                  onClick={() => {
+                    props.onPick(preset.barSize, preset.range);
+                    setOpen(false);
+                  }}
+                >
+                  <b>{preset.label}</b>
+                  <small>{preset.hint}</small>
+                </button>
+              );
+            })}
+          </div>
+          <div className="tf-custom">
+            <label className="field">
+              <span>Bars</span>
+              <select value={props.barSize} onChange={(event) => props.onPick(event.target.value, props.range)}>
+                {props.barSizes.map((size) => (
+                  <option key={size}>{size}</option>
+                ))}
+              </select>
+            </label>
+            <label className="field">
+              <span>Range</span>
+              <select value={props.range} onChange={(event) => props.onPick(props.barSize, event.target.value)}>
+                {props.ranges.map((range) => (
+                  <option key={range}>{range}</option>
+                ))}
+              </select>
+            </label>
+          </div>
+          <label className={`toggle tf-ext ${intraday ? "" : "disabled"}`}>
+            <input
+              type="checkbox"
+              checked={props.ext}
+              disabled={!intraday}
+              onChange={(event) => props.onPick(props.barSize, props.range, event.target.checked)}
+            />
+            <span>
+              Extended hours
+              <small>{intraday ? "Pre- and post-market bars, drawn dimmed" : "Intraday bars only"}</small>
+            </span>
+          </label>
+          <div className="menu-foot">F1 – F7 also switch the focused chart</div>
+        </div>
       ) : null}
     </div>
   );
