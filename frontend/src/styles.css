@@ -93,7 +93,7 @@ kbd {
 .charts.col { flex-direction: column; }
 .pane-slot { min-width: 220px; min-height: 160px; display: flex; }
 .pane-slot > .pane { flex: 1; }
-.bottom { display: grid; grid-template-columns: var(--lists, 420px) 6px minmax(0, 1fr) 270px; min-height: 0; background: var(--line); gap: 0; }
+.bottom { display: grid; grid-template-columns: var(--lists, 420px) 6px minmax(0, 1fr) 6px var(--account, 270px); min-height: 0; background: var(--line); gap: 0; }
 .bottom > * { background: var(--surface); min-height: 0; overflow: auto; }
 .bottom > .table-wrap { border-right: 1px solid var(--line); }
 
@@ -499,7 +499,7 @@ button.link:hover { text-decoration: underline; }
 /* Mobile */
 .chips, .tabbar { display: none; }
 @media (max-width: 1180px) {
-  .bottom { grid-template-columns: 340px minmax(0, 1fr) 240px; }
+  .bottom { grid-template-columns: var(--lists, 340px) 6px minmax(0, 1fr) 6px var(--account, 240px); }
   .quote-strip .cell.hide-md { display: none; }
 }
 @media (max-width: 1000px) {

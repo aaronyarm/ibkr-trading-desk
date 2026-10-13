@@ -14,7 +14,8 @@ import { CHART_ONLY, CHART_PRESETS, IMMEDIATE, bindingFor, keymap, lookup } from
 import { PositionCard, type TrailConfig } from "./PositionCard";
 import { BAR_SIZES, RANGES, type AuditEntry, type DeskState, type Pane, type Events, type NewsDetail, type Pending, type Preview, type Quote } from "./types";
 
-const DESK = import.meta.env.VITE_DESK ?? "127.0.0.1:8787";
+// The page and the API share a host. On this PC that is 127.0.0.1. Over Tailscale it is this PC's 100.x address.
+const DESK = import.meta.env.VITE_DESK ?? `${location.hostname}:8787`;
 const NO_BARS: Pane["bars"] = [];
 const TOAST_MS = 4000;
 const ARM = new Set(["arm_trim", "arm_move"]);
@@ -468,6 +469,7 @@ export function Desk(props: { popout?: string }) {
     "--rail": `${layout.rail}px`,
     "--dock": `${layout.dock}px`,
     "--lists": `${layout.lists}px`,
+    "--account": `${layout.account}px`,
   } as React.CSSProperties;
 
   return (
@@ -721,6 +723,8 @@ export function Desk(props: { popout?: string }) {
             onCancelAll={() => state.orders.forEach((order) => send({ type: "cancel", orderId: order.id }))}
             onListsDrag={(delta) => setLayout((current) => ({ ...current, lists: clamp(current.lists + delta, LIMITS.lists) }))}
             onListsReset={() => setLayout((current) => ({ ...current, lists: DEFAULT_LAYOUT.lists }))}
+            onAccountDrag={(delta) => setLayout((current) => ({ ...current, account: clamp(current.account - delta, LIMITS.account) }))}
+            onAccountReset={() => setLayout((current) => ({ ...current, account: DEFAULT_LAYOUT.account }))}
           />
         </>
       ) : null}

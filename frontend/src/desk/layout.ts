@@ -11,6 +11,7 @@ export type Layout = {
   rail: number;
   dock: number;
   lists: number;
+  account: number;
   railOpen: boolean;
   dockOpen: boolean;
   // News markers per chart pane id. A pane missing here shows all.
@@ -25,6 +26,7 @@ export const DEFAULT_LAYOUT: Layout = {
   rail: 356,
   dock: 236,
   lists: 470,
+  account: 270,
   railOpen: true,
   dockOpen: true,
   newsMode: {},
@@ -35,6 +37,7 @@ export const LIMITS = {
   rail: [280, 620],
   dock: [120, 560],
   lists: [280, 700],
+  account: [200, 560],
 } as const;
 
 const KEY = "desk.layout.v1";

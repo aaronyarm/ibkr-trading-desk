@@ -35,6 +35,8 @@ type Props = {
   log: ReactNode;
   onListsDrag: (delta: number) => void;
   onListsReset: () => void;
+  onAccountDrag: (delta: number) => void;
+  onAccountReset: () => void;
   onCancel: (id: string) => void;
   onCancelAll: () => void;
 };
@@ -219,6 +221,8 @@ export function BottomDock(props: Props) {
           {tab === "tape" ? <Tape state={props.state} /> : null}
         </div>
       </section>
+
+      <Splitter dir="x" label="Resize account" onDrag={props.onAccountDrag} onReset={props.onAccountReset} />
 
       <AccountPanel account={props.state.account} ready={props.ready} onFlatten={props.onFlatten} onPanic={props.onPanic} />
     </div>

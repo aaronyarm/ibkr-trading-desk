@@ -6,12 +6,14 @@ import asyncio
 import json
 import logging
 import os
+import subprocess
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, PlainTextResponse
+from fastapi.staticfiles import StaticFiles
 
 from app.desk import Desk
 from app.errors import DeskError
@@ -20,11 +22,38 @@ from app.store import Store
 log = logging.getLogger("desk")
 DATA = Path(__file__).resolve().parent.parent / "data" / "desk.sqlite"
 ORDER_TYPES = {"order", "manual", "modify", "cancel"}
+
+
+def _tailscale_origins() -> list[str]:
+    """Pages opened on this PC's tailnet address. Localhost stays allowed either way."""
+    hosts: list[str] = []
+    try:
+        ip = subprocess.check_output(["tailscale", "ip", "-4"], text=True, timeout=3).strip().split()
+        if ip:
+            hosts.append(ip[0])
+    except (OSError, subprocess.SubprocessError):
+        pass
+    try:
+        raw = subprocess.check_output(["tailscale", "status", "--json"], text=True, timeout=3)
+        name = json.loads(raw).get("Self", {}).get("DNSName", "").rstrip(".")
+        if name:
+            hosts.append(name)
+            short = name.split(".")[0]
+            if short and short not in hosts:
+                hosts.append(short)
+    except (OSError, subprocess.SubprocessError, json.JSONDecodeError):
+        pass
+    return [f"http://{host}:{port}" for host in hosts for port in (5173, 5174, 8787)]
+
+
 ORIGINS = [
     "http://127.0.0.1:5173",
     "http://localhost:5173",
     "http://127.0.0.1:5174",
     "http://localhost:5174",
+    "http://127.0.0.1:8787",
+    "http://localhost:8787",
+    *_tailscale_origins(),
     *filter(None, os.environ.get("DESK_ORIGINS", "").split(",")),
 ]
 desk = Desk(Store(str(DATA)))
@@ -129,3 +158,8 @@ async def _handle(message: dict) -> dict:
 @app.exception_handler(DeskError)
 async def desk_error(_request, exc: DeskError):
     return JSONResponse({"ok": False, "message": exc.message}, status_code=400)
+
+
+_PAGE = Path(__file__).resolve().parent.parent.parent / "frontend" / "dist"
+if _PAGE.is_dir():
+    app.mount("/", StaticFiles(directory=_PAGE, html=True), name="desk")
