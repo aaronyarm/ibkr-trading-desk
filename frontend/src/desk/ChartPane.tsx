@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ColorType,
   CrosshairMode,
@@ -7,15 +7,20 @@ import {
   type IChartApi,
   type IPriceLine,
   type ISeriesApi,
+  type SeriesMarker,
+  type Time,
   type UTCTimestamp,
 } from "lightweight-charts";
 import { ema, sma, vwap } from "./indicators";
-import type { Bar, WorkingOrder } from "./types";
-import { orderPrice, px, roundPx } from "./format";
+import { SENTIMENT_COLOR, bucketNews, bucketTone, newsTime, type Bucket } from "./news";
+import type { Bar, NewsBrief, NewsDetail, WorkingOrder } from "./types";
+import type { NewsMode } from "./layout";
+import { compact, orderPrice, px, roundPx } from "./format";
 
 type Command = { id: number; type: "fit" | "in" | "out" | "hline" } | null;
 type Point = { time: number; value: number };
 type Overlay = { key: string; label: string; color: string; calc: (bars: Bar[]) => Point[] };
+export type Goto = { id: number; time: number } | null;
 
 const C = {
   bg: "#0f131a",
@@ -30,6 +35,8 @@ const C = {
   avg: "#8592a6",
 };
 const DAILY = ["1 day", "1 week", "1 month"];
+// Daily bars are stamped at midnight UTC of their session date.
+const DAY_LABEL = new Intl.DateTimeFormat("en-US", { timeZone: "UTC", month: "short", day: "numeric" });
 
 function overlaysFor(barSize: string): Overlay[] {
   if (DAILY.includes(barSize)) {
@@ -56,17 +63,28 @@ type Props = {
   avgCost: number | null;
   openingRange: { m1: number | null; m5: number | null };
   trailLevel: number | null;
+  news: NewsBrief[];
+  newsMode: NewsMode;
+  details: Map<string, NewsDetail>;
   focused: boolean;
+  maximized: boolean;
   armed: "trim" | "move" | null;
   command: Command;
+  goto: Goto;
   onFocus: () => void;
   onRange: (barSize: string, range: string) => void;
   onModify: (orderId: string, price: number) => void;
   onTrimClick: (price: number) => void;
   onDisarm: () => void;
+  onNewsMode: (mode: NewsMode) => void;
+  onMaximize: () => void;
+  onNewsHover: (ids: string[]) => void;
+  onNewsOpen: (bucket: Bucket, label: string) => void;
   barSizes: string[];
   ranges: string[];
 };
+
+type Hover = { bar: Bar; bucket: Bucket | null; x: number; y: number } | null;
 
 function orderLine(order: WorkingOrder): { color: string; title: string } {
   if (order.side === "BUY" && order.type.startsWith("STP")) return { color: C.orh, title: "Buy stop" };
@@ -85,10 +103,11 @@ export function ChartPane(props: Props) {
   const drag = useRef<{ id: string; origin: number; price: number } | null>(null);
   const signature = useRef("");
   const shown = useRef(0);
+  const [hover, setHover] = useState<Hover>(null);
+  const [flash, setFlash] = useState<number | null>(null);
   const overlays = useMemo(() => overlaysFor(props.barSize), [props.barSize]);
   const intraday = !DAILY.includes(props.barSize);
 
-  // Orders arrive as a new array on every book push. Redraw lines only when one moves.
   const orderKey = useMemo(
     () => props.orders.map((order) => `${order.id}:${order.type}:${orderPrice(order)}:${order.active}`).join("|"),
     [props.orders],
@@ -96,25 +115,29 @@ export function ChartPane(props: Props) {
   const ordersRef = useRef(props.orders);
   ordersRef.current = props.orders;
 
+  // Bars by time for the crosshair legend, buckets of news by bar for markers and tooltips.
+  const byTime = useMemo(() => new Map(props.bars.map((bar) => [bar.time, bar])), [props.bars]);
+  const buckets = useMemo(
+    () => {
+      if (props.newsMode === "off") return new Map<number, Bucket>();
+      const shown = props.newsMode === "all" ? props.news : props.news.filter((item) => item.sentiment === props.newsMode);
+      return bucketNews(props.bars, shown, props.barSize);
+    },
+    [props.bars, props.news, props.barSize, props.newsMode],
+  );
+  const barLabel = (time: number) => (intraday ? newsTime(time) : DAY_LABEL.format(new Date(time * 1000)));
+  const live = useRef({ byTime, buckets, armed: props.armed, onNewsOpen: props.onNewsOpen, onNewsHover: props.onNewsHover, barLabel });
+  live.current = { byTime, buckets, armed: props.armed, onNewsOpen: props.onNewsOpen, onNewsHover: props.onNewsHover, barLabel };
+
   useEffect(() => {
     const el = plotRef.current;
     if (!el) return;
     const chart = createChart(el, {
       autoSize: true,
-      layout: {
-        background: { type: ColorType.Solid, color: C.bg },
-        textColor: C.text,
-        fontFamily: "Inter, system-ui, sans-serif",
-        fontSize: 11,
-      },
+      layout: { background: { type: ColorType.Solid, color: C.bg }, textColor: C.text, fontFamily: "Inter, system-ui, sans-serif", fontSize: 11 },
       grid: { vertLines: { color: C.grid }, horzLines: { color: C.grid } },
-      rightPriceScale: { borderColor: C.border, scaleMargins: { top: 0.08, bottom: 0.2 } },
-      timeScale: {
-        borderColor: C.border,
-        timeVisible: !DAILY.includes(props.barSize),
-        secondsVisible: false,
-        rightOffset: 4,
-      },
+      rightPriceScale: { borderColor: C.border, scaleMargins: { top: 0.1, bottom: 0.2 } },
+      timeScale: { borderColor: C.border, timeVisible: !DAILY.includes(props.barSize), secondsVisible: false, rightOffset: 4 },
       crosshair: {
         mode: CrosshairMode.Normal,
         vertLine: { color: "#566174", labelBackgroundColor: "#2b3442" },
@@ -134,17 +157,25 @@ export function ChartPane(props: Props) {
     overlayRef.current = new Map(
       overlays.map((overlay) => [
         overlay.key,
-        chart.addLineSeries({
-          color: overlay.color,
-          lineWidth: 1,
-          priceLineVisible: false,
-          lastValueVisible: false,
-          crosshairMarkerVisible: false,
-        }),
+        chart.addLineSeries({ color: overlay.color, lineWidth: 1, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false }),
       ]),
     );
-    chart.subscribeCrosshairMove((point) => {
-      cross.current = point.point ? candles.coordinateToPrice(point.point.y) : null;
+    chart.subscribeCrosshairMove((param) => {
+      cross.current = param.point ? candles.coordinateToPrice(param.point.y) : null;
+      const time = typeof param.time === "number" ? param.time : null;
+      const bar = time == null ? undefined : live.current.byTime.get(time);
+      if (!param.point || !bar) {
+        setHover(null);
+        return;
+      }
+      const bucket = live.current.buckets.get(bar.time) ?? null;
+      setHover({ bar, bucket, x: param.point.x, y: param.point.y });
+      if (bucket) live.current.onNewsHover(bucket.items.slice(0, 5).map((item) => item.id));
+    });
+    chart.subscribeClick((param) => {
+      if (live.current.armed || typeof param.time !== "number") return;
+      const bucket = live.current.buckets.get(param.time);
+      if (bucket) live.current.onNewsOpen(bucket, `${bucket.items.length} on ${live.current.barLabel(bucket.time)}`);
     });
     chartRef.current = chart;
     candleRef.current = candles;
@@ -173,23 +204,16 @@ export function ChartPane(props: Props) {
     const volumeColor = (bar: Bar) => (bar.close >= bar.open ? "rgba(46,189,133,0.35)" : "rgba(240,97,109,0.35)");
     const grew = props.bars.length - shown.current;
     if (signature.current !== nextSig || grew < 0 || grew > 1) {
-      candles.setData(
-        props.bars.map((bar) => ({ time: bar.time as UTCTimestamp, open: bar.open, high: bar.high, low: bar.low, close: bar.close })),
-      );
-      volumeRef.current?.setData(
-        props.bars.map((bar) => ({ time: bar.time as UTCTimestamp, value: bar.volume, color: volumeColor(bar) })),
-      );
+      candles.setData(props.bars.map((bar) => ({ time: bar.time as UTCTimestamp, open: bar.open, high: bar.high, low: bar.low, close: bar.close })));
+      volumeRef.current?.setData(props.bars.map((bar) => ({ time: bar.time as UTCTimestamp, value: bar.volume, color: volumeColor(bar) })));
       for (const overlay of computed) {
-        overlayRef.current.get(overlay.key)?.setData(
-          overlay.points.map((point) => ({ time: point.time as UTCTimestamp, value: point.value })),
-        );
+        overlayRef.current.get(overlay.key)?.setData(overlay.points.map((point) => ({ time: point.time as UTCTimestamp, value: point.value })));
       }
       if (signature.current !== nextSig) chart.timeScale().fitContent();
       signature.current = nextSig;
       shown.current = props.bars.length;
       return;
     }
-    // Same view: update or append the last bar and keep the trader's zoom.
     const bar = props.bars[props.bars.length - 1];
     const time = bar.time as UTCTimestamp;
     candles.update({ time, open: bar.open, high: bar.high, low: bar.low, close: bar.close });
@@ -200,6 +224,52 @@ export function ChartPane(props: Props) {
     }
     shown.current = props.bars.length;
   }, [props.bars, props.symbol, props.barSize, props.range, computed]);
+
+  // News markers: one per bar, sized by how many stories, coloured by Massive's sentiment.
+  const markerKey = useMemo(
+    () => [...buckets.values()].map((bucket) => `${bucket.time}:${bucket.items.length}:${bucketTone(bucket)}`).join("|") + `|${flash}`,
+    [buckets, flash],
+  );
+  useEffect(() => {
+    const candles = candleRef.current;
+    if (!candles) return;
+    const markers: SeriesMarker<Time>[] = [...buckets.values()]
+      .sort((a, b) => a.time - b.time)
+      .map((bucket) => {
+        const count = bucket.items.length;
+        return {
+          time: bucket.time as UTCTimestamp,
+          position: "aboveBar" as const,
+          shape: "circle" as const,
+          color: SENTIMENT_COLOR[bucketTone(bucket)],
+          // Small dots for a single story; the count shows once a bar has a cluster.
+          size: Math.min(1.8, 0.45 + Math.log2(count + 1) * 0.3),
+          text: count >= 3 ? String(count) : "",
+          id: `n${bucket.time}`,
+        };
+      });
+    if (flash != null) {
+      markers.push({ time: flash as UTCTimestamp, position: "belowBar", shape: "arrowUp", color: C.accent, size: 1.6, text: "" });
+      markers.sort((a, b) => (a.time as number) - (b.time as number));
+    }
+    candles.setMarkers(markers);
+  }, [markerKey, props.barSize]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Jump to a story picked in the news list, then point at its bar.
+  useEffect(() => {
+    const chart = chartRef.current;
+    if (!chart || !props.goto || props.bars.length === 0) return;
+    const target = bucketNews(props.bars, [{ id: "goto", time: props.goto.time, title: "", publisher: "", sentiment: null }], props.barSize);
+    const bar = [...target.keys()][0];
+    if (bar == null) return;
+    const index = props.bars.findIndex((item) => item.time === bar);
+    const range = chart.timeScale().getVisibleLogicalRange();
+    const span = range ? Math.max(30, range.to - range.from) : 80;
+    chart.timeScale().setVisibleLogicalRange({ from: index - span / 2, to: index + span / 2 });
+    setFlash(bar);
+    const timer = window.setTimeout(() => setFlash(null), 2600);
+    return () => window.clearTimeout(timer);
+  }, [props.goto]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const orh1 = intraday ? props.openingRange.m1 : null;
   const orh5 = intraday ? props.openingRange.m5 : null;
@@ -292,7 +362,7 @@ export function ChartPane(props: Props) {
 
   function onPointerMove(event: React.PointerEvent) {
     const plot = plotRef.current;
-    if (plot && !drag.current && !props.armed) plot.style.cursor = hitOrder(event) ? "ns-resize" : "";
+    if (plot && !drag.current && !props.armed) plot.style.cursor = hitOrder(event) ? "ns-resize" : hover?.bucket ? "pointer" : "";
     if (!drag.current) return;
     const price = priceAt(event);
     if (price == null) return;
@@ -304,8 +374,6 @@ export function ChartPane(props: Props) {
     const current = drag.current;
     drag.current = null;
     if (!current) return;
-    // Snap back to the working price. The book push after the modify moves it for real,
-    // and a refused modify leaves the line where the order actually rests.
     lines.current.get(current.id)?.applyOptions({ price: current.origin });
     if (Math.abs(current.price - current.origin) < 0.005) {
       props.onDisarm();
@@ -314,16 +382,20 @@ export function ChartPane(props: Props) {
     props.onModify(current.id, roundPx(current.price));
   }
 
-  const legend = computed.map((overlay) => ({
-    key: overlay.key,
-    label: overlay.label,
-    color: overlay.color,
-    value: overlay.points[overlay.points.length - 1]?.value,
-  }));
+  const shownBar = hover?.bar ?? props.bars[props.bars.length - 1];
+  const prevBar = shownBar ? props.bars[props.bars.findIndex((bar) => bar.time === shownBar.time) - 1] : undefined;
+  const change = shownBar && prevBar ? (shownBar.close / prevBar.close - 1) * 100 : null;
+  const hoverIndex = hover ? props.bars.findIndex((bar) => bar.time === hover.bar.time) : -1;
+  const overlayAt = (points: Point[]) => {
+    if (hoverIndex < 0) return points[points.length - 1]?.value;
+    const time = props.bars[hoverIndex].time;
+    return points.find((point) => point.time === time)?.value;
+  };
+  const newsCount = useMemo(() => [...buckets.values()].reduce((sum, bucket) => sum + bucket.items.length, 0), [buckets]);
 
   return (
     <section className={`pane ${props.focused ? "focused" : ""}`} onPointerDown={props.onFocus}>
-      <header className="pane-head">
+      <header className="pane-head" onDoubleClick={(event) => event.target === event.currentTarget && props.onMaximize()}>
         <select aria-label="Bar size" value={props.barSize} onChange={(event) => props.onRange(event.target.value, props.range)}>
           {props.barSizes.map((size) => (
             <option key={size}>{size}</option>
@@ -334,24 +406,153 @@ export function ChartPane(props: Props) {
             <option key={range}>{range}</option>
           ))}
         </select>
+        {shownBar ? (
+          <div className="ohlc num">
+            <span>O <b>{px(shownBar.open)}</b></span>
+            <span>H <b>{px(shownBar.high)}</b></span>
+            <span>L <b>{px(shownBar.low)}</b></span>
+            <span>C <b className={shownBar.close >= shownBar.open ? "up" : "down"}>{px(shownBar.close)}</b></span>
+            {change != null ? <span className={change >= 0 ? "up" : "down"}>{change >= 0 ? "+" : ""}{change.toFixed(2)}%</span> : null}
+            <span className="hide-sm">V <b>{compact(shownBar.volume)}</b></span>
+          </div>
+        ) : null}
         <div className="legend">
-          {legend.map((item) => (
-            <span key={item.key}>
-              <i style={{ background: item.color }} />
-              {item.label} <span className="num">{item.value == null ? "—" : px(item.value)}</span>
-            </span>
-          ))}
+          {computed.map((overlay) => {
+            const value = overlayAt(overlay.points);
+            return (
+              <span key={overlay.key}>
+                <i style={{ background: overlay.color }} />
+                {overlay.label} <span className="num">{value == null ? "—" : px(value)}</span>
+              </span>
+            );
+          })}
         </div>
+        <span className="spacer" />
         {props.error ? <span className="pane-error" title={props.error}>{props.error}</span> : null}
+        <NewsMenu mode={props.newsMode} count={newsCount} total={props.news.length} onMode={props.onNewsMode} />
+        <button className="icon-btn sm" onClick={props.onMaximize} title={props.maximized ? "Back to two charts" : "Only this chart"} aria-label="Maximize chart">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+            {props.maximized ? <path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5" /> : <path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" />}
+          </svg>
+        </button>
       </header>
-      <div
-        className={`plot ${props.armed ? "armed" : ""}`}
-        ref={plotRef}
-        onPointerDownCapture={onPointerDown}
-        onPointerMove={onPointerMove}
-        onPointerUp={onPointerUp}
-        onPointerCancel={onPointerUp}
-      />
+      <div className="plot-wrap">
+        <div
+          className={`plot ${props.armed ? "armed" : ""}`}
+          ref={plotRef}
+          onPointerDownCapture={onPointerDown}
+          onPointerMove={onPointerMove}
+          onPointerUp={onPointerUp}
+          onPointerCancel={onPointerUp}
+          onPointerLeave={() => setHover(null)}
+        />
+        {props.bars.length === 0 ? (
+          <div className="plot-empty">{props.error ? props.error : `Loading ${props.symbol} · ${props.barSize}…`}</div>
+        ) : null}
+        {hover?.bucket ? <NewsTip hover={hover} bucket={hover.bucket} details={props.details} width={plotRef.current?.clientWidth ?? 0} /> : null}
+      </div>
     </section>
+  );
+}
+
+function NewsTip(props: { hover: NonNullable<Hover>; bucket: Bucket; details: Map<string, NewsDetail>; width: number }) {
+  const { bucket } = props;
+  const items = bucket.items.slice(0, 5);
+  const left = props.hover.x + 340 > props.width ? Math.max(8, props.hover.x - 336) : props.hover.x + 16;
+  const lead = props.details.get(items[0].id);
+  return (
+    <div className="chart-tip" style={{ left, top: Math.max(8, props.hover.y - 40) }}>
+      <div className="tip-head">
+        <span>{bucket.items.length} {bucket.items.length === 1 ? "story" : "stories"}</span>
+        <span className="tip-counts">
+          {bucket.positive ? <span className="up">▲ {bucket.positive}</span> : null}
+          {bucket.negative ? <span className="down">▼ {bucket.negative}</span> : null}
+          {bucket.neutral ? <span className="flat">● {bucket.neutral}</span> : null}
+          {bucket.unscored ? <span className="faint">○ {bucket.unscored}</span> : null}
+        </span>
+      </div>
+      <ul>
+        {items.map((item) => (
+          <li key={item.id}>
+            <i style={{ background: SENTIMENT_COLOR[item.sentiment ?? "none"] }} />
+            <div>
+              <span className="tip-meta">{newsTime(item.time)} · {item.publisher}</span>
+              <span className="tip-title">{item.title}</span>
+            </div>
+          </li>
+        ))}
+      </ul>
+      {lead?.reason ? (
+        <p className="tip-reason">
+          <b>Massive on the latest story</b>
+          {lead.reason}
+        </p>
+      ) : null}
+      <div className="tip-foot">Click the bar to read {bucket.items.length > 5 ? `all ${bucket.items.length}` : "them"}</div>
+    </div>
+  );
+}
+
+const MODES: { mode: NewsMode; label: string; hint: string }[] = [
+  { mode: "all", label: "All news", hint: "Every story Massive tags" },
+  { mode: "positive", label: "Positive only", hint: "Massive scored positive" },
+  { mode: "negative", label: "Negative only", hint: "Massive scored negative" },
+  { mode: "off", label: "Hide markers", hint: "N toggles on the focused chart" },
+];
+
+function NewsMenu(props: { mode: NewsMode; count: number; total: number; onMode: (mode: NewsMode) => void }) {
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const close = (event: PointerEvent) => {
+      if (!box.current?.contains(event.target as Node)) setOpen(false);
+    };
+    window.addEventListener("pointerdown", close);
+    return () => window.removeEventListener("pointerdown", close);
+  }, [open]);
+  const on = props.mode !== "off";
+  const label = props.mode === "positive" ? "Positive" : props.mode === "negative" ? "Negative" : "News";
+  return (
+    <div className="news-menu" ref={box}>
+      <button
+        className={`chip-toggle ${on ? `on ${props.mode}` : ""}`}
+        onClick={() => setOpen((value) => !value)}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        title="News markers"
+      >
+        <span className="dot-news" /> {on ? label : "News off"}
+        {on && props.count ? <span className="faint"> {props.count}</span> : null}
+        <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" aria-hidden="true">
+          <path d="m6 9 6 6 6-6" />
+        </svg>
+      </button>
+      {open ? (
+        <ul className="menu" role="menu">
+          {MODES.map((item) => (
+            <li key={item.mode}>
+              <button
+                role="menuitemradio"
+                aria-checked={props.mode === item.mode}
+                className={props.mode === item.mode ? "on" : ""}
+                onClick={() => {
+                  props.onMode(item.mode);
+                  setOpen(false);
+                }}
+              >
+                <span className={`menu-dot ${item.mode}`} />
+                <span>
+                  {item.label}
+                  <small>{item.hint}</small>
+                </span>
+                {props.mode === item.mode ? <span className="check">✓</span> : null}
+              </button>
+            </li>
+          ))}
+          <li className="menu-foot">{props.total} stories in the last year</li>
+        </ul>
+      ) : null}
+    </div>
   );
 }

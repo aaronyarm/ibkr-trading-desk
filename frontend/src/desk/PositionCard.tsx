@@ -27,6 +27,7 @@ type Props = {
   onCancel: (id: string) => void;
   onTrail: (config: TrailConfig) => void;
   preview: ReactNode;
+  news: ReactNode;
   ready: boolean;
 };
 
@@ -117,6 +118,8 @@ export function PositionCard(props: Props) {
           <span>Spread <b>{props.quote ? px(props.quote.ask - props.quote.bid) : "—"}</b></span>
         </div>
       </div>
+
+      {props.news}
 
 
       <div className="rail-section">

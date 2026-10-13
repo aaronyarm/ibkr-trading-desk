@@ -109,7 +109,13 @@ export type DeskState = {
   openingRange: { m1: number | null; m5: number | null };
   daily: Daily;
   trails: Record<string, TrailState>;
+  sparks: Record<string, number[]>;
 };
+
+export type Sentiment = "positive" | "negative" | "neutral" | null;
+export type NewsBrief = { id: string; time: number; title: string; publisher: string; sentiment: Sentiment };
+export type NewsDetail = NewsBrief & { url: string; reason: string; tickers: string[] };
+export type Events = { symbol: string; status: string; news: NewsBrief[] };
 
 export type Settings = {
   accountSize: number;

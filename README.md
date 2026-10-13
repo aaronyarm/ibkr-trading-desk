@@ -40,6 +40,18 @@ The desk also refuses a Gateway login whose account is not a paper account (`DU�
 - Watchlist columns: ADR %, RVOL and distance from the 52-week high. Click a header to sort.
 - Press ? for the full key list.
 
+## Layout
+
+The buttons in the top bar switch between one chart, two side by side, or two stacked, and show or hide the order panel and the bottom panel. Drag any divider to resize: between the charts, the charts and the order panel, the charts and the bottom panel, and the watchlist. Double-click a divider to reset it. The ⤢ button on a chart, or a double-click on its header, shows only that chart. The layout is kept in this browser.
+
+## News
+
+Charts show news from Massive (`/v2/reference/news`). Set `MASSIVE_API_KEY` in the environment; on Windows the desk also reads it from your user environment variables. Each marker sits on the bar its stories came out in (or the next bar, when they came out while the market was closed). It is coloured by Massive's own sentiment for the ticker: green positive, red negative, grey neutral, amber when Massive scored the stories on that bar both ways, blue when it gave no score. Hover a bar for the headlines and Massive's reasoning. Click it to open those stories in the News tab, where each headline links to the article and jumps the chart to its bar.
+
+The News chip on each chart shows all stories, positive only, negative only, or hides the markers. N toggles markers on the focused chart.
+
+Earnings are not shown. Massive's earnings data is not on the current plan, and the desk does not guess dates.
+
 Chrome may keep Ctrl+1 – Ctrl+9 for switching tabs. If those hotkeys do nothing, open the desk in its own window: `chrome --app=http://127.0.0.1:5173`.
 
 ## Orders

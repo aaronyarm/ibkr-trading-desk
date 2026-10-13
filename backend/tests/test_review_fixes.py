@@ -147,6 +147,7 @@ def test_socket_refuses_foreign_origins_and_survives_bad_messages():
             ws.receive_json()
     with client.websocket_connect("/ws", headers={"origin": "http://127.0.0.1:5173"}) as ws:
         assert ws.receive_json()["type"] == "snapshot"
+        assert ws.receive_json()["type"] == "events"
         ws.send_text("not json")
         assert ws.receive_json()["ok"] is False
         ws.send_json({"type": "pane", "paneId": "d"})

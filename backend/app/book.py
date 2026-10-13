@@ -638,6 +638,11 @@ def public_state(book: Book, mode: str, ready: bool, message: str) -> dict:
         },
         "openingRange": {"m1": book.or_high.get(1), "m5": book.or_high.get(5)},
         "daily": _daily_dict(book.stats.get(book.symbol)),
+        "sparks": {
+            symbol: [bar.close for bar in book.daily.get(symbol, [])[-30:]]
+            for symbol in book.quotes
+            if book.daily.get(symbol)
+        },
     }
 
 

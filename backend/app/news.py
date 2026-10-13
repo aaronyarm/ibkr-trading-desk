@@ -1,0 +1,235 @@
+"""News from Massive (Polygon) /v2/reference/news, shown as it comes.
+
+Every article Massive tags with the ticker is kept. Nothing is inferred: sentiment and its
+reasoning are Massive's own per-ticker insight, and an article without one has none.
+Earnings are not shown because this Massive plan has no earnings data.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import sqlite3
+import time
+from dataclasses import asdict, dataclass
+from datetime import datetime, timedelta, timezone
+
+log = logging.getLogger("desk")
+BASE = "https://api.polygon.io"
+BACKFILL_DAYS = 400
+PAGES_PER_PULL = 6
+REFRESH_SECONDS = 120
+
+
+@dataclass
+class Article:
+    id: str
+    time: int
+    title: str
+    publisher: str
+    url: str
+    sentiment: str | None
+    reason: str
+    tickers: str
+
+    def brief(self) -> dict:
+        """What the chart needs for every article. Details load on demand."""
+        return {"id": self.id, "time": self.time, "title": self.title, "publisher": self.publisher, "sentiment": self.sentiment}
+
+    def full(self) -> dict:
+        data = asdict(self)
+        data["tickers"] = [item for item in self.tickers.split(",") if item]
+        return data
+
+
+def api_key() -> str:
+    """MASSIVE_API_KEY from the process, else from the Windows user environment."""
+    key = os.environ.get("MASSIVE_API_KEY", "").strip()
+    if key or os.name != "nt":
+        return key
+    try:
+        import winreg
+
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment") as handle:
+            return str(winreg.QueryValueEx(handle, "MASSIVE_API_KEY")[0]).strip()
+    except OSError:
+        return ""
+
+
+def parse_article(row: dict, symbol: str) -> Article | None:
+    try:
+        stamp = datetime.fromisoformat(str(row["published_utc"]).replace("Z", "+00:00"))
+    except (KeyError, ValueError):
+        return None
+    insight = next((item for item in row.get("insights") or [] if item.get("ticker") == symbol), None) or {}
+    sentiment = insight.get("sentiment")
+    return Article(
+        id=str(row.get("id") or row.get("article_url") or row.get("title")),
+        time=int(stamp.timestamp()),
+        title=str(row.get("title") or "").strip(),
+        publisher=str((row.get("publisher") or {}).get("name") or ""),
+        url=str(row.get("article_url") or ""),
+        sentiment=sentiment if sentiment in {"positive", "negative", "neutral"} else None,
+        reason=str(insight.get("sentiment_reasoning") or ""),
+        tickers=",".join(row.get("tickers") or []),
+    )
+
+
+class NewsStore:
+    def __init__(self, conn: sqlite3.Connection):
+        self.conn = conn
+        conn.execute(
+            """create table if not exists news (
+                symbol text, id text, time integer, title text, publisher text, url text,
+                sentiment text, reason text, tickers text, primary key (symbol, id)
+            )"""
+        )
+        conn.execute("create index if not exists news_time on news (symbol, time)")
+        conn.execute("create table if not exists news_meta (symbol text primary key, oldest integer, newest integer)")
+        conn.commit()
+
+    def save(self, symbol: str, articles: list[Article]) -> None:
+        self.conn.executemany(
+            "insert or replace into news values (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [(symbol, a.id, a.time, a.title, a.publisher, a.url, a.sentiment, a.reason, a.tickers) for a in articles],
+        )
+        self.conn.commit()
+
+    def load(self, symbol: str, since: int) -> list[Article]:
+        rows = self.conn.execute(
+            "select id, time, title, publisher, url, sentiment, reason, tickers from news "
+            "where symbol = ? and time >= ? order by time",
+            (symbol, since),
+        )
+        return [Article(*row) for row in rows]
+
+    def by_ids(self, symbol: str, ids: list[str]) -> list[Article]:
+        if not ids:
+            return []
+        marks = ",".join("?" * len(ids))
+        rows = self.conn.execute(
+            "select id, time, title, publisher, url, sentiment, reason, tickers from news "
+            f"where symbol = ? and id in ({marks}) order by time desc",
+            (symbol, *ids),
+        )
+        return [Article(*row) for row in rows]
+
+    def meta(self, symbol: str) -> tuple[int | None, int | None]:
+        row = self.conn.execute("select oldest, newest from news_meta where symbol = ?", (symbol,)).fetchone()
+        return (row[0], row[1]) if row else (None, None)
+
+    def set_meta(self, symbol: str, oldest: int, newest: int) -> None:
+        self.conn.execute(
+            "insert into news_meta values (?, ?, ?) on conflict(symbol) do update set oldest = excluded.oldest, newest = excluded.newest",
+            (symbol, oldest, newest),
+        )
+        self.conn.commit()
+
+
+class NewsService:
+    """Pulls new articles first, then walks back toward a year of history a few pages at a time."""
+
+    def __init__(self, conn: sqlite3.Connection, key: str | None = None):
+        self.store = NewsStore(conn)
+        self.key = api_key() if key is None else key
+        self.error = ""
+        self._client = None
+        self._locks: dict[str, asyncio.Lock] = {}
+        self._checked: dict[str, float] = {}
+
+    @property
+    def enabled(self) -> bool:
+        return bool(self.key)
+
+    async def _get(self, url: str, params: dict | None = None) -> dict:
+        import httpx
+
+        if self._client is None:
+            self._client = httpx.AsyncClient(timeout=20)
+        if params is None:
+            # next_url carries Massive's cursor in its query string. httpx would replace that
+            # query if params were passed, so the key is appended instead.
+            response = await self._client.get(f"{url}{'&' if '?' in url else '?'}apiKey={self.key}")
+        else:
+            response = await self._client.get(url, params={**params, "apiKey": self.key})
+        if response.status_code in {401, 403}:
+            raise RuntimeError("Massive refused the key for news")
+        response.raise_for_status()
+        return response.json()
+
+    async def _pull(self, symbol: str, after: int | None, before: int | None) -> tuple[list[Article], bool]:
+        """Newest first. Returns the articles and whether Massive has more beyond the page cap."""
+        params: dict = {"ticker": symbol, "limit": 1000, "order": "desc", "sort": "published_utc"}
+        if after is not None:
+            params["published_utc.gt"] = _iso(after)
+        if before is not None:
+            params["published_utc.lt"] = _iso(before)
+        url: str | None = f"{BASE}/v2/reference/news"
+        found: list[Article] = []
+        pages = 0
+        while url and pages < PAGES_PER_PULL:
+            body = await self._get(url, params)
+            pages += 1
+            for row in body.get("results") or []:
+                article = parse_article(row, symbol)
+                if article:
+                    found.append(article)
+            url, params = body.get("next_url"), None
+        return found, bool(url)
+
+    async def refresh(self, symbol: str, force: bool = False) -> bool:
+        """True when something new was stored."""
+        if not self.enabled:
+            return False
+        lock = self._locks.setdefault(symbol, asyncio.Lock())
+        async with lock:
+            if not force and time.time() - self._checked.get(symbol, 0) < REFRESH_SECONDS:
+                return False
+            self._checked[symbol] = time.time()
+            floor = int((datetime.now(timezone.utc) - timedelta(days=BACKFILL_DAYS)).timestamp())
+            oldest, newest = self.store.meta(symbol)
+            try:
+                if newest is None:
+                    fresh, more = await self._pull(symbol, floor, None)
+                    oldest = min((a.time for a in fresh), default=floor) if more else floor
+                    newest = max((a.time for a in fresh), default=floor)
+                else:
+                    fresh, _more = await self._pull(symbol, newest, None)
+                    newest = max([newest] + [a.time for a in fresh])
+                    if oldest is not None and oldest > floor:
+                        older, more = await self._pull(symbol, floor, oldest)
+                        fresh += older
+                        oldest = min((a.time for a in older), default=floor) if more else floor
+                self.store.save(symbol, fresh)
+                self.store.set_meta(symbol, oldest if oldest is not None else floor, newest)
+                self.error = ""
+                return bool(fresh)
+            except Exception as exc:
+                self.error = f"News did not load. {exc}"
+                log.warning("news for %s failed: %s", symbol, exc)
+                return False
+
+    def payload(self, symbol: str) -> dict:
+        since = int((datetime.now(timezone.utc) - timedelta(days=BACKFILL_DAYS)).timestamp())
+        articles = self.store.load(symbol, since)
+        if not self.enabled:
+            status = "Set MASSIVE_API_KEY to see news on the charts"
+        else:
+            status = self.error
+        return {"type": "events", "symbol": symbol, "status": status, "news": [a.brief() for a in articles]}
+
+    def details(self, symbol: str, ids: list[str]) -> dict:
+        return {
+            "type": "newsDetail",
+            "symbol": symbol,
+            "articles": [a.full() for a in self.store.by_ids(symbol, [str(i) for i in ids][:60])],
+        }
+
+    async def close(self) -> None:
+        if self._client is not None:
+            await self._client.aclose()
+
+
+def _iso(stamp: int) -> str:
+    return datetime.fromtimestamp(stamp, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")

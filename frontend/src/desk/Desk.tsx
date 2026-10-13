@@ -1,12 +1,17 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { applyBook, applyTick } from "./apply";
-import { BottomDock } from "./BottomDock";
-import { ChartPane } from "./ChartPane";
+import { BottomDock, type DockTab } from "./BottomDock";
+import { ChartPane, type Goto } from "./ChartPane";
+import { DEFAULT_LAYOUT, LIMITS, clamp, loadLayout, saveLayout, useNarrow, type Layout } from "./layout";
+import { SENTIMENT_COLOR, ago } from "./news";
+import { NewsPanel, type NewsFocus } from "./NewsPanel";
+import { Splitter } from "./Splitter";
+import { SymbolSearch } from "./SymbolSearch";
 import { KeysDialog, SettingsDialog } from "./Dialogs";
 import { money, num, pct, px, signed, tone } from "./format";
 import { IMMEDIATE, actionFor, chartFor } from "./keys";
 import { PositionCard, type TrailConfig } from "./PositionCard";
-import { BAR_SIZES, RANGES, type DeskState, type Pending, type Preview, type Quote } from "./types";
+import { BAR_SIZES, RANGES, type DeskState, type Events, type NewsDetail, type Pending, type Preview, type Quote } from "./types";
 
 const DESK = import.meta.env.VITE_DESK ?? "127.0.0.1:8787";
 const TOAST_MS = 4000;
@@ -34,6 +39,17 @@ export function Desk() {
   const [confirm, setConfirm] = useState<{ order: Order; label: string } | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [keysOpen, setKeysOpen] = useState(false);
+  const [layout, setLayout] = useState<Layout>(loadLayout);
+  const [events, setEvents] = useState<Events | null>(null);
+  const [details, setDetails] = useState<Map<string, NewsDetail>>(() => new Map());
+  const [dockTab, setDockTab] = useState<DockTab>("positions");
+  const [newsFocus, setNewsFocus] = useState<NewsFocus>(null);
+  const [goto, setGoto] = useState<Goto>(null);
+  const [flash, setFlash] = useState<"up" | "down" | null>(null);
+  const narrow = useNarrow();
+  const chartsRef = useRef<HTMLDivElement>(null);
+  const asked = useRef(new Set<string>());
+  const lastPrice = useRef<number | null>(null);
   const socket = useRef<WebSocket | null>(null);
   const shownSymbol = useRef("");
   const pendingRef = useRef<Pending[]>([]);
@@ -58,6 +74,20 @@ export function Desk() {
     setPrice(quote && quote.last > 0 ? String(quote.last) : "");
     setConfirm(null);
     setPreview(null);
+    setNewsFocus(null);
+    setGoto(null);
+    lastPrice.current = null;
+  }
+
+  useEffect(() => saveLayout(layout), [layout]);
+
+  // Fetch the reasoning and links for stories on screen, once each.
+  function requestDetails(ids: string[]) {
+    const wanted = ids.filter((id) => !asked.current.has(id));
+    if (!wanted.length) return;
+    wanted.forEach((id) => asked.current.add(id));
+    const ws = socket.current;
+    if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "newsDetail", ids: wanted }));
   }
 
   useEffect(() => {
@@ -88,7 +118,15 @@ export function Desk() {
         if (message.type === "snapshot") takeSnapshot(message as DeskState);
         else if (message.type === "tick") setState((current) => (current ? applyTick(current, message) : current));
         else if (message.type === "book") setState((current) => (current ? applyBook(current, message) : current));
-        else if (message.type === "preview") {
+        else if (message.type === "events") {
+          if (message.symbol === shownSymbol.current || !shownSymbol.current) setEvents(message as Events);
+        } else if (message.type === "newsDetail") {
+          setDetails((current) => {
+            const next = new Map(current);
+            for (const article of message.articles as NewsDetail[]) next.set(article.id, article);
+            return next;
+          });
+        } else if (message.type === "preview") {
           if (message.key === previewKey.current) setPreview(message as Preview);
         } else if (message.type === "ack") {
           setPending((items) => items.filter((item) => item.id !== message.id));
@@ -214,6 +252,14 @@ export function Desk() {
       setArmed(null);
       return;
     }
+    const typingNow = (event.target as HTMLElement | null)?.closest("input, select, textarea");
+    if ((event.key === "n" || event.key === "N") && !event.ctrlKey && !event.altKey && !event.metaKey && !typingNow) {
+      setLayout((current) => {
+        const now = current.newsMode[focused] ?? "all";
+        return { ...current, newsMode: { ...current.newsMode, [focused]: now === "off" ? "all" : "off" } };
+      });
+      return;
+    }
     if (event.key === "?" && !(event.target instanceof HTMLInputElement)) {
       setKeysOpen(true);
       return;
@@ -251,6 +297,17 @@ export function Desk() {
     return map;
   }, [state?.quotes]);
 
+  const lastQuote = state ? quotes.get(state.symbol)?.last : undefined;
+  useEffect(() => {
+    if (lastQuote == null) return;
+    const before = lastPrice.current;
+    lastPrice.current = lastQuote;
+    if (before == null || before === lastQuote) return;
+    setFlash(lastQuote > before ? "up" : "down");
+    const timer = window.setTimeout(() => setFlash(null), 450);
+    return () => window.clearTimeout(timer);
+  }, [lastQuote]);
+
   const allOrders = state?.orders;
   const symbol = state?.symbol;
   const orders = useMemo(() => (allOrders ?? []).filter((order) => order.symbol === symbol), [allOrders, symbol]);
@@ -258,10 +315,11 @@ export function Desk() {
   if (!state) {
     return (
       <main className="boot">
-        <div style={{ display: "grid", gap: 8, justifyItems: "center" }}>
+        <div className="boot-card">
           <div className="brand">
             <span className="brand-mark" /> Desk
           </div>
+          <div className="boot-bar" />
           <span>Opening the desk…</span>
         </div>
         <Toasts items={toasts} />
@@ -275,51 +333,92 @@ export function Desk() {
   const ready = state.ready && connected;
   const health = !connected || state.mode === "down" ? "bad" : state.ready ? "ok" : "warn";
   const statusText = !connected ? "Desk service offline" : state.message || state.note;
+  const news = events && events.symbol === state.symbol ? events.news : [];
+  const newsStatus = events && events.symbol === state.symbol ? events.status : "";
+  const paneIds = state.panes.map((pane) => pane.id);
+  const single = paneIds.includes(layout.single) ? layout.single : paneIds[paneIds.length - 1];
+  const shownPanes = narrow
+    ? state.panes.filter((pane) => pane.id === mobilePane)
+    : layout.charts === 1
+      ? state.panes.filter((pane) => pane.id === single)
+      : state.panes;
+  const range = quote && quote.high > quote.low ? Math.min(100, Math.max(0, ((quote.last - quote.low) / (quote.high - quote.low)) * 100)) : null;
+
+  function openNews(focus: NewsFocus) {
+    setNewsFocus(focus);
+    setDockTab("news");
+    setLayout((current) => ({ ...current, dockOpen: true }));
+    setTab("book");
+  }
 
   const previewCard =
     confirm || preview ? (
-      <PreviewCard
-        preview={preview}
-        confirming={Boolean(confirm)}
-        label={confirm?.label ?? preview?.action ?? ""}
-        onSend={sendConfirm}
-        onDrop={dropConfirm}
-      />
+      <PreviewCard preview={preview} confirming={Boolean(confirm)} label={confirm?.label ?? preview?.action ?? ""} onSend={sendConfirm} onDrop={dropConfirm} />
     ) : null;
 
+  const latest = news.slice(-3).reverse();
+  const today = news.filter((item) => Date.now() / 1000 - item.time < 86400).length;
+  const railNews = (
+    <div className="rail-section">
+      <div className="section-head">
+        <h2>News</h2>
+        <button className="link" onClick={() => openNews(null)}>
+          {news.length ? `All ${news.length}` : "Open"} →
+        </button>
+      </div>
+      {newsStatus ? <p className="quiet">{newsStatus}</p> : null}
+      {!newsStatus && latest.length === 0 ? <p className="quiet">No news for {state.symbol} from Massive yet.</p> : null}
+      {today ? <p className="quiet" style={{ marginTop: 0 }}>{today} {today === 1 ? "story" : "stories"} in the last 24 hours</p> : null}
+      <ul className="mini-news">
+        {latest.map((item) => (
+          <li key={item.id} onClick={() => setGoto({ id: Date.now(), time: item.time })} title="Show on the chart">
+            <i style={{ background: SENTIMENT_COLOR[item.sentiment ?? "none"] }} />
+            <span className="mini-title">{item.title}</span>
+            <span className="faint">{ago(item.time)}</span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+
+  const style = {
+    "--rail": `${layout.rail}px`,
+    "--dock": `${layout.dock}px`,
+    "--lists": `${layout.lists}px`,
+  } as React.CSSProperties;
+
   return (
-    <main className="desk" data-tab={tab} data-mobile-pane={mobilePane}>
+    <main
+      className={`desk ${layout.railOpen ? "" : "no-rail"} ${layout.dockOpen ? "" : "no-dock"}`}
+      data-tab={tab}
+      style={style}
+    >
       <header className="top">
         <div className="brand">
           <span className="brand-mark" />
           Desk
         </div>
         <span className={`mode ${state.mode}`}>{state.mode === "paper" ? "Paper" : state.mode === "down" ? "Offline" : "Demo"}</span>
-        <form
-          className="symbol-box"
-          onSubmit={(event) => {
-            event.preventDefault();
-            const next = String(new FormData(event.currentTarget).get("symbol") ?? "").trim();
-            if (next) control({ type: "symbol", symbol: next });
-            (document.activeElement as HTMLElement | null)?.blur();
-          }}
-        >
-          <input name="symbol" aria-label="Symbol" defaultValue={state.symbol} key={state.symbol} autoComplete="off" spellCheck={false} />
-        </form>
+        <SymbolSearch symbol={state.symbol} lists={state.lists} quotes={quotes} onPick={(next) => control({ type: "symbol", symbol: next })} />
         <div className="quote-strip">
-          <span className={`last ${tone(quote?.change)}`}>{quote ? px(quote.last) : "—"}</span>
-          <span className={`num ${tone(quote?.changePct)}`}>{quote ? pct(quote.changePct) : ""}</span>
-          <span className="cell">
-            <span>Bid</span>
-            <span className="num up">{quote ? px(quote.bid) : "—"}</span>
+          <span key={`${quote?.last}`} className={`last ${tone(quote?.change)} ${flash ? `flash-${flash}` : ""}`}>
+            {quote ? px(quote.last) : "—"}
           </span>
+          <span className={`num chg ${tone(quote?.changePct)}`}>{quote ? pct(quote.changePct) : ""}</span>
           <span className="cell">
-            <span>Ask</span>
-            <span className="num down">{quote ? px(quote.ask) : "—"}</span>
+            <span>Bid × Ask</span>
+            <span className="num">
+              <span className="up">{quote ? px(quote.bid) : "—"}</span> <span className="faint">×</span>{" "}
+              <span className="down">{quote ? px(quote.ask) : "—"}</span>
+            </span>
           </span>
-          <span className="cell hide-md">
-            <span>Range</span>
-            <span className="num">{quote ? `${px(quote.low)} – ${px(quote.high)}` : "—"}</span>
+          <span className="cell hide-md" title="Where the last sits in today's range">
+            <span>Day range</span>
+            <span className="range-bar">
+              <span className="num">{quote ? px(quote.low) : "—"}</span>
+              <span className="track">{range != null ? <i style={{ left: `${range}%` }} /> : null}</span>
+              <span className="num">{quote ? px(quote.high) : "—"}</span>
+            </span>
           </span>
           <span className="cell hide-md">
             <span>RVOL</span>
@@ -333,6 +432,24 @@ export function Desk() {
           </span>
         </div>
         <span className="spacer" />
+        <div className="layout-tools" role="group" aria-label="Layout">
+          <button className={!narrow && layout.charts === 1 ? "on" : ""} onClick={() => setLayout((current) => ({ ...current, charts: 1, single: focused }))} title="One chart">
+            <Icon path="M4 5h16v14H4z" />
+          </button>
+          <button className={!narrow && layout.charts === 2 && layout.dir === "row" ? "on" : ""} onClick={() => setLayout((current) => ({ ...current, charts: 2, dir: "row" }))} title="Two charts side by side">
+            <Icon path="M4 5h16v14H4zM12 5v14" />
+          </button>
+          <button className={!narrow && layout.charts === 2 && layout.dir === "col" ? "on" : ""} onClick={() => setLayout((current) => ({ ...current, charts: 2, dir: "col" }))} title="Two charts stacked">
+            <Icon path="M4 5h16v14H4zM4 12h16" />
+          </button>
+          <span className="tool-gap" />
+          <button className={layout.railOpen ? "on" : ""} onClick={() => setLayout((current) => ({ ...current, railOpen: !current.railOpen }))} title="Order panel">
+            <Icon path="M4 5h16v14H4zM15 5v14" />
+          </button>
+          <button className={layout.dockOpen ? "on" : ""} onClick={() => setLayout((current) => ({ ...current, dockOpen: !current.dockOpen }))} title="Bottom panel">
+            <Icon path="M4 5h16v14H4zM4 14h16" />
+          </button>
+        </div>
         <span className="status" title={statusText}>
           <span className={`dot ${health}`} />
           {statusText}
@@ -384,81 +501,153 @@ export function Desk() {
       </div>
 
       <div className="main">
-        <div className="charts">
-          {state.panes.map((pane) => (
-            <ChartPane
-              key={pane.id}
-              paneId={pane.id}
-              symbol={state.symbol}
-              barSize={pane.barSize}
-              range={pane.range}
-              bars={pane.bars}
-              error={pane.error}
-              orders={orders}
-              avgCost={position?.avgCost ?? null}
-              openingRange={state.openingRange}
-              trailLevel={position && trail ? trail.level : null}
-              focused={focused === pane.id}
-              armed={armed}
-              command={focused === pane.id ? command : null}
-              barSizes={BAR_SIZES}
-              ranges={RANGES}
-              onFocus={() => setFocused(pane.id)}
-              onRange={(barSize, range) => control({ type: "pane", paneId: pane.id, barSize, range })}
-              onModify={(orderId, next) => {
-                setArmed(null);
-                send({ type: "modify", orderId, price: next });
-              }}
-              onDisarm={() => setArmed(null)}
-              onTrimClick={(next) => {
-                setArmed(null);
-                setPrice(String(next));
-                place({ type: "order", action: "trim_at_click", price: next, shares: Number(shares) || null }, "Trim at click");
-              }}
-            />
-          ))}
+        <div className={`charts ${layout.dir}`} ref={chartsRef}>
+          {shownPanes.map((pane, index) => {
+            const first = index === 0 && shownPanes.length > 1;
+            return (
+              <Fragment key={pane.id}>
+                <div className="pane-slot" style={first ? { flex: `0 0 ${layout.split * 100}%` } : { flex: "1 1 0" }}>
+                  <ChartPane
+                    paneId={pane.id}
+                    symbol={state.symbol}
+                    barSize={pane.barSize}
+                    range={pane.range}
+                    bars={pane.bars}
+                    error={pane.error}
+                    orders={orders}
+                    avgCost={position?.avgCost ?? null}
+                    openingRange={state.openingRange}
+                    trailLevel={position && trail ? trail.level : null}
+                    news={news}
+                    newsMode={layout.newsMode[pane.id] ?? "all"}
+                    details={details}
+                    focused={focused === pane.id}
+                    maximized={shownPanes.length === 1 && !narrow}
+                    armed={armed}
+                    command={focused === pane.id ? command : null}
+                    goto={goto}
+                    barSizes={BAR_SIZES}
+                    ranges={RANGES}
+                    onFocus={() => setFocused(pane.id)}
+                    onRange={(barSize, nextRange) => control({ type: "pane", paneId: pane.id, barSize, range: nextRange })}
+                    onModify={(orderId, next) => {
+                      setArmed(null);
+                      send({ type: "modify", orderId, price: next });
+                    }}
+                    onDisarm={() => setArmed(null)}
+                    onTrimClick={(next) => {
+                      setArmed(null);
+                      setPrice(String(next));
+                      place({ type: "order", action: "trim_at_click", price: next, shares: Number(shares) || null }, "Trim at click");
+                    }}
+                    onNewsMode={(mode) => setLayout((current) => ({ ...current, newsMode: { ...current.newsMode, [pane.id]: mode } }))}
+                    onMaximize={() =>
+                      setLayout((current) =>
+                        current.charts === 2 ? { ...current, charts: 1, single: pane.id } : { ...current, charts: 2 },
+                      )
+                    }
+                    onNewsHover={requestDetails}
+                    onNewsOpen={(bucket, label) => openNews({ label, ids: bucket.items.map((item) => item.id) })}
+                  />
+                </div>
+                {first ? (
+                  <Splitter
+                    dir={layout.dir === "row" ? "x" : "y"}
+                    label="Resize charts"
+                    onDrag={(delta) => {
+                      const box = chartsRef.current;
+                      if (!box) return;
+                      const size = layout.dir === "row" ? box.clientWidth : box.clientHeight;
+                      setLayout((current) => ({ ...current, split: clamp(current.split + delta / size, LIMITS.split) }));
+                    }}
+                    onReset={() => setLayout((current) => ({ ...current, split: DEFAULT_LAYOUT.split }))}
+                  />
+                ) : null}
+              </Fragment>
+            );
+          })}
         </div>
-        <PositionCard
-          symbol={state.symbol}
-          quote={quote}
-          position={position}
-          orders={orders}
-          daily={state.daily}
-          openingRange={state.openingRange}
-          trail={trail}
-          rDollars={state.settings.rDollars}
-          shares={shares}
-          price={price}
-          side={side}
-          orderType={orderType}
-          setShares={setShares}
-          setPrice={setPrice}
-          setSide={setSide}
-          setOrderType={setOrderType}
-          onAction={act}
-          onHover={hover}
-          onManual={() =>
-            place(
-              { type: "manual", side, qty: Number(shares), orderType, price: orderType === "MKT" ? null : Number(price) || null },
-              "Ticket",
-            )
-          }
-          onCancel={(orderId) => send({ type: "cancel", orderId })}
-          onTrail={(config: TrailConfig) => control({ type: "trail", symbol: state.symbol, ...config })}
-          preview={previewCard}
-          ready={ready}
-        />
+        {layout.railOpen ? (
+          <>
+            <Splitter
+              dir="x"
+              label="Resize order panel"
+              className="rail-splitter"
+              onDrag={(delta) => setLayout((current) => ({ ...current, rail: clamp(current.rail - delta, LIMITS.rail) }))}
+              onReset={() => setLayout((current) => ({ ...current, rail: DEFAULT_LAYOUT.rail }))}
+            />
+            <PositionCard
+              symbol={state.symbol}
+              quote={quote}
+              position={position}
+              orders={orders}
+              daily={state.daily}
+              openingRange={state.openingRange}
+              trail={trail}
+              rDollars={state.settings.rDollars}
+              shares={shares}
+              price={price}
+              side={side}
+              orderType={orderType}
+              setShares={setShares}
+              setPrice={setPrice}
+              setSide={setSide}
+              setOrderType={setOrderType}
+              onAction={act}
+              onHover={hover}
+              onManual={() =>
+                place({ type: "manual", side, qty: Number(shares), orderType, price: orderType === "MKT" ? null : Number(price) || null }, "Ticket")
+              }
+              onCancel={(orderId) => send({ type: "cancel", orderId })}
+              onTrail={(config: TrailConfig) => control({ type: "trail", symbol: state.symbol, ...config })}
+              preview={previewCard}
+              news={railNews}
+              ready={ready}
+            />
+          </>
+        ) : null}
       </div>
 
-      <BottomDock
-        state={state}
-        quotes={quotes}
-        onSymbol={(next) => control({ type: "symbol", symbol: next })}
-        onWatch={(op, name, next) => control({ type: "watch", op, name, symbol: next })}
-        onFlatten={() => act("flatten")}
-        onPanic={() => act("panic")}
-        ready={ready}
-      />
+      {layout.dockOpen ? (
+        <>
+          <Splitter
+            dir="y"
+            label="Resize bottom panel"
+            className="dock-splitter"
+            onDrag={(delta) => setLayout((current) => ({ ...current, dock: clamp(current.dock - delta, LIMITS.dock) }))}
+            onReset={() => setLayout((current) => ({ ...current, dock: DEFAULT_LAYOUT.dock }))}
+          />
+          <BottomDock
+            state={state}
+            quotes={quotes}
+            onSymbol={(next) => control({ type: "symbol", symbol: next })}
+            onWatch={(op, name, next) => control({ type: "watch", op, name, symbol: next })}
+            onFlatten={() => act("flatten")}
+            onPanic={() => act("panic")}
+            ready={ready}
+            tab={dockTab}
+            setTab={(next) => {
+              setDockTab(next);
+              if (next !== "news") setNewsFocus(null);
+            }}
+            newsCount={news.length}
+            news={
+              <NewsPanel
+                symbol={state.symbol}
+                news={news}
+                status={newsStatus}
+                details={details}
+                focus={newsFocus}
+                onClearFocus={() => setNewsFocus(null)}
+                onGoto={(time) => setGoto({ id: Date.now(), time })}
+                onNeedDetails={requestDetails}
+              />
+            }
+            onListsDrag={(delta) => setLayout((current) => ({ ...current, lists: clamp(current.lists + delta, LIMITS.lists) }))}
+            onListsReset={() => setLayout((current) => ({ ...current, lists: DEFAULT_LAYOUT.lists }))}
+          />
+        </>
+      ) : null}
 
       <nav className="tabbar">
         {["chart", "position", "book", "account"].map((item) => (

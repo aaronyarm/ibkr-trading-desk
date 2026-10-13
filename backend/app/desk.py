@@ -24,6 +24,7 @@ from app.book import (
 from app.errors import DeskError
 from app.hotkeys import Intent, Modify, Plan, build_manual, build_plan, round_px
 from app.ib.session import assert_local_paper
+from app.news import NewsService
 from app.store import Store
 from app.trail import Trail, make_trail, next_stop, trail_level
 
@@ -42,8 +43,11 @@ SETTING_FIELDS = {
 
 
 class Desk:
-    def __init__(self, store: Store | None = None):
+    def __init__(self, store: Store | None = None, news: NewsService | None = None):
         self.store = store or Store(":memory:")
+        # Tests build a Desk with no store and must never reach the network.
+        self.news = news or NewsService(self.store.conn, key=None if store is not None else "")
+        self._news_task: asyncio.Task | None = None
         self.fake = FakeBroker(self.store)
         self.ib = None
         self.mode = "demo"
@@ -404,6 +408,35 @@ class Desk:
             await ib.reload_panes()
             ib.load_daily([symbol])
         await self._send(self.state())
+        await self._send(self.news.payload(symbol))
+        self._load_news(symbol, force=True)
+
+    def _load_news(self, symbol: str, force: bool = False) -> None:
+        if not self.news.enabled:
+            return
+        if self._news_task is not None and not self._news_task.done():
+            self._news_task.cancel()
+        self._news_task = asyncio.get_running_loop().create_task(self._refresh_news(symbol, force))
+
+    async def _refresh_news(self, symbol: str, force: bool) -> None:
+        changed = await self.news.refresh(symbol, force=force)
+        if (changed or self.news.error) and symbol == self._active().book.symbol:
+            await self._send(self.news.payload(symbol))
+
+    async def run_news(self) -> None:
+        """Keep the active symbol's news current. The service paces itself per symbol."""
+        while True:
+            try:
+                await self._refresh_news(self._active().book.symbol, force=False)
+            except Exception:
+                log.exception("news pass failed")
+            await asyncio.sleep(30)
+
+    def news_detail(self, msg: dict) -> dict:
+        ids = msg.get("ids") or []
+        if not isinstance(ids, list):
+            raise DeskError("News ids look wrong")
+        return self.news.details(self._active().book.symbol, ids)
 
     async def _set_pane(self, pane_id: str, bar_size: str, range_key: str) -> None:
         if bar_size not in STEP_SECONDS or range_key not in RANGE_DAYS:

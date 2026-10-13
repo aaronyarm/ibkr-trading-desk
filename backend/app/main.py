@@ -32,13 +32,18 @@ desk = Desk(Store(str(DATA)))
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    tasks = [asyncio.create_task(desk.run_ticks()), asyncio.create_task(desk.run_trails())]
+    tasks = [
+        asyncio.create_task(desk.run_ticks()),
+        asyncio.create_task(desk.run_trails()),
+        asyncio.create_task(desk.run_news()),
+    ]
     try:
         yield
     finally:
         for task in tasks:
             task.cancel()
         desk.shutdown()
+        await desk.news.close()
 
 
 app = FastAPI(lifespan=lifespan)
@@ -69,6 +74,7 @@ async def socket(ws: WebSocket):
     desk.sockets.add(ws)
     try:
         await ws.send_json(desk.state())
+        await ws.send_json(desk.news.payload(desk.state()["symbol"]))
         while True:
             raw = await ws.receive_text()
             try:
@@ -90,6 +96,8 @@ async def _handle(message: dict) -> dict:
     try:
         if message.get("type") == "preview":
             return await desk.preview(message)
+        if message.get("type") == "newsDetail":
+            return desk.news_detail(message)
         if message.get("type") in ORDER_TYPES:
             ack = await desk.submit(message)
             return {"type": "ack", "id": message_id, **ack}

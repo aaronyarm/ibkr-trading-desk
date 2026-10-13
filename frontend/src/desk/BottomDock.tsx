@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Splitter } from "./Splitter";
 import type { Account, DeskState, Fill, Position, Quote, WorkingOrder } from "./types";
 import { compact, money, num, orderPrice, pct, px, signed, tone } from "./format";
 
-type Tab = "positions" | "orders" | "fills" | "tape";
+export type DockTab = "news" | "positions" | "orders" | "fills" | "tape";
 type SortKey = "symbol" | "last" | "changePct" | "adr" | "rvol" | "fromHigh";
 
 const NEW_LIST = "__new__";
@@ -24,10 +25,16 @@ type Props = {
   onFlatten: () => void;
   onPanic: () => void;
   ready: boolean;
+  tab: DockTab;
+  setTab: (tab: DockTab) => void;
+  news: ReactNode;
+  newsCount: number;
+  onListsDrag: (delta: number) => void;
+  onListsReset: () => void;
 };
 
 export function BottomDock(props: Props) {
-  const [tab, setTab] = useState<Tab>("positions");
+  const { tab, setTab } = props;
   const [listName, setListName] = useState("Main");
   const [symbol, setSymbol] = useState("");
   const [sort, setSort] = useState<{ key: SortKey; dir: 1 | -1 }>({ key: "symbol", dir: 1 });
@@ -47,7 +54,8 @@ export function BottomDock(props: Props) {
     });
   }, [props.state.lists, shownList, props.quotes, sort]);
 
-  const counts: Record<Tab, number> = {
+  const counts: Record<DockTab, number> = {
+    news: props.newsCount,
     positions: props.state.positions.length,
     orders: props.state.orders.length,
     fills: props.state.fills.length,
@@ -104,7 +112,8 @@ export function BottomDock(props: Props) {
         <table>
           <thead>
             <tr>
-              {COLUMNS.map((column) => (
+              {COLUMNS.map((column) => [
+                column.key === "last" ? <th key="spark" aria-label="30 days" title="Last 30 daily closes" /> : null,
                 <th
                   key={column.key}
                   title={column.title}
@@ -113,8 +122,8 @@ export function BottomDock(props: Props) {
                 >
                   {column.label}
                   {sort.key === column.key ? (sort.dir === 1 ? " ↑" : " ↓") : ""}
-                </th>
-              ))}
+                </th>,
+              ])}
               <th aria-label="Remove" />
             </tr>
           </thead>
@@ -122,6 +131,9 @@ export function BottomDock(props: Props) {
             {rows.map(({ symbol: item, quote }) => (
               <tr key={item} className={item === props.state.symbol ? "active" : ""} onClick={() => props.onSymbol(item)}>
                 <td>{item}</td>
+                <td className="spark-cell">
+                  <Spark values={props.state.sparks?.[item]} />
+                </td>
                 <td>{quote ? px(quote.last) : "—"}</td>
                 <td className={tone(quote?.changePct)}>{quote ? pct(quote.changePct) : "—"}</td>
                 <td>{num(quote?.adr, 1, "%")}</td>
@@ -147,15 +159,18 @@ export function BottomDock(props: Props) {
         {rows.length === 0 ? <p className="empty">Empty list. Add a symbol above.</p> : null}
       </section>
 
+      <Splitter dir="x" label="Resize watchlist" onDrag={props.onListsDrag} onReset={props.onListsReset} />
+
       <section className="table-wrap">
         <div className="tabs" role="tablist">
-          {(["positions", "orders", "fills", "tape"] as Tab[]).map((item) => (
+          {(["news", "positions", "orders", "fills", "tape"] as DockTab[]).map((item) => (
             <button key={item} role="tab" aria-selected={tab === item} className={tab === item ? "on" : ""} onClick={() => setTab(item)}>
               {item}
               {counts[item] ? <span className="count">{counts[item]}</span> : null}
             </button>
           ))}
         </div>
+        {tab === "news" ? props.news : null}
         {tab === "positions" ? <Positions rows={props.state.positions} active={props.state.symbol} onSymbol={props.onSymbol} /> : null}
         {tab === "orders" ? <Orders rows={props.state.orders} onSymbol={props.onSymbol} /> : null}
         {tab === "fills" ? <Fills rows={props.state.fills} /> : null}
@@ -377,5 +392,24 @@ function Row(props: { label: string; value: string; tone?: string }) {
       <dt>{props.label}</dt>
       <dd className={props.tone}>{props.value}</dd>
     </div>
+  );
+}
+
+function Spark(props: { values: number[] | undefined }) {
+  const values = props.values;
+  if (!values || values.length < 2) return <span className="faint">—</span>;
+  const low = Math.min(...values);
+  const high = Math.max(...values);
+  const span = high - low || 1;
+  const width = 64;
+  const height = 18;
+  const points = values
+    .map((value, index) => `${((index / (values.length - 1)) * width).toFixed(1)},${(height - 2 - ((value - low) / span) * (height - 4)).toFixed(1)}`)
+    .join(" ");
+  const up = values[values.length - 1] >= values[0];
+  return (
+    <svg className="spark" width={width} height={height} viewBox={`0 0 ${width} ${height}`} aria-hidden="true">
+      <polyline points={points} fill="none" stroke={up ? "var(--up)" : "var(--down)"} strokeWidth="1.3" strokeLinejoin="round" />
+    </svg>
   );
 }
