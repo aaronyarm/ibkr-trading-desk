@@ -6,12 +6,21 @@ import random
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from app.bars import Bar, base_price, generate_bars
+from app.bars import Bar, DailyStats, base_price, daily_stats, generate_bars
 from app.errors import DeskError
 from app.hotkeys import Intent, Modify, Plan, View, round_px
 from app.store import Store
 
 WORKING = {"Sending", "Submitted", "PreSubmitted", "PendingSubmit", "ApiPending", "PendingCancel"}
+STOP_TYPES = {"STP", "STP LMT"}
+# Store key, Book attribute, parser. Each one is editable from the settings panel.
+SETTINGS = (
+    ("account_size", "account_size", float),
+    ("r_dollars", "r_dollars", float),
+    ("max_shares", "max_shares", lambda value: int(float(value))),
+    ("max_notional", "max_notional", float),
+    ("confirm_orders", "confirm_orders", lambda value: str(value) in {"1", "true", "True"}),
+)
 
 
 @dataclass
@@ -45,6 +54,7 @@ class Order:
     tif: str
     ref: str = ""
     label: str = ""
+    parent: str = ""
 
 
 @dataclass
@@ -93,6 +103,34 @@ class Book:
     buying_override: float | None = None
     excess_override: float | None = None
     unreal_override: float | None = None
+    confirm_orders: bool = False
+    stats: dict[str, DailyStats] = field(default_factory=dict)
+    daily: dict[str, list[Bar]] = field(default_factory=dict)
+    or_high: dict[int, float] = field(default_factory=dict)
+
+
+def load_settings(book: Book, store: Store) -> None:
+    for key, attr, parse in SETTINGS:
+        value = store.get_setting(key)
+        if value is not None:
+            setattr(book, attr, parse(value))
+
+
+def waiting(book: Book, order: Order) -> bool:
+    """A child order (an attached stop) does nothing until its parent entry fills."""
+    return bool(order.parent) and any(
+        item.id == order.parent and item.status in WORKING for item in book.orders
+    )
+
+
+def _sell_stop(book: Book, order: Order, symbol: str) -> bool:
+    return (
+        order.symbol == symbol
+        and order.side == "SELL"
+        and order.order_type in STOP_TYPES
+        and order.status in WORKING
+        and not waiting(book, order)
+    )
 
 
 def make_view(book: Book) -> View:
@@ -100,6 +138,7 @@ def make_view(book: Book) -> View:
     if quote is None or quote.last <= 0:
         raise DeskError("No quote yet")
     position = book.positions.get(book.symbol)
+    stats = book.stats.get(book.symbol)
     return View(
         symbol=book.symbol,
         qty=position.qty if position else 0,
@@ -113,6 +152,11 @@ def make_view(book: Book) -> View:
         positions=[(item.symbol, item.qty) for item in book.positions.values()],
         max_shares=book.max_shares,
         max_notional=book.max_notional,
+        r_dollars=book.r_dollars,
+        or_high_1=book.or_high.get(1),
+        or_high_5=book.or_high.get(5),
+        ema10=stats.ema10 if stats else None,
+        ema20=stats.ema20 if stats else None,
     )
 
 
@@ -159,12 +203,7 @@ def fit_sells(book: Book, plan: Plan) -> None:
             limits += intent.qty
         room = max(0, held - limits)
         for order in book.orders:
-            if (
-                order.symbol == symbol
-                and order.side == "SELL"
-                and order.order_type == "STP"
-                and order.status in WORKING
-            ):
+            if _sell_stop(book, order, symbol):
                 if order.qty > room:
                     plan.modifies.append(Modify(order.id, qty=room))
                     room = 0
@@ -183,8 +222,11 @@ def fit_sells(book: Book, plan: Plan) -> None:
         raise DeskError("Stops already cover the long")
 
 
-def check_modify(book: Book, order_id: str, price: float) -> Order:
-    """Refuse a price move that would trigger a stop at once, or an order with no price."""
+def plan_modify(book: Book, order_id: str, price: float) -> Modify:
+    """The price move for a drag. Refuse one that would trigger a stop at once.
+
+    A stop-limit keeps its gap between trigger and limit.
+    """
     order = next(
         (item for item in book.orders if item.id == order_id and item.status in WORKING),
         None,
@@ -193,24 +235,27 @@ def check_modify(book: Book, order_id: str, price: float) -> Order:
         raise DeskError("That order is gone")
     if price <= 0:
         raise DeskError("Price has to be above zero")
-    if order.order_type == "STP":
+    if order.order_type in STOP_TYPES:
         quote = book.quotes.get(order.symbol)
-        if order.side == "SELL" and quote and quote.last > 0 and price >= quote.last:
+        last = quote.last if quote and quote.last > 0 else None
+        if last is not None and order.side == "SELL" and price >= last:
             raise DeskError("Price is already through that stop")
-    elif order.order_type != "LMT":
-        raise DeskError("That order has no price to move")
-    return order
+        if last is not None and order.side == "BUY" and price <= last:
+            raise DeskError("A buy stop has to be above the last")
+        if order.order_type == "STP LMT" and order.limit_price is not None and order.stop_price is not None:
+            gap = order.limit_price - order.stop_price
+            return Modify(order.id, stop_price=price, limit_price=round_px(price + gap))
+        return Modify(order.id, stop_price=price)
+    if order.order_type == "LMT":
+        return Modify(order.id, limit_price=price)
+    raise DeskError("That order has no price to move")
 
 
 class FakeBroker:
     def __init__(self, store: Store):
         self.store = store
-        self.book = Book(
-            account_size=float(store.get_setting("account_size") or 30000),
-            r_dollars=float(store.get_setting("r_dollars") or 50),
-            max_shares=int(float(store.get_setting("max_shares") or 10000)),
-            max_notional=float(store.get_setting("max_notional") or 50000),
-        )
+        self.book = Book()
+        load_settings(self.book, store)
         self.ready = True
         self._seq = 10
         self._rng = random.Random(7)
@@ -229,7 +274,7 @@ class FakeBroker:
             Pane(pane_id, bar_size, range_key, self.history(self.book.symbol, bar_size, range_key))
             for pane_id, bar_size, range_key in self.store.panes()
         ]
-        quote = self.book.quotes["RKLB"]
+        self._paint_opening(self.book.symbol)
         self.book.positions["RKLB"] = Position("RKLB", 400, 17.80)
         self.book.positions["NVDL"] = Position("NVDL", 80, 46.50)
         self.book.orders.append(
@@ -258,6 +303,13 @@ class FakeBroker:
             low=round(last * 0.97, 2),
             volume=1_000_000,
         )
+        self.book.daily[symbol] = self.history(symbol, "1 day", "1Y")
+        self.book.stats[symbol] = daily_stats(self.book.daily[symbol])
+
+    def _paint_opening(self, symbol: str) -> None:
+        """Demo opening range, a little over the last so the ORH keys have something to do."""
+        last = self.book.quotes[symbol].last
+        self.book.or_high = {1: round_px(last * 1.004), 5: round_px(last * 1.008)}
 
     def history(self, symbol: str, bar_size: str, range_key: str) -> list[Bar]:
         key = (symbol, bar_size, range_key)
@@ -272,6 +324,7 @@ class FakeBroker:
             pane.bars = self.history(symbol, pane.bar_size, pane.range_key)
             pane.error = ""
         self._paint_depth(symbol)
+        self._paint_opening(symbol)
 
     def set_pane(self, pane_id: str, bar_size: str, range_key: str) -> None:
         pane = next((item for item in self.book.panes if item.id == pane_id), None)
@@ -295,25 +348,28 @@ class FakeBroker:
             ]
         for change in plan.modifies:
             self._modify(change)
+        parent = ""
         for index, intent in enumerate(plan.intents):
             if intent.qty < 1:
                 continue
-            self._place(intent, f"{ref}-{index}")
+            placed = self._place(intent, f"{ref}-{index}", parent if intent.attach else "")
+            if not intent.attach:
+                # A child waits only while its entry rests. A filled entry leaves it live at once.
+                parent = placed.id if placed.status in WORKING else ""
         self._drop_empty_stops()
 
     def modify_price(self, order_id: str, price: float) -> None:
-        price = round_px(price)
-        order = check_modify(self.book, order_id, price)
-        if order.order_type == "STP":
-            order.stop_price = price
-        else:
-            order.limit_price = price
-        order.status = "Submitted"
+        change = plan_modify(self.book, order_id, round_px(price))
+        self._modify(change)
         self._work_resting()
 
     def cancel_id(self, order_id: str) -> None:
         order = self._order(order_id)
         order.status = "Cancelled"
+        # Like IB, cancelling an entry cancels the stop attached to it.
+        for item in self.book.orders:
+            if item.parent == order_id:
+                item.status = "Cancelled"
         self.book.orders = [item for item in self.book.orders if item.status in WORKING]
 
     def add_symbol(self, list_name: str, symbol: str) -> None:
@@ -372,7 +428,7 @@ class FakeBroker:
     def live(self) -> dict:
         return {
             "type": "tick",
-            "quotes": [_quote_dict(symbol, quote) for symbol, quote in self.book.quotes.items()],
+            "quotes": [_quote_dict(self.book, symbol, quote) for symbol, quote in self.book.quotes.items()],
             "positions": _positions(self.book),
             "account": _account(self.book),
             "bars": last_bars(self.book),
@@ -380,7 +436,7 @@ class FakeBroker:
             "depth": {"bids": self.book.depth_bids, "asks": self.book.depth_asks},
         }
 
-    def _place(self, intent: Intent, ref: str) -> None:
+    def _place(self, intent: Intent, ref: str, parent: str = "") -> Order:
         self.ensure_quote(intent.symbol)
         self._seq += 1
         order = Order(
@@ -395,11 +451,13 @@ class FakeBroker:
             tif=intent.tif,
             ref=ref,
             label=intent.label,
+            parent=parent,
         )
         if _marketable(order, self.book.quotes[intent.symbol]):
             self._fill(order)
         else:
             self.book.orders.append(order)
+        return order
 
     def _fill(self, order: Order) -> None:
         quote = self.book.quotes[order.symbol]
@@ -435,16 +493,27 @@ class FakeBroker:
         for order in list(self.book.orders):
             if order.status not in WORKING or order.qty < 1 or order.tif == "OPG":
                 continue
-            if not any(item is order for item in self.book.orders):
+            if not any(item is order for item in self.book.orders) or waiting(self.book, order):
                 continue
             quote = self.book.quotes.get(order.symbol)
             if quote is None:
                 continue
-            if order.order_type == "STP":
-                hit = order.side == "SELL" and order.stop_price is not None and quote.last <= order.stop_price
-            else:
-                hit = _marketable(order, quote)
-            if not hit:
+            if order.order_type in STOP_TYPES:
+                if order.stop_price is None:
+                    continue
+                if order.side == "SELL" and quote.last > order.stop_price:
+                    continue
+                if order.side == "BUY" and quote.last < order.stop_price:
+                    continue
+                # Triggered. A stop-limit now rests as a limit, a stop goes to market.
+                order.stop_price = None
+                if order.order_type == "STP LMT":
+                    order.order_type = "LMT"
+                    if not _marketable(order, quote):
+                        continue
+                else:
+                    order.order_type = "MKT"
+            elif not _marketable(order, quote):
                 continue
             if order.side == "SELL":
                 position = self.book.positions.get(order.symbol)
@@ -468,7 +537,7 @@ class FakeBroker:
         )
         room = max(0, held - limits)
         for order in self.book.orders:
-            if order.symbol == symbol and order.side == "SELL" and order.order_type == "STP" and order.status in WORKING:
+            if _sell_stop(self.book, order, symbol):
                 order.qty = min(order.qty, room)
                 room -= order.qty
         self._drop_empty_stops()
@@ -549,9 +618,9 @@ def public_state(book: Book, mode: str, ready: bool, message: str) -> dict:
         "delayed": book.delayed,
         "note": book.note,
         "message": message,
-        "quotes": [_quote_dict(symbol, quote) for symbol, quote in book.quotes.items()],
+        "quotes": [_quote_dict(book, symbol, quote) for symbol, quote in book.quotes.items()],
         "positions": _positions(book),
-        "orders": [_order_dict(order) for order in book.orders if order.status in WORKING],
+        "orders": [_order_dict(book, order) for order in book.orders if order.status in WORKING],
         "fills": [_fill_dict(fill) for fill in book.fills[:40]],
         "panes": [_pane_dict(pane) for pane in book.panes],
         "lists": book.lists,
@@ -560,12 +629,41 @@ def public_state(book: Book, mode: str, ready: bool, message: str) -> dict:
         "depth": {"bids": book.depth_bids, "asks": book.depth_asks},
         "depthError": book.depth_error,
         "tapeError": book.tape_error,
+        "settings": {
+            "accountSize": book.account_size,
+            "rDollars": book.r_dollars,
+            "maxShares": book.max_shares,
+            "maxNotional": book.max_notional,
+            "confirmOrders": book.confirm_orders,
+        },
+        "openingRange": {"m1": book.or_high.get(1), "m5": book.or_high.get(5)},
+        "daily": _daily_dict(book.stats.get(book.symbol)),
     }
 
 
-def _quote_dict(symbol: str, quote: Quote) -> dict:
+def _daily_dict(stats: DailyStats | None) -> dict:
+    stats = stats or DailyStats()
+    return {
+        "adr": stats.adr,
+        "ema10": stats.ema10,
+        "ema20": stats.ema20,
+        "sma50": stats.sma50,
+        "high52w": stats.high_52w,
+        "atr": stats.atr,
+    }
+
+
+def _quote_dict(book: Book, symbol: str, quote: Quote) -> dict:
     change = quote.last - quote.prev
     pct = (change / quote.prev * 100) if quote.prev else 0
+    stats = book.stats.get(symbol)
+    rvol = None
+    from_high = None
+    if stats and stats.avg_volume:
+        rvol = round(quote.volume / stats.avg_volume, 2)
+    if stats and stats.high_52w and quote.last > 0:
+        high = max(stats.high_52w, quote.high)
+        from_high = round((quote.last / high - 1) * 100, 2)
     return {
         "symbol": symbol,
         "bid": quote.bid,
@@ -576,19 +674,14 @@ def _quote_dict(symbol: str, quote: Quote) -> dict:
         "high": quote.high,
         "low": quote.low,
         "volume": quote.volume,
+        "adr": stats.adr if stats else None,
+        "rvol": rvol,
+        "fromHigh": from_high,
     }
 
 
 def _primary_stop(book: Book, symbol: str) -> Order | None:
-    stops = [
-        order
-        for order in book.orders
-        if order.symbol == symbol
-        and order.side == "SELL"
-        and order.order_type == "STP"
-        and order.status in WORKING
-        and order.stop_price is not None
-    ]
+    stops = [order for order in book.orders if _sell_stop(book, order, symbol) and order.stop_price is not None]
     if not stops:
         return None
     return max(stops, key=lambda order: (order.qty, -(order.stop_price or 0)))
@@ -608,6 +701,7 @@ def _position_dict(book: Book, position: Position, last: float, stop: Order | No
     account = _account(book)
     net = account["netLiq"] or 1
     pnl = (last - position.avg) * position.qty
+    stats = book.stats.get(position.symbol)
     risk = None if stop is None or stop.stop_price is None else max(0, last - stop.stop_price) * position.qty
     return {
         "symbol": position.symbol,
@@ -623,7 +717,13 @@ def _position_dict(book: Book, position: Position, last: float, stop: Order | No
         "riskPct": None if risk is None else round(risk / net * 100, 2),
         "openR": round(pnl / book.r_dollars, 2) if book.r_dollars else 0,
         "riskR": None if risk is None or not book.r_dollars else round(risk / book.r_dollars, 2),
+        "belowEma10": _below(last, stats.ema10 if stats else None),
+        "belowEma20": _below(last, stats.ema20 if stats else None),
     }
+
+
+def _below(last: float, average: float | None) -> bool | None:
+    return None if average is None else last < average
 
 
 def _account(book: Book) -> dict:
@@ -653,7 +753,7 @@ def _account(book: Book) -> dict:
     }
 
 
-def _order_dict(order: Order) -> dict:
+def _order_dict(book: Book, order: Order) -> dict:
     return {
         "id": order.id,
         "symbol": order.symbol,
@@ -665,6 +765,7 @@ def _order_dict(order: Order) -> dict:
         "status": order.status,
         "tif": order.tif,
         "label": order.label,
+        "active": not waiting(book, order),
     }
 
 
@@ -694,3 +795,54 @@ def last_bars(book: Book) -> list[dict]:
         if pane.bars:
             rows.append({"paneId": pane.id, "bar": pane.bars[-1].as_dict()})
     return rows
+
+
+def describe_plan(book: Book, plan: Plan) -> dict:
+    """What a plan would do, in words and in risk. Read only."""
+    lines: list[str] = []
+    symbol = plan.intents[0].symbol if plan.intents else book.symbol
+    if plan.cancel == "all":
+        lines.append("Cancel every working order")
+    elif plan.cancel == "symbol":
+        lines.append(f"Cancel working {symbol} orders")
+    for change in plan.modifies:
+        lines.append(f"Cut stop {change.order_id} to {change.qty} sh" if change.qty else f"Cancel stop {change.order_id}")
+    intents = [intent for intent in plan.intents if intent.qty >= 1]
+    for intent in intents:
+        price = ""
+        if intent.order_type == "STP LMT":
+            price = f" trigger {intent.stop_price} limit {intent.limit_price}"
+        elif intent.order_type == "STP":
+            price = f" @ {intent.stop_price}"
+        elif intent.order_type == "LMT":
+            price = f" @ {intent.limit_price}"
+        lines.append(f"{intent.side} {intent.qty} {intent.symbol} {intent.order_type}{price} {intent.tif}")
+
+    net = _account(book)["netLiq"] or 1
+    quote = book.quotes.get(symbol)
+    stats = book.stats.get(symbol)
+    summary: dict = {"lines": lines, "shares": None, "notional": None, "pctAccount": None,
+                     "risk": None, "riskR": None, "stopAdr": None}
+    buy = next((intent for intent in intents if intent.side == "BUY"), None)
+    guard = next((intent for intent in intents if intent.side == "SELL" and intent.attach), None)
+    if buy is not None:
+        entry = buy.stop_price or buy.limit_price or (quote.ask if quote else 0)
+        summary["shares"] = buy.qty
+        summary["notional"] = round(buy.qty * entry, 2)
+        summary["pctAccount"] = round(buy.qty * entry / net * 100, 2)
+        if guard is not None and guard.stop_price is not None and entry > guard.stop_price:
+            distance = entry - guard.stop_price
+            risk = buy.qty * distance
+            summary["risk"] = round(risk, 2)
+            summary["riskR"] = round(risk / book.r_dollars, 2) if book.r_dollars else None
+            if stats and stats.adr:
+                summary["stopAdr"] = round(distance / entry * 100 / stats.adr, 2)
+    else:
+        sold = sum(intent.qty for intent in intents if intent.side == "SELL" and intent.order_type != "STP")
+        if sold:
+            position = book.positions.get(symbol)
+            summary["shares"] = -sold
+            if position and quote:
+                summary["notional"] = round(sold * quote.bid, 2)
+                summary["pctAccount"] = round(sold / position.qty * 100, 2)
+    return summary

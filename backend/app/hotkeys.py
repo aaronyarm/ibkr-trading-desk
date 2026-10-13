@@ -55,6 +55,14 @@ class View:
     positions: list[tuple[str, int]] = field(default_factory=list)
     max_shares: int = 10_000
     max_notional: float = 50_000
+    r_dollars: float = 50
+    or_high_1: float | None = None
+    or_high_5: float | None = None
+    ema10: float | None = None
+    ema20: float | None = None
+
+# Room above the trigger for an opening-range stop-limit: 0.5%, never less than 5 cents.
+ORH_SLIP = 0.005
 
 
 def fraction_qty(qty: int, frac: float) -> int:
@@ -162,6 +170,42 @@ def _risk_buy(view: View, risk: float, stop_raw: float) -> Plan:
         label="protective stop",
     )
     return Plan(cancel="symbol", intents=[buy, guard])
+
+
+def _orh_buy(view: View, minutes: int) -> Plan:
+    """Buy stop-limit one cent over the opening range high, stop under the low of day, sized to 1R."""
+    orh = view.or_high_1 if minutes == 1 else view.or_high_5
+    if not orh:
+        raise DeskError(f"The {minutes} min opening range is not set yet")
+    entry = round_px(orh + 0.01)
+    if entry <= view.last:
+        raise DeskError("Price is already over the opening range high")
+    _high, low = _day_range(view)
+    stop = _resting_stop(view.last, low - 0.01)
+    qty = size_for_risk(view.r_dollars, entry, stop, entry, view.account_size)
+    limit = round_px(max(entry * (1 + ORH_SLIP), entry + 0.05))
+    buy = Intent(
+        view.symbol,
+        "BUY",
+        qty,
+        "STP LMT",
+        limit_price=limit,
+        stop_price=entry,
+        outside_rth=False,
+        label=f"orh {minutes}m",
+    )
+    _buy_cap(view, buy)
+    guard = Intent(
+        view.symbol,
+        "SELL",
+        view.qty + qty,
+        "STP",
+        stop_price=stop,
+        tif="GTC",
+        attach=True,
+        label="orh stop",
+    )
+    return Plan(intents=[buy, guard])
 
 
 def build_plan(view: View, action: str, price: float | None, shares: int | None) -> Plan:
@@ -348,6 +392,23 @@ def build_plan(view: View, action: str, price: float | None, shares: int | None)
             intents=[Intent(symbol, "SELL", qty, "LMT", limit_price=round_px(price), label="trim at click")]
         )
 
+    if action in {"buy_orh_1", "buy_orh_5"}:
+        return _orh_buy(view, 1 if action == "buy_orh_1" else 5)
+
+    if action in {"stop_ema10", "stop_ema20"}:
+        _require_long(view.qty, view.qty)
+        period = 10 if action == "stop_ema10" else 20
+        average = view.ema10 if period == 10 else view.ema20
+        if not average:
+            raise DeskError(f"No daily {period} EMA yet")
+        stop = _resting_stop(view.last, average - 0.01)
+        return Plan(
+            cancel="symbol",
+            intents=[
+                Intent(symbol, "SELL", view.qty, "STP", stop_price=stop, tif="GTC", label=f"stop at {period} ema")
+            ],
+        )
+
     if action == "cancel":
         return Plan(cancel="symbol")
 
@@ -378,6 +439,17 @@ def build_manual(view: View, side: str, qty: int, order_type: str, price: float 
         raise DeskError("Type a share size")
     if side == "SELL":
         _require_long(view.qty, qty)
+    if order_type == "STP" and side == "BUY":
+        if price is None:
+            raise DeskError("Type a trigger price")
+        trigger = round_px(price)
+        if trigger <= view.last:
+            raise DeskError("A buy stop has to be above the last")
+        intent = Intent(
+            view.symbol, "BUY", qty, "STP", stop_price=trigger, outside_rth=False, label="manual buy stop"
+        )
+        _buy_cap(view, intent)
+        return Plan(intents=[intent])
     if order_type == "MKT":
         intent = Intent(view.symbol, side, qty, "MKT", label="manual")
     elif order_type == "LMT":
@@ -385,8 +457,6 @@ def build_manual(view: View, side: str, qty: int, order_type: str, price: float 
             raise DeskError("Type a price")
         intent = Intent(view.symbol, side, qty, "LMT", limit_price=round_px(price), label="manual")
     elif order_type == "STP":
-        if side != "SELL":
-            raise DeskError("A stop here is a sell stop")
         if price is None:
             raise DeskError("Type a stop")
         intent = Intent(

@@ -2,18 +2,22 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { applyBook, applyTick } from "./apply";
 import { BottomDock } from "./BottomDock";
 import { ChartPane } from "./ChartPane";
-import { money, pct, px, tone } from "./format";
-import { actionFor, chartFor } from "./keys";
-import { PositionCard } from "./PositionCard";
-import { BAR_SIZES, RANGES, type DeskState, type Pending, type Quote } from "./types";
+import { KeysDialog, SettingsDialog } from "./Dialogs";
+import { money, num, pct, px, signed, tone } from "./format";
+import { IMMEDIATE, actionFor, chartFor } from "./keys";
+import { PositionCard, type TrailConfig } from "./PositionCard";
+import { BAR_SIZES, RANGES, type DeskState, type Pending, type Preview, type Quote } from "./types";
 
 const DESK = import.meta.env.VITE_DESK ?? "127.0.0.1:8787";
-const NOTICE_MS = 4000;
+const TOAST_MS = 4000;
+const ARM = new Set(["arm_trim", "arm_move"]);
 type Command = { id: number; type: "fit" | "in" | "out" | "hline" };
+type Toast = { id: number; text: string; tone: "ok" | "error" | "warn" | "info" };
+type Order = Record<string, unknown> & { type: "order" | "manual" };
 
 export function Desk() {
   const [state, setState] = useState<DeskState | null>(null);
-  const [notice, setNotice] = useState("");
+  const [toasts, setToasts] = useState<Toast[]>([]);
   const [connected, setConnected] = useState(false);
   const [pending, setPending] = useState<Pending[]>([]);
   const [focused, setFocused] = useState("m");
@@ -26,11 +30,23 @@ export function Desk() {
   const [side, setSide] = useState<"BUY" | "SELL">("BUY");
   const [orderType, setOrderType] = useState<"MKT" | "LMT" | "STP">("LMT");
   const [port, setPort] = useState("4002");
+  const [preview, setPreview] = useState<Preview | null>(null);
+  const [confirm, setConfirm] = useState<{ order: Order; label: string } | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [keysOpen, setKeysOpen] = useState(false);
   const socket = useRef<WebSocket | null>(null);
   const shownSymbol = useRef("");
   const pendingRef = useRef<Pending[]>([]);
-  pendingRef.current = pending;
+  const previewKey = useRef("");
+  const toastId = useRef(0);
   const onKeyRef = useRef<(event: KeyboardEvent) => void>(() => {});
+  pendingRef.current = pending;
+
+  function notify(text: string, toneName: Toast["tone"] = "info") {
+    const id = ++toastId.current;
+    setToasts((items) => [...items.slice(-3), { id, text, tone: toneName }]);
+    window.setTimeout(() => setToasts((items) => items.filter((item) => item.id !== id)), TOAST_MS);
+  }
 
   // Seed the price box with the last only when the symbol changes, so a snapshot
   // never overwrites a price the trader typed.
@@ -40,13 +56,9 @@ export function Desk() {
     shownSymbol.current = next.symbol;
     const quote = next.quotes?.find((item) => item.symbol === next.symbol);
     setPrice(quote && quote.last > 0 ? String(quote.last) : "");
+    setConfirm(null);
+    setPreview(null);
   }
-
-  useEffect(() => {
-    if (!notice) return;
-    const timer = window.setTimeout(() => setNotice(""), NOTICE_MS);
-    return () => window.clearTimeout(timer);
-  }, [notice]);
 
   useEffect(() => {
     let closed = false;
@@ -58,7 +70,7 @@ export function Desk() {
         setConnected(true);
         const lost = pendingRef.current.length;
         if (lost) {
-          setNotice(`${lost} order(s) not confirmed before the socket dropped. Not sent again. Check the book.`);
+          notify(`${lost} order(s) not confirmed before the socket dropped. Not sent again. Check the book.`, "warn");
           setPending([]);
         }
       };
@@ -73,28 +85,22 @@ export function Desk() {
         } catch {
           return;
         }
-        if (message.type === "snapshot") {
-          takeSnapshot(message as DeskState);
-          return;
-        }
-        if (message.type === "tick") {
-          setState((current) => (current ? applyTick(current, message) : current));
-          return;
-        }
-        if (message.type === "book") {
-          setState((current) => (current ? applyBook(current, message) : current));
-          return;
-        }
-        if (message.type === "ack") {
+        if (message.type === "snapshot") takeSnapshot(message as DeskState);
+        else if (message.type === "tick") setState((current) => (current ? applyTick(current, message) : current));
+        else if (message.type === "book") setState((current) => (current ? applyBook(current, message) : current));
+        else if (message.type === "preview") {
+          if (message.key === previewKey.current) setPreview(message as Preview);
+        } else if (message.type === "ack") {
           setPending((items) => items.filter((item) => item.id !== message.id));
-          if (message.message) setNotice(message.message);
+          if (!message.ok && message.message) notify(message.message, "error");
+          else if (message.ok && message.message) notify(message.message === "Sent" ? "Order sent" : message.message, "ok");
         }
       };
     };
     fetch(`http://${DESK}/api/state`)
       .then((response) => response.json())
       .then((payload: DeskState) => takeSnapshot(payload))
-      .catch(() => setNotice("The desk service is not running."));
+      .catch(() => notify("The desk service is not running.", "error"));
     open();
     return () => {
       closed = true;
@@ -106,21 +112,21 @@ export function Desk() {
   function control(payload: Record<string, unknown>): boolean {
     const ws = socket.current;
     if (!ws || ws.readyState !== WebSocket.OPEN) {
-      setNotice("Desk socket is down. Nothing was sent.");
+      notify("Desk socket is down. Nothing was sent.", "error");
       return false;
     }
     ws.send(JSON.stringify(payload));
     return true;
   }
 
-  function send(payload: Record<string, unknown>, label: string) {
+  function send(payload: Record<string, unknown>, label = "Sending") {
     const ws = socket.current;
     if (!ws || ws.readyState !== WebSocket.OPEN) {
-      setNotice("Desk socket is down. Nothing was sent.");
+      notify("Desk socket is down. Nothing was sent.", "error");
       return;
     }
     if (!state?.ready) {
-      setNotice("Orders are off until the book syncs");
+      notify("Orders are off until the book syncs", "error");
       return;
     }
     const id = crypto.randomUUID();
@@ -128,24 +134,88 @@ export function Desk() {
     ws.send(JSON.stringify({ ...payload, id }));
   }
 
+  function requestPreview(order: Order, key: string) {
+    previewKey.current = key;
+    const { type, ...rest } = order;
+    const ws = socket.current;
+    if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ ...rest, type: "preview", kind: type, key }));
+  }
+
+  function orderFor(action: string): Order {
+    return { type: "order", action, price: Number(price) || null, shares: Number(shares) || null };
+  }
+
+  // Every order goes through here. Confirm mode shows the plan first; exits never wait.
+  function place(order: Order, label: string) {
+    const action = String(order.action ?? "");
+    if (state?.settings.confirmOrders && !IMMEDIATE.has(action)) {
+      setConfirm({ order, label });
+      setPreview(null);
+      requestPreview(order, `confirm:${Date.now()}`);
+      return;
+    }
+    send(order);
+  }
+
   function act(action: string) {
     if (action === "arm_trim") {
       setArmed("trim");
-      setNotice("Click a price on the chart.");
+      notify("Click a price on the chart. Esc drops it.");
       return;
     }
     if (action === "arm_move") {
       setArmed("move");
-      setNotice("Drag the stop on the chart.");
+      notify("Drag the stop on the chart. Esc drops it.");
       return;
     }
-    send({ type: "order", action, price: Number(price) || null, shares: Number(shares) || null }, "Sending");
+    place(orderFor(action), action);
+  }
+
+  function hover(action: string | null) {
+    if (confirm) return;
+    if (!action || ARM.has(action)) {
+      previewKey.current = "";
+      setPreview(null);
+      return;
+    }
+    requestPreview(orderFor(action), `hover:${action}:${Date.now()}`);
+  }
+
+  // Prices move while a confirm waits. Keep its numbers live.
+  useEffect(() => {
+    if (!confirm) return;
+    const timer = window.setInterval(() => requestPreview(confirm.order, previewKey.current), 1000);
+    return () => window.clearInterval(timer);
+  }, [confirm]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  function sendConfirm() {
+    if (!confirm) return;
+    send(confirm.order);
+    setConfirm(null);
+    setPreview(null);
+    previewKey.current = "";
+  }
+
+  function dropConfirm() {
+    setConfirm(null);
+    setPreview(null);
+    previewKey.current = "";
   }
 
   onKeyRef.current = (event: KeyboardEvent) => {
-    if (event.key === "Escape" && armed) {
+    if (settingsOpen || keysOpen) return;
+    if (confirm && event.key === "Enter") {
+      event.preventDefault();
+      sendConfirm();
+      return;
+    }
+    if (event.key === "Escape" && (confirm || armed)) {
+      dropConfirm();
       setArmed(null);
-      setNotice("");
+      return;
+    }
+    if (event.key === "?" && !(event.target instanceof HTMLInputElement)) {
+      setKeysOpen(true);
       return;
     }
     const chart = chartFor(event);
@@ -183,41 +253,90 @@ export function Desk() {
 
   const allOrders = state?.orders;
   const symbol = state?.symbol;
-  const orders = useMemo(
-    () => (allOrders ?? []).filter((order) => order.symbol === symbol),
-    [allOrders, symbol],
-  );
+  const orders = useMemo(() => (allOrders ?? []).filter((order) => order.symbol === symbol), [allOrders, symbol]);
 
   if (!state) {
-    return <main className="boot">{notice || "Opening the desk…"}</main>;
+    return (
+      <main className="boot">
+        <div style={{ display: "grid", gap: 8, justifyItems: "center" }}>
+          <div className="brand">
+            <span className="brand-mark" /> Desk
+          </div>
+          <span>Opening the desk…</span>
+        </div>
+        <Toasts items={toasts} />
+      </main>
+    );
   }
 
   const quote = quotes.get(state.symbol);
   const position = state.positions.find((item) => item.symbol === state.symbol);
-  const badge = state.mode === "paper" ? "Paper" : state.mode === "down" ? "Off" : "Demo";
+  const trail = state.trails?.[state.symbol];
   const ready = state.ready && connected;
+  const health = !connected || state.mode === "down" ? "bad" : state.ready ? "ok" : "warn";
+  const statusText = !connected ? "Desk service offline" : state.message || state.note;
+
+  const previewCard =
+    confirm || preview ? (
+      <PreviewCard
+        preview={preview}
+        confirming={Boolean(confirm)}
+        label={confirm?.label ?? preview?.action ?? ""}
+        onSend={sendConfirm}
+        onDrop={dropConfirm}
+      />
+    ) : null;
 
   return (
     <main className="desk" data-tab={tab} data-mobile-pane={mobilePane}>
       <header className="top">
-        <span className={`badge ${state.mode}`}>{badge}</span>
+        <div className="brand">
+          <span className="brand-mark" />
+          Desk
+        </div>
+        <span className={`mode ${state.mode}`}>{state.mode === "paper" ? "Paper" : state.mode === "down" ? "Offline" : "Demo"}</span>
         <form
+          className="symbol-box"
           onSubmit={(event) => {
             event.preventDefault();
             const next = String(new FormData(event.currentTarget).get("symbol") ?? "").trim();
             if (next) control({ type: "symbol", symbol: next });
+            (document.activeElement as HTMLElement | null)?.blur();
           }}
         >
-          <input name="symbol" aria-label="Symbol" defaultValue={state.symbol} key={state.symbol} autoComplete="off" />
+          <input name="symbol" aria-label="Symbol" defaultValue={state.symbol} key={state.symbol} autoComplete="off" spellCheck={false} />
         </form>
-        <strong className="last">{quote ? px(quote.last) : "—"}</strong>
-        <span className="up">{quote ? px(quote.bid) : ""}</span>
-        <span className="down">{quote ? px(quote.ask) : ""}</span>
-        <span className={tone(quote?.changePct)}>{quote ? pct(quote.changePct) : ""}</span>
-        <span className={tone(state.account.dayPnl)}>
-          {money(state.account.dayPnl)} {state.account.dayR.toFixed(2)}R
+        <div className="quote-strip">
+          <span className={`last ${tone(quote?.change)}`}>{quote ? px(quote.last) : "—"}</span>
+          <span className={`num ${tone(quote?.changePct)}`}>{quote ? pct(quote.changePct) : ""}</span>
+          <span className="cell">
+            <span>Bid</span>
+            <span className="num up">{quote ? px(quote.bid) : "—"}</span>
+          </span>
+          <span className="cell">
+            <span>Ask</span>
+            <span className="num down">{quote ? px(quote.ask) : "—"}</span>
+          </span>
+          <span className="cell hide-md">
+            <span>Range</span>
+            <span className="num">{quote ? `${px(quote.low)} – ${px(quote.high)}` : "—"}</span>
+          </span>
+          <span className="cell hide-md">
+            <span>RVOL</span>
+            <span className="num">{num(quote?.rvol, 2, "×")}</span>
+          </span>
+          <span className="cell">
+            <span>Day</span>
+            <span className={`num ${tone(state.account.dayPnl)}`}>
+              {money(state.account.dayPnl)} · {signed(state.account.dayR)}R
+            </span>
+          </span>
+        </div>
+        <span className="spacer" />
+        <span className="status" title={statusText}>
+          <span className={`dot ${health}`} />
+          {statusText}
         </span>
-        <span className="link-state">{connected ? state.note : "Desk socket down"}</span>
         {state.mode !== "paper" ? (
           <form
             className="connect"
@@ -226,21 +345,27 @@ export function Desk() {
               control({ type: "connect", host: "127.0.0.1", port: Number(port), clientId: 1 });
             }}
           >
-            <input aria-label="Paper port" inputMode="numeric" value={port} onChange={(event) => setPort(event.target.value)} />
-            <button type="submit">Connect paper</button>
+            <input className="num" aria-label="Paper port" inputMode="numeric" value={port} onChange={(event) => setPort(event.target.value)} />
+            <button className="btn primary" type="submit">
+              Connect paper
+            </button>
           </form>
         ) : (
-          <button className="text" onClick={() => control({ type: "disconnect" })}>
+          <button className="btn ghost" onClick={() => control({ type: "disconnect" })}>
             Disconnect
           </button>
         )}
         {state.mode === "down" ? (
-          <button className="text" onClick={() => control({ type: "demo" })}>
-            Use demo book
+          <button className="btn ghost" onClick={() => control({ type: "demo" })}>
+            Demo
           </button>
         ) : null}
-        {notice || state.message ? <span className="notice">{notice || state.message}</span> : null}
-        {pending[0] ? <span className="notice">{pending[0].label}</span> : null}
+        <button className="icon-btn" title="Keyboard (?)" aria-label="Keyboard shortcuts" onClick={() => setKeysOpen(true)}>
+          <Icon path="M3 7h18v10H3zM6 10h1M9 10h1M12 10h1M15 10h1M18 10h0M7 14h10" />
+        </button>
+        <button className="icon-btn" title="Settings" aria-label="Settings" onClick={() => setSettingsOpen(true)}>
+          <Icon path="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0M14 4v4M8 10v4M16 16v4" />
+        </button>
       </header>
 
       <div className="chips">
@@ -271,6 +396,8 @@ export function Desk() {
               error={pane.error}
               orders={orders}
               avgCost={position?.avgCost ?? null}
+              openingRange={state.openingRange}
+              trailLevel={position && trail ? trail.level : null}
               focused={focused === pane.id}
               armed={armed}
               command={focused === pane.id ? command : null}
@@ -280,13 +407,13 @@ export function Desk() {
               onRange={(barSize, range) => control({ type: "pane", paneId: pane.id, barSize, range })}
               onModify={(orderId, next) => {
                 setArmed(null);
-                send({ type: "modify", orderId, price: next }, "Sending");
+                send({ type: "modify", orderId, price: next });
               }}
               onDisarm={() => setArmed(null)}
               onTrimClick={(next) => {
                 setArmed(null);
                 setPrice(String(next));
-                send({ type: "order", action: "trim_at_click", price: next, shares: Number(shares) || null }, "Sending");
+                place({ type: "order", action: "trim_at_click", price: next, shares: Number(shares) || null }, "Trim at click");
               }}
             />
           ))}
@@ -296,6 +423,10 @@ export function Desk() {
           quote={quote}
           position={position}
           orders={orders}
+          daily={state.daily}
+          openingRange={state.openingRange}
+          trail={trail}
+          rDollars={state.settings.rDollars}
           shares={shares}
           price={price}
           side={side}
@@ -305,19 +436,16 @@ export function Desk() {
           setSide={setSide}
           setOrderType={setOrderType}
           onAction={act}
+          onHover={hover}
           onManual={() =>
-            send(
-              {
-                type: "manual",
-                side,
-                qty: Number(shares),
-                orderType,
-                price: orderType === "MKT" ? null : Number(price) || null,
-              },
-              "Sending",
+            place(
+              { type: "manual", side, qty: Number(shares), orderType, price: orderType === "MKT" ? null : Number(price) || null },
+              "Ticket",
             )
           }
-          onCancel={(orderId) => send({ type: "cancel", orderId }, "Sending")}
+          onCancel={(orderId) => send({ type: "cancel", orderId })}
+          onTrail={(config: TrailConfig) => control({ type: "trail", symbol: state.symbol, ...config })}
+          preview={previewCard}
           ready={ready}
         />
       </div>
@@ -339,6 +467,106 @@ export function Desk() {
           </button>
         ))}
       </nav>
+
+      <SettingsDialog
+        open={settingsOpen}
+        settings={state.settings}
+        onClose={() => setSettingsOpen(false)}
+        onSave={(values) => {
+          if (control({ type: "settings", values })) {
+            setSettingsOpen(false);
+            notify("Settings saved", "ok");
+          }
+        }}
+      />
+      <KeysDialog open={keysOpen} onClose={() => setKeysOpen(false)} />
+      <Toasts items={toasts} />
     </main>
+  );
+}
+
+function PreviewCard(props: {
+  preview: Preview | null;
+  confirming: boolean;
+  label: string;
+  onSend: () => void;
+  onDrop: () => void;
+}) {
+  const p = props.preview;
+  const failed = p && !p.ok;
+  return (
+    <div className={`preview ${props.confirming ? "confirm" : ""} ${failed ? "error" : ""}`} role={props.confirming ? "alertdialog" : "status"}>
+      <div className="section-head" style={{ margin: 0 }}>
+        <span className="label">{props.confirming ? "Confirm order" : "Preview"}</span>
+        <span className="faint" style={{ fontSize: 11 }}>{props.label.replace(/_/g, " ")}</span>
+      </div>
+      {!p ? <p className="quiet">Planning…</p> : null}
+      {failed ? <p className="quiet" style={{ color: "var(--down)" }}>{p.message}</p> : null}
+      {p && p.ok ? (
+        <>
+          <ul>
+            {(p.lines ?? []).map((line) => (
+              <li key={line}>{line}</li>
+            ))}
+          </ul>
+          <div className="metrics">
+            <div>
+              <span>Shares</span>
+              <b>{p.shares == null ? "—" : p.shares.toLocaleString("en-US")}</b>
+            </div>
+            <div>
+              <span>Value</span>
+              <b>{money(p.notional)}</b>
+            </div>
+            <div>
+              <span>{p.shares != null && p.shares < 0 ? "Of position" : "Of account"}</span>
+              <b>{num(p.pctAccount, 1, "%")}</b>
+            </div>
+            <div>
+              <span>Risk</span>
+              <b>{money(p.risk)}</b>
+            </div>
+            <div>
+              <span>R</span>
+              <b>{num(p.riskR, 2, "R")}</b>
+            </div>
+            <div>
+              <span>Stop / ADR</span>
+              <b className={p.stopAdr != null && p.stopAdr > 1 ? "down" : ""}>{num(p.stopAdr, 2, "×")}</b>
+            </div>
+          </div>
+        </>
+      ) : null}
+      {props.confirming ? (
+        <div className="actions">
+          <button className="btn ghost" onClick={props.onDrop}>
+            Drop <kbd>Esc</kbd>
+          </button>
+          <button className="btn primary" onClick={props.onSend} disabled={!p || !p.ok}>
+            Send <kbd>Enter</kbd>
+          </button>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function Toasts(props: { items: Toast[] }) {
+  return (
+    <div className="toasts" aria-live="polite">
+      {props.items.map((item) => (
+        <div key={item.id} className={`toast ${item.tone}`}>
+          {item.text}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function Icon(props: { path: string }) {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
+      <path d={props.path} />
+    </svg>
   );
 }

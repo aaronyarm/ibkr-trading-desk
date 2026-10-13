@@ -30,6 +30,10 @@ export function actionFor(event: KeyboardEvent): string | null {
   if (event.ctrlKey && key === "y") return "buy_100_mid";
   if (event.ctrlKey && key === "z") return "stop_be";
   if (event.ctrlKey && event.code === "Equal") return "freeroll";
+  if (event.altKey && event.code === "Digit1") return "stop_ema10";
+  if (event.altKey && event.code === "Digit2") return "stop_ema20";
+  if (event.key === "F8") return "buy_orh_1";
+  if (event.key === "F9") return "buy_orh_5";
   if (event.key === "F10") return "test_open";
   if (event.key === "F11") return "buy_50_mid";
   return null;
@@ -50,3 +54,6 @@ export function chartFor(
   if (event.key === "End") return "focus";
   return null;
 }
+
+// Actions that skip confirm mode. Getting out must never wait on a dialog.
+export const IMMEDIATE = new Set(["panic", "flatten", "cancel"]);

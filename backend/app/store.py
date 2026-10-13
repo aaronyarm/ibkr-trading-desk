@@ -5,11 +5,18 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
+# Two charts: daily for the setup, 5 min for the entry.
 DEFAULT_PANES = (
     ("d", "1 day", "1Y"),
-    ("h", "4 hour", "6M"),
     ("m", "5 min", "5D"),
 )
+DEFAULT_SETTINGS = {
+    "account_size": "30000",
+    "r_dollars": "50",
+    "max_shares": "10000",
+    "max_notional": "50000",
+    "confirm_orders": "0",
+}
 DEFAULT_LISTS = {
     "Markets": ["SPY", "QQQ", "IWM"],
     "Main": ["RKLB", "TSLL", "NVDL", "AMDL", "SOUN"],
@@ -31,11 +38,20 @@ class Store:
         self.conn.execute(
             "create table if not exists panes (id text primary key, bar_size text, range_key text)"
         )
+        self.conn.execute(
+            """create table if not exists trails (
+                symbol text primary key, mode text, length integer, mult real, ma_kind text
+            )"""
+        )
         self._seed()
 
     def _seed(self) -> None:
-        if self.conn.execute("select count(*) from panes").fetchone()[0] == 0:
-            self.conn.executemany("insert into panes values (?, ?, ?)", DEFAULT_PANES)
+        # Older desks had a third pane. Keep the saved choices of the panes that remain.
+        ids = [pane_id for pane_id, _size, _range in DEFAULT_PANES]
+        self.conn.execute(
+            f"delete from panes where id not in ({','.join('?' * len(ids))})", ids
+        )
+        self.conn.executemany("insert or ignore into panes values (?, ?, ?)", DEFAULT_PANES)
         if self.conn.execute("select count(*) from symbols").fetchone()[0] == 0:
             rows = [
                 (name, symbol, index)
@@ -43,14 +59,9 @@ class Store:
                 for index, symbol in enumerate(symbols)
             ]
             self.conn.executemany("insert into symbols values (?, ?, ?)", rows)
-        if self.get_setting("account_size") is None:
-            self.set_setting("account_size", "30000")
-        if self.get_setting("r_dollars") is None:
-            self.set_setting("r_dollars", "50")
-        if self.get_setting("max_shares") is None:
-            self.set_setting("max_shares", "10000")
-        if self.get_setting("max_notional") is None:
-            self.set_setting("max_notional", "50000")
+        for key, value in DEFAULT_SETTINGS.items():
+            if self.get_setting(key) is None:
+                self.set_setting(key, value)
         self.conn.commit()
 
     def get_setting(self, key: str) -> str | None:
@@ -107,4 +118,20 @@ class Store:
         ).fetchone():
             return
         self.conn.execute("insert into symbols values (?, '', 0)", (list_name,))
+        self.conn.commit()
+
+    def trails(self) -> list[tuple[str, str, int, float, str]]:
+        return list(self.conn.execute("select symbol, mode, length, mult, ma_kind from trails order by symbol"))
+
+    def save_trail(self, symbol: str, mode: str, length: int, mult: float, ma_kind: str) -> None:
+        self.conn.execute(
+            """insert into trails values (?, ?, ?, ?, ?)
+               on conflict(symbol) do update set mode = excluded.mode, length = excluded.length,
+               mult = excluded.mult, ma_kind = excluded.ma_kind""",
+            (symbol, mode, length, mult, ma_kind),
+        )
+        self.conn.commit()
+
+    def delete_trail(self, symbol: str) -> None:
+        self.conn.execute("delete from trails where symbol = ?", (symbol,))
         self.conn.commit()

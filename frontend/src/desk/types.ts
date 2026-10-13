@@ -17,6 +17,9 @@ export type Quote = {
   high: number;
   low: number;
   volume: number;
+  adr: number | null;
+  rvol: number | null;
+  fromHigh: number | null;
 };
 
 export type Position = {
@@ -33,6 +36,8 @@ export type Position = {
   riskPct: number | null;
   openR: number;
   riskR: number | null;
+  belowEma10: boolean | null;
+  belowEma20: boolean | null;
 };
 
 export type WorkingOrder = {
@@ -46,6 +51,7 @@ export type WorkingOrder = {
   status: string;
   tif: string;
   label: string;
+  active: boolean;
 };
 
 export type Fill = {
@@ -99,6 +105,52 @@ export type DeskState = {
   depth: { bids: DepthLevel[]; asks: DepthLevel[] };
   depthError: string;
   tapeError: string;
+  settings: Settings;
+  openingRange: { m1: number | null; m5: number | null };
+  daily: Daily;
+  trails: Record<string, TrailState>;
+};
+
+export type Settings = {
+  accountSize: number;
+  rDollars: number;
+  maxShares: number;
+  maxNotional: number;
+  confirmOrders: boolean;
+};
+
+export type Daily = {
+  adr: number | null;
+  ema10: number | null;
+  ema20: number | null;
+  sma50: number | null;
+  high52w: number | null;
+  atr: number | null;
+};
+
+export type TrailMode = "chandelier" | "atr" | "ma";
+export type TrailState = {
+  symbol: string;
+  mode: TrailMode;
+  length: number;
+  mult: number;
+  maKind: "ema" | "sma";
+  level: number | null;
+};
+
+export type Preview = {
+  type: "preview";
+  key: string;
+  action: string;
+  ok: boolean;
+  message: string;
+  lines?: string[];
+  shares?: number | null;
+  notional?: number | null;
+  pctAccount?: number | null;
+  risk?: number | null;
+  riskR?: number | null;
+  stopAdr?: number | null;
 };
 
 export type Tick = {

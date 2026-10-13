@@ -7,8 +7,8 @@ import logging
 import math
 from datetime import date, datetime, timezone
 
-from app.bars import Bar, ib_history_params, to_12h
-from app.book import WORKING, Book, Fill, Order, Pane, Position, Quote, public_state
+from app.bars import Bar, daily_stats, ib_history_params, ny_today, opening_range, to_12h
+from app.book import STOP_TYPES, WORKING, Book, Fill, Order, Pane, Position, Quote, load_settings, public_state
 from app.errors import DeskError
 from app.hotkeys import Intent, Plan
 from app.ib.session import assert_local_paper, reconnect_delay
@@ -54,14 +54,8 @@ class IbBroker:
     def __init__(self, store: Store, on_change):
         self.store = store
         self.on_change = on_change
-        self.book = Book(
-            account_size=float(store.get_setting("account_size") or 30000),
-            r_dollars=float(store.get_setting("r_dollars") or 50),
-            max_shares=int(float(store.get_setting("max_shares") or 10000)),
-            max_notional=float(store.get_setting("max_notional") or 50000),
-            account_id="",
-            note="Paper",
-        )
+        self.book = Book(account_id="", note="Paper")
+        load_settings(self.book, store)
         self.book.lists = {
             name: [symbol for symbol in symbols if symbol] for name, symbols in store.lists().items()
         }
@@ -79,6 +73,10 @@ class IbBroker:
         self._delayed = False
         self._endpoint: tuple[str, int, int] = ("127.0.0.1", 4002, 1)
         self._reconnecting = False
+        self._daily_day: dict[str, object] = {}
+        self._daily_task: asyncio.Task | None = None
+        self._daily_queue: list[str] = []
+        self._or_key: tuple[str, object] | None = None
 
     async def connect(self, host: str, port: int, client_id: int) -> None:
         assert_local_paper(host, port)
@@ -141,6 +139,71 @@ class IbBroker:
     async def open_streams(self) -> None:
         await self.resubscribe()
         await self.reload_panes()
+        self.load_daily(self._wanted())
+
+    def load_daily(self, symbols: list[str]) -> None:
+        """Queue daily bars for ADR, RVOL, MAs and trails. One request at a time, once a day each."""
+        for symbol in symbols:
+            if symbol not in self._daily_queue:
+                self._daily_queue.append(symbol)
+        if self._daily_task is None or self._daily_task.done():
+            self._daily_task = asyncio.get_running_loop().create_task(self._drain_daily())
+
+    async def _drain_daily(self) -> None:
+        while self._daily_queue and self.ib is not None and self.ib.isConnected():
+            symbol = self._daily_queue.pop(0)
+            today = ny_today()
+            if self._daily_day.get(symbol) == today:
+                continue
+            try:
+                contract = await self._contract(symbol)
+                rows = await self.ib.reqHistoricalDataAsync(
+                    contract,
+                    endDateTime="",
+                    durationStr="1 Y",
+                    barSizeSetting="1 day",
+                    whatToShow="TRADES",
+                    useRTH=True,
+                    formatDate=2,
+                    keepUpToDate=False,
+                )
+                bars = [_ib_bar(bar) for bar in rows]
+                self.book.daily[symbol] = bars
+                self.book.stats[symbol] = daily_stats(bars)
+                self._daily_day[symbol] = today
+                self.on_change()
+            except Exception as exc:
+                log.warning("daily bars for %s failed: %s", symbol, exc)
+            # Stay well inside IB's historical-data pacing.
+            await asyncio.sleep(0.5)
+
+    async def ensure_opening_range(self) -> None:
+        """1 and 5 min opening range high of today's session for the active symbol."""
+        symbol = self.book.symbol
+        today = ny_today()
+        if self._or_key == (symbol, today) and 5 in self.book.or_high:
+            return
+        self.book.or_high = {}
+        try:
+            contract = await self._contract(symbol)
+            rows = await self.ib.reqHistoricalDataAsync(
+                contract,
+                endDateTime="",
+                durationStr="1 D",
+                barSizeSetting="1 min",
+                whatToShow="TRADES",
+                useRTH=True,
+                formatDate=2,
+                keepUpToDate=False,
+            )
+        except Exception as exc:
+            raise DeskError(f"Opening range did not load. {exc}") from exc
+        bars = [_ib_bar(bar) for bar in rows]
+        for minutes in (1, 5):
+            high = opening_range(bars, minutes, today)
+            if high is not None:
+                self.book.or_high[minutes] = high
+        self._or_key = (symbol, today)
 
     async def reload_panes(self) -> None:
         for pane in list(self.book.panes):
@@ -360,7 +423,7 @@ class IbBroker:
         return public_state(self.book, "paper", self.ready, message)
 
     def _place(self, intent: Intent, parent_id: int, transmit: bool = True) -> int:
-        from ib_async import LimitOrder, MarketOrder, Stock, StopOrder
+        from ib_async import LimitOrder, MarketOrder, Stock, StopLimitOrder, StopOrder
 
         contract = self._contracts.get(intent.symbol) or Stock(intent.symbol, "SMART", "USD")
         if intent.order_type == "MKT":
@@ -369,6 +432,8 @@ class IbBroker:
             order = LimitOrder(intent.side, intent.qty, intent.limit_price)
         elif intent.order_type == "STP":
             order = StopOrder(intent.side, intent.qty, intent.stop_price)
+        elif intent.order_type == "STP LMT":
+            order = StopLimitOrder(intent.side, intent.qty, intent.limit_price, intent.stop_price)
         else:
             raise DeskError("Unknown order type")
         order.tif = intent.tif
@@ -429,9 +494,9 @@ class IbBroker:
             return
         if change.qty is not None:
             trade.order.totalQuantity = change.qty
-        if trade.order.orderType == "STP" and change.stop_price is not None:
+        if trade.order.orderType in STOP_TYPES and change.stop_price is not None:
             trade.order.auxPrice = change.stop_price
-        elif trade.order.orderType == "LMT" and change.limit_price is not None:
+        if trade.order.orderType in {"LMT", "STP LMT"} and change.limit_price is not None:
             trade.order.lmtPrice = change.limit_price
         self.ib.placeOrder(trade.contract, trade.order)
 
@@ -464,12 +529,13 @@ class IbBroker:
             side=trade.order.action,
             qty=int(float(trade.order.totalQuantity)),
             order_type=order_type,
-            limit_price=_num(trade.order.lmtPrice) if order_type == "LMT" else None,
-            stop_price=_num(trade.order.auxPrice) if order_type == "STP" else None,
+            limit_price=_num(trade.order.lmtPrice) if order_type in {"LMT", "STP LMT"} else None,
+            stop_price=_num(trade.order.auxPrice) if order_type in STOP_TYPES else None,
             status=status,
             tif=trade.order.tif or "DAY",
             ref=trade.order.orderRef or "",
             label=trade.order.orderRef or "",
+            parent=str(trade.order.parentId) if getattr(trade.order, "parentId", 0) else "",
         )
         self.book.orders = [item for item in self.book.orders if item.id != order.id]
         self.book.orders.append(order)

@@ -10,15 +10,35 @@ import time
 from collections import OrderedDict
 
 from app.bars import RANGE_DAYS, STEP_SECONDS
-from app.book import FakeBroker, check_modify, fit_sells, last_bars, make_view
+from app.book import (
+    SETTINGS,
+    FakeBroker,
+    _primary_stop,
+    describe_plan,
+    fit_sells,
+    last_bars,
+    load_settings,
+    make_view,
+    plan_modify,
+)
 from app.errors import DeskError
-from app.hotkeys import Modify, Plan, build_manual, build_plan, round_px
+from app.hotkeys import Intent, Modify, Plan, build_manual, build_plan, round_px
 from app.ib.session import assert_local_paper
 from app.store import Store
+from app.trail import Trail, make_trail, next_stop, trail_level
 
 log = logging.getLogger("desk")
 SYMBOL = re.compile(r"[A-Z][A-Z0-9.]{0,7}")
 PUSH_DELAY = 0.1
+TRAIL_EVERY = 10
+ORH_ACTIONS = {"buy_orh_1", "buy_orh_5"}
+# Settings panel field, store key, check.
+SETTING_FIELDS = {
+    "accountSize": ("account_size", lambda value: value > 0),
+    "rDollars": ("r_dollars", lambda value: value > 0),
+    "maxShares": ("max_shares", lambda value: value >= 1),
+    "maxNotional": ("max_notional", lambda value: value > 0),
+}
 
 
 class Desk:
@@ -32,6 +52,10 @@ class Desk:
         self.seen: OrderedDict[str, None] = OrderedDict()
         self.sockets: set = set()
         self._push_task: asyncio.Task | None = None
+        self.trails: dict[str, Trail] = {
+            symbol: Trail(symbol, mode, length, mult, ma_kind)
+            for symbol, mode, length, mult, ma_kind in self.store.trails()
+        }
 
     def state(self) -> dict:
         if self.mode == "paper" and self.ib is not None:
@@ -42,12 +66,14 @@ class Desk:
             payload["ready"] = self.mode == "demo"
             payload["message"] = self.message
         payload["type"] = "snapshot"
+        payload["trails"] = self._trail_view(self._active().book)
         return payload
 
     async def submit(self, msg: dict) -> dict:
         started = time.perf_counter()
         outbound: Plan | tuple | None = None
         ib = None
+        await self._ensure_opening_range(msg)
         async with self.lock:
             if self._remember(str(msg.get("id", ""))):
                 raise DeskError("Duplicate order")
@@ -66,8 +92,7 @@ class Desk:
                 order_id = _required(msg, "orderId")
                 price = round_px(_number(msg.get("price"), "Type a price"))
                 if paper:
-                    check_modify(broker.book, order_id, price)
-                    outbound = Plan(modifies=[Modify(order_id, stop_price=price, limit_price=price)])
+                    outbound = Plan(modifies=[plan_modify(broker.book, order_id, price)])
                 else:
                     broker.modify_price(order_id, price)
             else:
@@ -91,6 +116,24 @@ class Desk:
         log.info("order %s %.0fus", msg.get("action") or msg.get("type"), elapsed)
         await self.push_book()
         return {"ok": True, "message": "Sent"}
+
+    async def preview(self, msg: dict) -> dict:
+        """Plan an order without sending it. No id is used up and nothing changes."""
+        reply = {"type": "preview", "key": msg.get("key", ""), "action": msg.get("action", "")}
+        order = {**msg, "type": msg.get("kind", "order")}
+        try:
+            await self._ensure_opening_range(order)
+            async with self.lock:
+                book = self._active().book
+                plan = self._plan(book, order)
+                fit_sells(book, plan)
+                return {**reply, "ok": True, "message": "", **describe_plan(book, plan)}
+        except DeskError as exc:
+            return {**reply, "ok": False, "message": exc.message}
+
+    async def _ensure_opening_range(self, msg: dict) -> None:
+        if msg.get("action") in ORH_ACTIONS and self.mode == "paper" and self.ib is not None:
+            await self.ib.ensure_opening_range()
 
     async def control(self, msg: dict) -> None:
         kind = msg.get("type")
@@ -122,7 +165,109 @@ class Desk:
         if kind == "demo":
             await self.use_demo()
             return
+        if kind == "settings":
+            await self.update_settings(msg.get("values") or {})
+            return
+        if kind == "trail":
+            await self.set_trail(msg)
+            return
         raise DeskError("Unknown message")
+
+    async def update_settings(self, values: dict) -> None:
+        clean: dict[str, str] = {}
+        for name, (key, ok) in SETTING_FIELDS.items():
+            if name not in values:
+                continue
+            number = _number(values[name], f"{name} looks wrong")
+            if not ok(number):
+                raise DeskError(f"{name} has to be above zero")
+            clean[key] = str(number)
+        if "confirmOrders" in values:
+            clean["confirm_orders"] = "1" if values["confirmOrders"] else "0"
+        async with self.lock:
+            for key, value in clean.items():
+                self.store.set_setting(key, value)
+            for broker in (self.fake, self.ib):
+                if broker is not None:
+                    load_settings(broker.book, self.store)
+        await self._send(self.state())
+
+    async def set_trail(self, msg: dict) -> None:
+        symbol = str(msg.get("symbol", "")).strip().upper()
+        if not SYMBOL.fullmatch(symbol):
+            raise DeskError("Symbol looks wrong")
+        mode = str(msg.get("mode", ""))
+        async with self.lock:
+            if mode == "off":
+                self.trails.pop(symbol, None)
+                self.store.delete_trail(symbol)
+            else:
+                trail = make_trail(symbol, mode, msg.get("length", 22), msg.get("mult", 3), str(msg.get("maKind", "ema")))
+                self.trails[symbol] = trail
+                self.store.save_trail(symbol, trail.mode, trail.length, trail.mult, trail.ma_kind)
+        await self.trail_once()
+        await self._send(self.state())
+
+    def _trail_view(self, book) -> dict:
+        view = {}
+        for symbol, trail in self.trails.items():
+            quote = book.quotes.get(symbol)
+            level = None
+            if quote is not None:
+                level = trail_level(trail, book.daily.get(symbol, []), quote.last, quote.high)
+            view[symbol] = {**trail.as_dict(), "level": level}
+        return view
+
+    async def run_trails(self) -> None:
+        while True:
+            await asyncio.sleep(TRAIL_EVERY)
+            try:
+                await self.trail_once()
+            except Exception:
+                log.exception("trail pass failed")
+
+    async def trail_once(self) -> None:
+        """Raise each trailed stop to its level. A held long with no stop gets one."""
+        moves: list[Plan] = []
+        changed = False
+        async with self.lock:
+            if self.mode == "down" or (self.mode == "paper" and (self.ib is None or not self.ib.ready)):
+                return
+            broker = self._active()
+            book = broker.book
+            for symbol, trail in self.trails.items():
+                position = book.positions.get(symbol)
+                quote = book.quotes.get(symbol)
+                if position is None or quote is None or quote.last <= 0:
+                    continue
+                level = trail_level(trail, book.daily.get(symbol, []), quote.last, quote.high)
+                stop = _primary_stop(book, symbol)
+                target = next_stop(level, stop.stop_price if stop else None, quote.last)
+                if target is None:
+                    continue
+                if stop is not None:
+                    plan = Plan(modifies=[Modify(stop.id, stop_price=target)])
+                else:
+                    plan = Plan(
+                        intents=[
+                            Intent(symbol, "SELL", position.qty, "STP", stop_price=target, tif="GTC", label=f"{trail.mode} trail")
+                        ]
+                    )
+                    try:
+                        fit_sells(book, plan)
+                    except DeskError:
+                        continue
+                log.info("trail %s %s -> %s", symbol, stop.stop_price if stop else None, target)
+                changed = True
+                if self.mode == "paper":
+                    moves.append(plan)
+                else:
+                    broker.apply(plan, f"trail-{symbol}-{int(time.time())}")
+            ib = self.ib if self.mode == "paper" else None
+        for plan in moves:
+            await ib.send(plan)
+        if changed:
+            await self.push_book()
 
     async def connect(self, host: str, port: int, client_id: int) -> None:
         assert_local_paper(host, port)
@@ -203,6 +348,7 @@ class Desk:
         payload["type"] = "book"
         payload.pop("panes", None)
         payload["bars"] = last_bars(book)
+        payload["trails"] = self._trail_view(book)
         return payload
 
     def _active(self):
@@ -253,9 +399,10 @@ class Desk:
             self._active().set_symbol(symbol)
             ib = self.ib if self.mode == "paper" else None
         if ib is not None:
-            # Quotes, depth, tape and every chart move to the new symbol.
+            # Quotes, depth, tape, every chart and the daily context move to the new symbol.
             await ib.resubscribe()
             await ib.reload_panes()
+            ib.load_daily([symbol])
         await self._send(self.state())
 
     async def _set_pane(self, pane_id: str, bar_size: str, range_key: str) -> None:

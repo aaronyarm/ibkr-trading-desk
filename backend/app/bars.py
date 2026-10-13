@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import random
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
+from datetime import time as dt_time
+from zoneinfo import ZoneInfo
 
 IB_BAR = {
     "1 min": "1 min",
@@ -213,3 +215,93 @@ def _times(end: datetime, count: int, step: int) -> list[int]:
         cursor -= timedelta(seconds=step)
     found.reverse()
     return found
+
+
+NY = ZoneInfo("America/New_York")
+SESSION_OPEN = dt_time(9, 30)
+
+
+@dataclass
+class DailyStats:
+    """Swing-trading context for one symbol, from daily bars. Each field is None until there is enough history."""
+
+    adr: float | None = None
+    avg_volume: float | None = None
+    high_52w: float | None = None
+    ema10: float | None = None
+    ema20: float | None = None
+    sma50: float | None = None
+    atr: float | None = None
+
+
+def ema_last(values: list[float], period: int) -> float | None:
+    if len(values) < period:
+        return None
+    k = 2 / (period + 1)
+    value = sum(values[:period]) / period
+    for item in values[period:]:
+        value = item * k + value * (1 - k)
+    return value
+
+
+def daily_stats(bars: list[Bar]) -> DailyStats:
+    """ADR% and average volume use the 20 sessions before the latest bar, which may be a partial day."""
+    if len(bars) < 2:
+        return DailyStats()
+    prior = bars[-21:-1]
+    ranges = [bar.high / bar.low - 1 for bar in prior if bar.low > 0]
+    closes = [bar.close for bar in bars]
+    return DailyStats(
+        adr=round(sum(ranges) / len(ranges) * 100, 2) if ranges else None,
+        avg_volume=sum(bar.volume for bar in prior) / len(prior) if prior else None,
+        high_52w=max(bar.high for bar in bars[-252:]),
+        ema10=_round(ema_last(closes, 10)),
+        ema20=_round(ema_last(closes, 20)),
+        sma50=_round(sum(closes[-50:]) / 50) if len(closes) >= 50 else None,
+        atr=_round(atr(bars)),
+    )
+
+
+def atr(bars: list[Bar], period: int = 14) -> float | None:
+    """Wilder ATR over daily bars."""
+    if len(bars) < period + 1:
+        return None
+    ranges = [
+        max(bar.high - bar.low, abs(bar.high - prev.close), abs(bar.low - prev.close))
+        for prev, bar in zip(bars, bars[1:])
+    ]
+    value = sum(ranges[:period]) / period
+    for item in ranges[period:]:
+        value = (value * (period - 1) + item) / period
+    return value
+
+
+def moving_average(closes: list[float], period: int, kind: str) -> float | None:
+    if kind == "sma":
+        return sum(closes[-period:]) / period if len(closes) >= period else None
+    return ema_last(closes, period)
+
+
+def _round(value: float | None) -> float | None:
+    return None if value is None else _px(value)
+
+
+def opening_range(bars: list[Bar], minutes: int, today: date) -> float | None:
+    """High of the first `minutes` of today's regular session, from 1-min bars stamped at bar start.
+
+    None until the range is complete (a bar after it exists) or when the bars are not from today.
+    """
+    if not bars:
+        return None
+    if datetime.fromtimestamp(bars[-1].time, NY).date() != today:
+        return None
+    start = datetime.combine(today, SESSION_OPEN, NY).timestamp()
+    end = start + minutes * 60
+    inside = [bar for bar in bars if start <= bar.time < end]
+    if not inside or not any(bar.time >= end for bar in bars):
+        return None
+    return max(bar.high for bar in inside)
+
+
+def ny_today() -> date:
+    return datetime.now(NY).date()

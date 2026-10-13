@@ -1,0 +1,141 @@
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import type { Settings } from "./types";
+
+function Dialog(props: { open: boolean; title: string; onClose: () => void; children: ReactNode; foot?: ReactNode }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const dialog = ref.current;
+    if (!dialog) return;
+    if (props.open && !dialog.open) dialog.showModal();
+    if (!props.open && dialog.open) dialog.close();
+  }, [props.open]);
+  return (
+    <dialog ref={ref} onClose={props.onClose} onCancel={props.onClose}>
+      <div className="dialog-head">
+        <strong>{props.title}</strong>
+        <button className="icon-btn" aria-label="Close" onClick={props.onClose}>
+          ✕
+        </button>
+      </div>
+      <div className="dialog-body">{props.children}</div>
+      {props.foot ? <div className="dialog-foot">{props.foot}</div> : null}
+    </dialog>
+  );
+}
+
+export function SettingsDialog(props: {
+  open: boolean;
+  settings: Settings;
+  onClose: () => void;
+  onSave: (values: Settings) => void;
+}) {
+  const [draft, setDraft] = useState(() => toDraft(props.settings));
+  useEffect(() => {
+    if (props.open) setDraft(toDraft(props.settings));
+  }, [props.open]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const field = (key: keyof Omit<Settings, "confirmOrders">, label: string, hint: string) => (
+    <label className="field">
+      <span>{label}</span>
+      <input
+        className="num"
+        inputMode="decimal"
+        value={draft[key]}
+        onChange={(event) => setDraft((current) => ({ ...current, [key]: event.target.value }))}
+      />
+      <small className="faint">{hint}</small>
+    </label>
+  );
+
+  return (
+    <Dialog
+      open={props.open}
+      title="Settings"
+      onClose={props.onClose}
+      foot={
+        <>
+          <button className="btn ghost" onClick={props.onClose}>
+            Cancel
+          </button>
+          <button
+            className="btn primary"
+            onClick={() =>
+              props.onSave({
+                accountSize: Number(draft.accountSize),
+                rDollars: Number(draft.rDollars),
+                maxShares: Number(draft.maxShares),
+                maxNotional: Number(draft.maxNotional),
+                confirmOrders: draft.confirmOrders,
+              })
+            }
+          >
+            Save
+          </button>
+        </>
+      }
+    >
+      <div className="grid-2">
+        {field("rDollars", "1R in dollars", "Risk per ORH entry and the R columns")}
+        {field("accountSize", "Account size", "Risk buys stay under a quarter of it")}
+        {field("maxShares", "Max shares", "Per buy order")}
+        {field("maxNotional", "Max order value", "Per buy order, in dollars")}
+      </div>
+      <label className="toggle">
+        <input
+          type="checkbox"
+          checked={draft.confirmOrders}
+          onChange={(event) => setDraft((current) => ({ ...current, confirmOrders: event.target.checked }))}
+        />
+        <span>
+          Confirm before sending
+          <small>Hotkeys and buttons show the plan first. Enter sends, Esc drops it. Flatten, panic and cancel never wait.</small>
+        </span>
+      </label>
+    </Dialog>
+  );
+}
+
+function toDraft(settings: Settings) {
+  return {
+    accountSize: String(settings.accountSize),
+    rDollars: String(settings.rDollars),
+    maxShares: String(settings.maxShares),
+    maxNotional: String(settings.maxNotional),
+    confirmOrders: settings.confirmOrders,
+  };
+}
+
+const KEYS: [string, string][] = [
+  ["F8 / F9", "Buy over the 1 / 5 min opening range high, stop under the low"],
+  ["Ctrl+2 / Ctrl+3", "Risk $100 / $50, stop under the low of day"],
+  ["Ctrl+Y / F11", "Risk $100 / $50, stop under the day's midpoint"],
+  ["Ctrl+7 / Ctrl+Z / Ctrl+X", "Stop at the low / cost / midpoint"],
+  ["Alt+1 / Alt+2", "Stop at the daily 10 / 20 EMA"],
+  ["Ctrl+5 / Ctrl+6 / Ctrl+4", "Sell 33% / 50% / 70% and stop the rest at cost"],
+  ["Ctrl+9", "Flatten the symbol"],
+  ["Ctrl+Q", "Close every position"],
+  ["Ctrl+C", "Cancel the symbol's orders"],
+  ["F1 – F7", "Chart timeframes for the focused pane"],
+  ["Insert / Num + / Num −", "Fit / zoom in / zoom out"],
+  ["Page Down", "Line at the crosshair"],
+  ["Enter / Esc", "Send / drop a confirm"],
+];
+
+export function KeysDialog(props: { open: boolean; onClose: () => void }) {
+  return (
+    <Dialog open={props.open} title="Keyboard" onClose={props.onClose}>
+      <div className="help">
+        {KEYS.map(([key, text]) => (
+          <div key={key} style={{ display: "contents" }}>
+            <kbd style={{ justifySelf: "start" }}>{key}</kbd>
+            <span>{text}</span>
+          </div>
+        ))}
+      </div>
+      <p className="quiet">
+        Chrome may keep Ctrl+1 – Ctrl+9 for switching tabs. If those keys do nothing, open the desk in its own window:
+        <span className="mono"> chrome --app=http://127.0.0.1:5173</span>
+      </p>
+    </Dialog>
+  );
+}

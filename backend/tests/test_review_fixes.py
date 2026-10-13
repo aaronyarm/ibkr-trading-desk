@@ -5,7 +5,7 @@ import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
-from app.book import Book, Position, Quote, check_modify, fit_sells, make_view
+from app.book import Book, Position, Quote, plan_modify, fit_sells, make_view
 from app.desk import Desk
 from app.errors import DeskError
 from app.hotkeys import View, build_manual, build_plan
@@ -62,7 +62,7 @@ def test_stop_cannot_be_dragged_through_the_last():
         with pytest.raises(DeskError, match="through that stop"):
             await desk.submit({"type": "modify", "id": "m", "orderId": "s1", "price": last + 1})
         with pytest.raises(DeskError, match="gone"):
-            check_modify(desk.fake.book, "nope", 10)
+            plan_modify(desk.fake.book, "nope", 10)
 
     _run(go())
 
@@ -117,8 +117,8 @@ def test_demo_buy_fills_at_the_ask_not_the_limit():
 def test_twelve_hour_pane_and_unknown_pane():
     async def go():
         desk = Desk()
-        await desk.control({"type": "pane", "paneId": "h", "barSize": "12 hour", "range": "6M"})
-        assert next(p for p in desk.fake.book.panes if p.id == "h").bar_size == "12 hour"
+        await desk.control({"type": "pane", "paneId": "m", "barSize": "12 hour", "range": "6M"})
+        assert next(p for p in desk.fake.book.panes if p.id == "m").bar_size == "12 hour"
         with pytest.raises(DeskError, match="Unknown chart pane"):
             await desk.control({"type": "pane", "paneId": "zz", "barSize": "1 day", "range": "1Y"})
 

@@ -32,3 +32,21 @@ export function tone(value: number | null | undefined): "up" | "down" | "flat" {
 export function roundPx(price: number): number {
   return Math.abs(price) >= 1 ? Math.round(price * 100) / 100 : Math.round(price * 10000) / 10000;
 }
+
+export function orderPrice(order: { type: string; stopPrice: number | null; limitPrice: number | null }): number | null {
+  return order.type === "STP" || order.type === "STP LMT" ? order.stopPrice : order.limitPrice;
+}
+
+export function compact(value: number | null | undefined): string {
+  if (value == null || Number.isNaN(value)) return "—";
+  const abs = Math.abs(value);
+  if (abs >= 1e9) return `${(value / 1e9).toFixed(2)}B`;
+  if (abs >= 1e6) return `${(value / 1e6).toFixed(2)}M`;
+  if (abs >= 1e3) return `${(value / 1e3).toFixed(1)}K`;
+  return String(Math.round(value));
+}
+
+export function num(value: number | null | undefined, digits = 2, suffix = ""): string {
+  if (value == null || Number.isNaN(value)) return "—";
+  return `${value.toFixed(digits)}${suffix}`;
+}
