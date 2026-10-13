@@ -1,8 +1,11 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
-import type { Daily, Position, Quote, TrailMode, TrailState, WorkingOrder } from "./types";
+import { FitList } from "./fit";
+import { SENTIMENT_COLOR, ago } from "./news";
+import type { Daily, NewsBrief, Position, Quote, TrailMode, TrailState, WorkingOrder } from "./types";
 import { money, num, orderPrice, pct, px, signed, tone } from "./format";
 
 export type TrailConfig = { mode: TrailMode | "off"; length: number; mult: number; maKind: "ema" | "sma" };
+type RailTab = "trade" | "trail" | "ticket" | "news";
 
 type Props = {
   symbol: string;
@@ -27,7 +30,10 @@ type Props = {
   onCancel: (id: string) => void;
   onTrail: (config: TrailConfig) => void;
   preview: ReactNode;
-  news: ReactNode;
+  news: NewsBrief[];
+  newsStatus: string;
+  onNewsAll: () => void;
+  onNewsGoto: (time: number) => void;
   ready: boolean;
   locked: string;
 };
@@ -49,6 +55,7 @@ const TRAIL_DEFAULTS: Record<TrailMode, { length: number; mult: number }> = {
   atr: { length: 14, mult: 2 },
   ma: { length: 20, mult: 0 },
 };
+const TAB_KEY = "desk.railTab.v1";
 
 const KeyContext = createContext<{
   off: boolean;
@@ -66,7 +73,7 @@ function Key(key: KeyProps) {
   const desk = useContext(KeyContext);
   return (
     <button
-      className={`btn ${key.kind ?? ""}`}
+      className={`key ${key.kind ?? ""}`}
       title={key.entry && desk.locked ? desk.locked : key.title}
       disabled={desk.off || key.disabled || (key.entry && Boolean(desk.locked))}
       onClick={() => desk.onAction(key.action)}
@@ -75,188 +82,243 @@ function Key(key: KeyProps) {
       onFocus={() => desk.onHover(key.action)}
       onBlur={() => desk.onHover(null)}
     >
-      <span>
-        {key.label}
-        {key.sub ? <span className="sub">{key.sub}</span> : null}
+      <span className="key-label">{key.label}</span>
+      <span className="key-meta">
+        {key.sub ? <span className="key-sub">{key.sub}</span> : null}
+        {key.keys ? <kbd>{key.keys}</kbd> : null}
       </span>
-      {key.keys ? <kbd>{key.keys}</kbd> : null}
     </button>
   );
+}
+
+function loadTab(): RailTab {
+  try {
+    const saved = window.localStorage.getItem(TAB_KEY);
+    return saved === "trail" || saved === "ticket" || saved === "news" ? saved : "trade";
+  } catch {
+    return "trade";
+  }
 }
 
 export function PositionCard(props: Props) {
   const position = props.position;
   const flat = !position;
   const off = !props.ready;
+  const [tab, setTabState] = useState<RailTab>(loadTab);
+  const setTab = (next: RailTab) => {
+    setTabState(next);
+    try {
+      window.localStorage.setItem(TAB_KEY, next);
+    } catch {
+      // A remembered tab is a convenience only.
+    }
+  };
 
   const flags: ReactNode[] = [];
-  if (position?.belowEma10) flags.push(<span key="10" className="pill warn">Below 10 EMA</span>);
-  if (position?.belowEma20) flags.push(<span key="20" className="pill warn">Below 20 EMA</span>);
+  if (position?.belowEma10) flags.push(<span key="10" className="pill warn">&lt; 10 EMA</span>);
+  if (position?.belowEma20) flags.push(<span key="20" className="pill warn">&lt; 20 EMA</span>);
   if (position && position.stop == null) flags.push(<span key="ns" className="pill warn">No stop</span>);
-  if (props.trail) flags.push(<span key="tr" className="pill orh">Trailing · {trailName(props.trail)}</span>);
+  if (props.trail) flags.push(<span key="tr" className="pill orh" title={trailName(props.trail)}>Trailing</span>);
+  const today = props.news.filter((item) => Date.now() / 1000 - item.time < 86400).length;
 
   return (
     <KeyContext.Provider value={{ off, locked: props.locked, onAction: props.onAction, onHover: props.onHover }}>
-    <aside className="rail" id="position-card" tabIndex={-1}>
-      <div className="preview-dock">{props.preview}</div>
-      <div className="rail-section">
-        <div className="position-head">
-          <strong>{props.symbol}</strong>
-          <span className={flat ? "pill" : "pill long"}>{flat ? "Flat" : `Long ${position.qty.toLocaleString("en-US")}`}</span>
-          {position ? (
-            <span className={`pnl-big ${tone(position.openPnl)}`}>{signed(position.openR)}R</span>
-          ) : null}
-        </div>
-        {position ? (
-          <dl className="stats">
-            <Stat label="Open P&L" value={money(position.openPnl)} tone={tone(position.openPnl)} />
-            <Stat label="Open %" value={pct(position.openPnlPct)} tone={tone(position.openPnlPct)} />
-            <Stat label="Of account" value={num(position.pctAccount, 1, "%")} />
-            <Stat label="Average" value={px(position.avgCost)} />
-            <Stat label="Stop" value={px(position.stop)} />
-            <Stat label="At risk" value={position.riskR == null ? "—" : `${money(position.riskDollars)} · ${num(position.riskR, 2)}R`} />
-          </dl>
-        ) : (
-          <p className="quiet">No position. Entries are on; sell keys stay off.</p>
-        )}
-        {flags.length ? <div className="flags">{flags}</div> : null}
-        <div className="context">
-          <span>ADR <b>{num(props.daily.adr, 1, "%")}</b></span>
-          <span>ATR <b>{px(props.daily.atr)}</b></span>
-          <span>RVOL <b>{num(props.quote?.rvol, 2, "×")}</b></span>
-          <span>Spread <b>{props.quote ? px(props.quote.ask - props.quote.bid) : "—"}</b></span>
-        </div>
-      </div>
+      <aside className="rail" id="position-card" tabIndex={-1}>
+        <div className="preview-dock">{props.preview}</div>
 
-      {props.news}
-
-
-      <div className="rail-section">
-        {props.locked ? <div className="lock-note">Entries locked for today. {props.locked}. Exits and stops still work.</div> : null}
-        <div className="section-head">
-          <h2>Breakout entry</h2>
-          <span className="faint">1R = {money(props.rDollars)}</span>
-        </div>
-        <div className="grid-2">
-          <Key entry action="buy_orh_1" label="ORH 1 min" sub={props.openingRange.m1 ? `over ${px(props.openingRange.m1)}` : "range not set"} keys="F8" kind="orh" />
-          <Key entry action="buy_orh_5" label="ORH 5 min" sub={props.openingRange.m5 ? `over ${px(props.openingRange.m5)}` : "range not set"} keys="F9" kind="orh" />
-        </div>
-        <div className="grid-2" style={{ marginTop: 6 }}>
-          <Key entry action="buy_100_lod" label="$100 · low" keys="Ctrl+2" kind="buy" />
-          <Key entry action="buy_50_lod" label="$50 · low" keys="Ctrl+3" kind="buy" />
-          <Key entry action="buy_100_mid" label="$100 · mid" keys="Ctrl+Y" kind="buy" />
-          <Key entry action="buy_50_mid" label="$50 · mid" keys="F11" kind="buy" />
-        </div>
-      </div>
-
-      <div className="rail-section">
-        <h2 style={{ marginBottom: 8 }}>Stop</h2>
-        <div className="grid-3">
-          <Key action="stop_lod" label="Low" keys="Ctrl+7" kind="stop" disabled={flat} />
-          <Key action="stop_be" label="Cost" keys="Ctrl+Z" kind="stop" disabled={flat} />
-          <Key action="stop_mid" label="Mid" keys="Ctrl+X" kind="stop" disabled={flat} title="Midpoint of the day's range minus one cent" />
-          <Key action="stop_ema10" label="10 EMA" sub={px(props.daily.ema10)} keys="Alt+1" kind="stop" disabled={flat} />
-          <Key action="stop_ema20" label="20 EMA" sub={px(props.daily.ema20)} keys="Alt+2" kind="stop" disabled={flat} />
-          <Key action="arm_move" label="Drag" sub="on chart" disabled={flat || !position?.stopOrderId} />
-        </div>
-        <TrailPanel trail={props.trail} daily={props.daily} disabled={off || flat} onTrail={props.onTrail} />
-      </div>
-
-      <div className="rail-section">
-        <h2 style={{ marginBottom: 8 }}>Scale out</h2>
-        <div className="grid-3">
-          <Key action="trim_20" label="20%" kind="sell" disabled={flat} />
-          <Key action="sell_33" label="33%" keys="Ctrl+5" kind="sell" disabled={flat} />
-          <Key action="sell_50_last" label="50%" keys="Ctrl+6" kind="sell" disabled={flat} />
-          <Key action="sell_70" label="70% + BE" keys="Ctrl+4" kind="sell" disabled={flat} title="Sell 70%, stop the rest at cost" />
-          <Key action="sell_100" label="All · bid" kind="sell" disabled={flat} />
-          <Key action="arm_trim" label="At click" sub="33%" disabled={flat} />
-        </div>
-      </div>
-
-      <div className="rail-section">
-        <h2 style={{ marginBottom: 8 }}>Ticket</h2>
-        <form
-          className="ticket"
-          onSubmit={(event) => {
-            event.preventDefault();
-            props.onManual();
-          }}
-        >
-          <select aria-label="Side" value={props.side} onChange={(event) => props.setSide(event.target.value as "BUY" | "SELL")}>
-            <option>BUY</option>
-            <option>SELL</option>
-          </select>
-          <input className="num" aria-label="Shares" inputMode="numeric" placeholder="Shares" value={props.shares} onChange={(event) => props.setShares(event.target.value)} />
-          <select aria-label="Order type" value={props.orderType} onChange={(event) => props.setOrderType(event.target.value as "MKT" | "LMT" | "STP")}>
-            <option>LMT</option>
-            <option>MKT</option>
-            <option>STP</option>
-          </select>
-          <input
-            className="num"
-            aria-label="Price"
-            inputMode="decimal"
-            placeholder={props.orderType === "STP" ? "Trigger" : "Price"}
-            disabled={props.orderType === "MKT"}
-            value={props.price}
-            onChange={(event) => props.setPrice(event.target.value)}
-          />
-          <button
-            className={`btn ${props.side === "BUY" ? "buy" : "sell"}`}
-            type="submit"
-            disabled={off || (props.side === "BUY" && Boolean(props.locked))}
-            title={props.side === "BUY" && props.locked ? props.locked : undefined}
-          >
-            {props.side === "BUY" ? "Buy" : "Sell"} {props.shares || 0} {props.symbol} {props.orderType === "STP" ? "stop" : props.orderType.toLowerCase()}
-          </button>
-        </form>
-        <details style={{ marginTop: 8 }}>
-          <summary className="faint" style={{ cursor: "pointer", fontSize: 12 }}>More keys</summary>
-          <div className="grid-2" style={{ marginTop: 8 }}>
-            <Key entry action="buy" label="Buy · ask" kind="buy" />
-            <Key entry action="pyramid" label="Add · ask" kind="buy" disabled={flat} />
-            <Key entry action="buy_10" label="$10 · $1 stop" keys="Ctrl+P" kind="buy" />
-            <Key entry action="freeroll" label="Freeroll add" keys="Ctrl+=" kind="buy" disabled={flat} />
-            <Key entry action="test_open" label="Test at open" keys="F10" />
-            <Key action="sell_50" label="50% · bid" kind="sell" disabled={flat} />
+        <div className="rail-top">
+          <div className="position-head">
+            <strong>{props.symbol}</strong>
+            <span className={flat ? "pill" : "pill long"}>{flat ? "Flat" : `Long ${position.qty.toLocaleString("en-US")}`}</span>
+            {flags}
+            {position ? <span className={`pnl-big ${tone(position.openPnl)}`}>{signed(position.openR)}R</span> : null}
           </div>
-        </details>
-      </div>
+          {position ? (
+            <dl className="stats">
+              <Stat label="Open" value={money(position.openPnl)} tone={tone(position.openPnl)} />
+              <Stat label="Open %" value={pct(position.openPnlPct)} tone={tone(position.openPnlPct)} />
+              <Stat label="Acct" value={num(position.pctAccount, 1, "%")} />
+              <Stat label="Avg" value={px(position.avgCost)} />
+              <Stat label="Stop" value={px(position.stop)} />
+              <Stat label="Risk" value={position.riskR == null ? "—" : `${num(position.riskR, 2)}R`} title={money(position.riskDollars)} />
+            </dl>
+          ) : null}
+          <div className="context">
+            <span>ADR <b>{num(props.daily.adr, 1, "%")}</b></span>
+            <span>ATR <b>{px(props.daily.atr)}</b></span>
+            <span>RVOL <b>{num(props.quote?.rvol, 2, "×")}</b></span>
+            <span>Sprd <b>{props.quote ? px(props.quote.ask - props.quote.bid) : "—"}</b></span>
+            <span>1R <b>{money(props.rDollars).replace(".00", "")}</b></span>
+          </div>
+          {props.locked ? <div className="lock-note">Entries locked today. {props.locked}. Exits and stops still work.</div> : null}
+        </div>
 
-      <div className="rail-section">
-        <div className="section-head">
-          <h2>Working</h2>
-          {props.orders.length ? (
-            <button className="btn ghost" style={{ minHeight: 24, padding: "2px 6px" }} disabled={off} onClick={() => props.onAction("cancel")}>
-              Cancel all <kbd>Ctrl+C</kbd>
+        <div className="rail-tabs" role="tablist">
+          {(["trade", "trail", "ticket", "news"] as RailTab[]).map((item) => (
+            <button key={item} role="tab" aria-selected={tab === item} className={tab === item ? "on" : ""} onClick={() => setTab(item)}>
+              {item}
+              {item === "trade" && props.orders.length ? <span className="count">{props.orders.length}</span> : null}
+              {item === "trail" && props.trail ? <span className="count on-dot" /> : null}
+              {item === "news" && today ? <span className="count">{today}</span> : null}
             </button>
+          ))}
+        </div>
+
+        <div className="rail-body">
+          {tab === "trade" ? (
+            <>
+              <Group title="Entry">
+                <Key entry action="buy_orh_1" label="ORH 1m" sub={props.openingRange.m1 ? px(props.openingRange.m1) : "not set"} keys="F8" kind="orh" />
+                <Key entry action="buy_orh_5" label="ORH 5m" sub={props.openingRange.m5 ? px(props.openingRange.m5) : "not set"} keys="F9" kind="orh" />
+                <Key entry action="buy_100_lod" label="$100 low" keys="Ctrl+2" kind="buy" />
+                <Key entry action="buy_50_lod" label="$50 low" keys="Ctrl+3" kind="buy" />
+                <Key entry action="buy_100_mid" label="$100 mid" keys="Ctrl+Y" kind="buy" />
+                <Key entry action="buy_50_mid" label="$50 mid" keys="F11" kind="buy" />
+              </Group>
+              <Group title="Stop">
+                <Key action="stop_lod" label="Low" keys="Ctrl+7" kind="stop" disabled={flat} />
+                <Key action="stop_be" label="Cost" keys="Ctrl+Z" kind="stop" disabled={flat} />
+                <Key action="stop_mid" label="Mid" keys="Ctrl+X" kind="stop" disabled={flat} title="Midpoint of the day's range minus one cent" />
+                <Key action="stop_ema10" label="10 EMA" sub={px(props.daily.ema10)} keys="Alt+1" kind="stop" disabled={flat} />
+                <Key action="stop_ema20" label="20 EMA" sub={px(props.daily.ema20)} keys="Alt+2" kind="stop" disabled={flat} />
+                <Key action="arm_move" label="Drag" sub="chart" disabled={flat || !position?.stopOrderId} />
+              </Group>
+              <Group title="Scale out">
+                <Key action="trim_20" label="20%" kind="sell" disabled={flat} />
+                <Key action="sell_33" label="33%" keys="Ctrl+5" kind="sell" disabled={flat} />
+                <Key action="sell_50_last" label="50%" keys="Ctrl+6" kind="sell" disabled={flat} />
+                <Key action="sell_70" label="70%+BE" keys="Ctrl+4" kind="sell" disabled={flat} title="Sell 70%, stop the rest at cost" />
+                <Key action="sell_100" label="All" sub="bid" kind="sell" disabled={flat} />
+                <Key action="arm_trim" label="At click" sub="33%" disabled={flat} />
+              </Group>
+              <div className="working">
+                <div className="section-head">
+                  <span className="label">Working</span>
+                  {props.orders.length ? (
+                    <button className="link" disabled={off} onClick={() => props.onAction("cancel")}>
+                      Cancel all <kbd>Ctrl+C</kbd>
+                    </button>
+                  ) : null}
+                </div>
+                <FitList items={props.orders} rowHeight={28} empty={<p className="quiet">No working orders.</p>}>
+                  {(visible) => (
+                    <ul className="orders">
+                      {visible.map((order) => (
+                        <li key={order.id} className={order.active ? "" : "waiting"} title={order.active ? order.status : "Waits for its entry to fill"}>
+                          <span className={`side ${order.side === "BUY" ? "up" : "down"}`}>{order.side}</span>
+                          <span className="grow">
+                            <span className="num">{order.qty}</span> {order.type} <span className="num">{px(orderPrice(order))}</span>
+                            <span className="faint"> · {order.label || order.tif}</span>
+                          </span>
+                          <button className="x" onClick={() => props.onCancel(order.id)} disabled={off} aria-label="Cancel order">
+                            ✕
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </FitList>
+              </div>
+            </>
+          ) : null}
+
+          {tab === "trail" ? <TrailPanel trail={props.trail} daily={props.daily} disabled={off || flat} onTrail={props.onTrail} /> : null}
+
+          {tab === "ticket" ? (
+            <>
+              <form
+                className="ticket"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  props.onManual();
+                }}
+              >
+                <select aria-label="Side" value={props.side} onChange={(event) => props.setSide(event.target.value as "BUY" | "SELL")}>
+                  <option>BUY</option>
+                  <option>SELL</option>
+                </select>
+                <input className="num" aria-label="Shares" inputMode="numeric" placeholder="Shares" value={props.shares} onChange={(event) => props.setShares(event.target.value)} />
+                <select aria-label="Order type" value={props.orderType} onChange={(event) => props.setOrderType(event.target.value as "MKT" | "LMT" | "STP")}>
+                  <option>LMT</option>
+                  <option>MKT</option>
+                  <option>STP</option>
+                </select>
+                <input
+                  className="num"
+                  aria-label="Price"
+                  inputMode="decimal"
+                  placeholder={props.orderType === "STP" ? "Trigger" : "Price"}
+                  disabled={props.orderType === "MKT"}
+                  value={props.price}
+                  onChange={(event) => props.setPrice(event.target.value)}
+                />
+                <button
+                  className={`btn ${props.side === "BUY" ? "buy" : "sell"}`}
+                  type="submit"
+                  disabled={off || (props.side === "BUY" && Boolean(props.locked))}
+                  title={props.side === "BUY" && props.locked ? props.locked : undefined}
+                >
+                  {props.side === "BUY" ? "Buy" : "Sell"} {props.shares || 0} {props.symbol} {props.orderType === "STP" ? "stop" : props.orderType.toLowerCase()}
+                </button>
+              </form>
+              <Group title="More keys">
+                <Key entry action="buy" label="Buy" sub="ask" kind="buy" />
+                <Key entry action="pyramid" label="Add" sub="ask" kind="buy" disabled={flat} />
+                <Key entry action="buy_10" label="$10" sub="$1 stop" keys="Ctrl+P" kind="buy" />
+                <Key entry action="freeroll" label="Freeroll" keys="Ctrl+=" kind="buy" disabled={flat} />
+                <Key entry action="test_open" label="Test open" keys="F10" />
+                <Key action="sell_50" label="50%" sub="bid" kind="sell" disabled={flat} />
+              </Group>
+            </>
+          ) : null}
+
+          {tab === "news" ? (
+            <div className="rail-news">
+              <div className="section-head">
+                <span className="label">{today ? `${today} in the last 24 hours` : "Latest"}</span>
+                <button className="link" onClick={props.onNewsAll}>
+                  All {props.news.length} →
+                </button>
+              </div>
+              {props.newsStatus ? <p className="quiet">{props.newsStatus}</p> : null}
+              <FitList
+                items={props.news.slice().reverse()}
+                rowHeight={46}
+                resetKey={props.symbol}
+                empty={<p className="quiet">No news for {props.symbol} from Massive yet.</p>}
+              >
+                {(visible) => (
+                  <ul className="mini-news">
+                    {visible.map((item) => (
+                      <li key={item.id} onClick={() => props.onNewsGoto(item.time)} title="Show on the chart">
+                        <i style={{ background: SENTIMENT_COLOR[item.sentiment ?? "none"] }} />
+                        <span className="mini-title">{item.title}</span>
+                        <span className="faint">{ago(item.time)}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </FitList>
+            </div>
           ) : null}
         </div>
-        {props.orders.length === 0 ? <p className="quiet">No working orders.</p> : null}
-        <ul className="orders">
-          {props.orders.map((order) => (
-            <li key={order.id} className={order.active ? "" : "waiting"} title={order.active ? order.status : "Waits for its entry to fill"}>
-              <span className={`side ${order.side === "BUY" ? "up" : "down"}`}>{order.side}</span>
-              <span className="grow">
-                <span className="num">{order.qty}</span> {order.type} <span className="num">{px(orderPrice(order))}</span>
-                <span className="faint"> · {order.label || order.tif}</span>
-              </span>
-              <button className="btn ghost" style={{ minHeight: 22, padding: "0 6px" }} onClick={() => props.onCancel(order.id)} disabled={off}>
-                ✕
-              </button>
-            </li>
-          ))}
-        </ul>
-      </div>
-    </aside>
+      </aside>
     </KeyContext.Provider>
   );
 }
 
-function Stat(props: { label: string; value: string; tone?: string }) {
+function Group(props: { title: string; children: ReactNode }) {
   return (
-    <div className="stat">
+    <div className="key-group">
+      <span className="label">{props.title}</span>
+      <div className="keys">{props.children}</div>
+    </div>
+  );
+}
+
+function Stat(props: { label: string; value: string; tone?: string; title?: string }) {
+  return (
+    <div className="stat" title={props.title}>
       <dt>{props.label}</dt>
       <dd className={props.tone}>{props.value}</dd>
     </div>
@@ -297,22 +359,26 @@ function TrailPanel(props: {
   }
 
   const level = props.trail?.level;
+  const explain =
+    mode === "chandelier"
+      ? "Highest high of the last N days, minus k × ATR."
+      : mode === "atr"
+        ? "Last price minus k × ATR."
+        : "A daily moving average, minus an optional ATR cushion.";
   return (
-    <div style={{ marginTop: 12 }}>
-      <div className="section-head">
-        <span className="label">Trailing stop</span>
-        <div className="seg" role="tablist" aria-label="Trail type">
-          {(["chandelier", "atr", "ma"] as TrailMode[]).map((item) => (
-            <button key={item} className={mode === item ? "on" : ""} onClick={() => pick(item)}>
-              {item === "chandelier" ? "Chandelier" : item === "atr" ? "ATR" : "MA"}
-            </button>
-          ))}
-        </div>
+    <div className="trail">
+      <div className="seg wide" role="tablist" aria-label="Trail type">
+        {(["chandelier", "atr", "ma"] as TrailMode[]).map((item) => (
+          <button key={item} className={mode === item ? "on" : ""} onClick={() => pick(item)}>
+            {item === "chandelier" ? "Chandelier" : item === "atr" ? "ATR" : "Moving avg"}
+          </button>
+        ))}
       </div>
+      <p className="quiet">{explain}</p>
       <div className="trail-row">
         {mode !== "atr" ? (
           <label className="field">
-            <span>{mode === "ma" ? "Period" : "High of"}</span>
+            <span>{mode === "ma" ? "Period" : "High of (days)"}</span>
             <input className="num" inputMode="numeric" value={length} onChange={(event) => setLength(event.target.value)} />
           </label>
         ) : null}
@@ -331,37 +397,35 @@ function TrailPanel(props: {
         ) : (
           <div className="field">
             <span>ATR 14</span>
-            <span className="num" style={{ padding: "6px 0", textTransform: "none", letterSpacing: 0, color: "var(--text)" }}>
-              {px(props.daily.atr)}
-            </span>
+            <span className="num field-value">{px(props.daily.atr)}</span>
           </div>
         )}
       </div>
       <div className="trail-status">
         {props.trail ? (
           <span>
-            Level <b>{px(level)}</b>
+            {trailName(props.trail)} · level <b>{px(level)}</b>
             {level == null ? " · waiting on daily bars" : ""}
           </span>
         ) : (
           <span>Raises the stop only. Never lowers it.</span>
         )}
-        <span style={{ display: "flex", gap: 6 }}>
-          {props.trail ? (
-            <button className="btn ghost" style={{ minHeight: 28 }} disabled={props.disabled} onClick={() => props.onTrail({ mode: "off", length: 0, mult: 0, maKind })}>
-              Off
-            </button>
-          ) : null}
-          <button
-            className="btn stop"
-            style={{ minHeight: 28 }}
-            disabled={props.disabled}
-            onClick={() => props.onTrail({ mode, length: Number(length) || TRAIL_DEFAULTS[mode].length, mult: Number(mult), maKind })}
-          >
-            {props.trail ? "Update" : "Start trail"}
-          </button>
-        </span>
       </div>
+      <div className="trail-actions">
+        {props.trail ? (
+          <button className="btn ghost" disabled={props.disabled} onClick={() => props.onTrail({ mode: "off", length: 0, mult: 0, maKind })}>
+            Turn off
+          </button>
+        ) : null}
+        <button
+          className="btn stop"
+          disabled={props.disabled}
+          onClick={() => props.onTrail({ mode, length: Number(length) || TRAIL_DEFAULTS[mode].length, mult: Number(mult), maKind })}
+        >
+          {props.trail ? "Update trail" : "Start trail"}
+        </button>
+      </div>
+      {props.disabled ? <p className="quiet">Needs an open position.</p> : null}
     </div>
   );
 }

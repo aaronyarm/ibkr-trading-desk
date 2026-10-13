@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { FitList } from "./fit";
 import type { AuditEntry } from "./types";
 
 type Props = {
@@ -40,7 +41,7 @@ export function LogPanel(props: Props) {
 
   return (
     <div className="log">
-      <div className="news-bar">
+      <div className="panel-bar">
         <div className="seg">
           {(Object.keys(GROUPS) as (keyof typeof GROUPS)[]).map((item) => (
             <button key={item} className={group === item ? "on" : ""} onClick={() => setGroup(item)}>
@@ -48,35 +49,38 @@ export function LogPanel(props: Props) {
             </button>
           ))}
         </div>
-        <input className="news-search" placeholder="Search symbol, order id or text" value={query} onChange={(event) => setQuery(event.target.value)} />
-        <a className="btn ghost" href={props.exportUrl} download>
+        <input className="panel-search" placeholder="Search symbol, order id or text" value={query} onChange={(event) => setQuery(event.target.value)} />
+        <a className="btn ghost slim" href={props.exportUrl} download>
           Export CSV
         </a>
       </div>
-      {rows.length === 0 ? <p className="empty">Nothing logged yet.</p> : null}
-      <table className="log-table">
-        <tbody>
-          {rows.map((entry) => (
-            <tr key={entry.id} onClick={() => entry.symbol && props.onSymbol(entry.symbol)}>
-              <td className="mono faint">{CLOCK.format(new Date(entry.ts * 1000))}</td>
-              <td>
-                <span className={`kind ${entry.kind}`}>{entry.kind}</span>
-              </td>
-              <td>{entry.symbol}</td>
-              <td className="mono faint">{entry.ref ? `#${entry.ref.slice(0, 10)}` : ""}</td>
-              <td className="log-message">
-                {entry.message}
-                {typeof entry.data.latency_us === "number" ? (
-                  <span className="latency" title="Request received to order written to IB">
-                    {(entry.data.latency_us / 1000).toFixed(2)} ms
-                  </span>
-                ) : null}
-                {entry.mode !== "paper" ? <span className="faint"> · {entry.mode}</span> : null}
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
+      <FitList items={rows} rowHeight={24} resetKey={`${group}|${query}`} empty={<p className="empty">Nothing logged yet.</p>}>
+        {(visible) => (
+          <table className="log-table">
+            <tbody>
+              {visible.map((entry) => (
+                <tr key={entry.id} onClick={() => entry.symbol && props.onSymbol(entry.symbol)} title={entry.message}>
+                  <td className="mono faint">{CLOCK.format(new Date(entry.ts * 1000))}</td>
+                  <td>
+                    <span className={`kind ${entry.kind}`}>{entry.kind}</span>
+                  </td>
+                  <td>{entry.symbol}</td>
+                  <td className="mono faint">{entry.ref ? `#${entry.ref.slice(0, 10)}` : ""}</td>
+                  <td className="log-message">
+                    {entry.message}
+                    {typeof entry.data.latency_us === "number" ? (
+                      <span className="latency" title="Request received to order written to IB">
+                        {(entry.data.latency_us / 1000).toFixed(2)} ms
+                      </span>
+                    ) : null}
+                    {entry.mode !== "paper" ? <span className="faint"> · {entry.mode}</span> : null}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </FitList>
     </div>
   );
 }

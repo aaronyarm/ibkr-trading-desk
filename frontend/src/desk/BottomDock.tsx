@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { FitList } from "./fit";
 import { Splitter } from "./Splitter";
 import type { Account, DeskState, Fill, Position, Quote, WorkingOrder } from "./types";
 import { compact, money, num, orderPrice, pct, px, signed, tone } from "./format";
@@ -8,13 +9,15 @@ type SortKey = "symbol" | "last" | "changePct" | "adr" | "rvol" | "fromHigh";
 
 const NEW_LIST = "__new__";
 const HOLD_MS = 700;
+const ROW = 24;
+const HEAD = 24;
 const COLUMNS: { key: SortKey; label: string; title?: string }[] = [
   { key: "symbol", label: "Symbol" },
   { key: "last", label: "Last" },
   { key: "changePct", label: "Chg" },
   { key: "adr", label: "ADR", title: "Average daily range, 20 sessions" },
   { key: "rvol", label: "RVOL", title: "Volume today vs 20-day average" },
-  { key: "fromHigh", label: "Off high", title: "Distance from the 52-week high" },
+  { key: "fromHigh", label: "Off hi", title: "Distance from the 52-week high" },
 ];
 
 type Props = {
@@ -88,7 +91,7 @@ export function BottomDock(props: Props) {
             <option value={NEW_LIST}>New list…</option>
           </select>
           <form
-            style={{ display: "flex", flex: 1 }}
+            style={{ display: "flex", flex: 1, minWidth: 0 }}
             onSubmit={(event) => {
               event.preventDefault();
               if (!symbol.trim()) return;
@@ -96,69 +99,82 @@ export function BottomDock(props: Props) {
               setSymbol("");
             }}
           >
-            <input aria-label="Add symbol" placeholder="+ Add symbol" value={symbol} onChange={(event) => setSymbol(event.target.value)} />
+            <input aria-label="Add symbol" placeholder="+ Add" value={symbol} onChange={(event) => setSymbol(event.target.value)} />
           </form>
         </div>
         <div className="markets">
           {markets.map((item) => {
             const quote = props.quotes.get(item);
             return (
-              <button key={item} className="market" onClick={() => props.onSymbol(item)}>
+              <button key={item} className="market" onClick={() => props.onSymbol(item)} title={`${item} ${quote ? px(quote.last) : ""}`}>
                 <b>{item}</b>
-                <span className="num">{quote ? px(quote.last) : "—"}</span>
-                <span className={`num ${tone(quote?.changePct)}`}>{quote ? pct(quote.changePct) : ""}</span>
+                <span className={`num ${tone(quote?.changePct)}`}>{quote ? pct(quote.changePct) : "—"}</span>
               </button>
             );
           })}
         </div>
-        <table>
-          <thead>
-            <tr>
-              {COLUMNS.map((column) => [
-                column.key === "last" ? <th key="spark" aria-label="30 days" title="Last 30 daily closes" /> : null,
-                <th
-                  key={column.key}
-                  title={column.title}
-                  className={`sortable ${sort.key === column.key ? "sorted" : ""}`}
-                  onClick={() => setSort((current) => ({ key: column.key, dir: current.key === column.key ? (current.dir === 1 ? -1 : 1) : column.key === "symbol" ? 1 : -1 }))}
-                >
-                  {column.label}
-                  {sort.key === column.key ? (sort.dir === 1 ? " ↑" : " ↓") : ""}
-                </th>,
-              ])}
-              <th aria-label="Remove" />
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map(({ symbol: item, quote }) => (
-              <tr key={item} className={item === props.state.symbol ? "active" : ""} onClick={() => props.onSymbol(item)}>
-                <td>{item}</td>
-                <td className="spark-cell">
-                  <Spark values={props.state.sparks?.[item]} />
-                </td>
-                <td>{quote ? px(quote.last) : "—"}</td>
-                <td className={tone(quote?.changePct)}>{quote ? pct(quote.changePct) : "—"}</td>
-                <td>{num(quote?.adr, 1, "%")}</td>
-                <td className={quote?.rvol != null && quote.rvol >= 1.5 ? "hot" : ""}>{num(quote?.rvol, 2, "×")}</td>
-                <td className={quote?.fromHigh != null && quote.fromHigh > -5 ? "hot" : ""}>{num(quote?.fromHigh, 1, "%")}</td>
-                <td>
-                  <button
-                    className="remove"
-                    aria-label={`Remove ${item} from ${shownList}`}
-                    title="Remove"
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      props.onWatch("remove", shownList, item);
-                    }}
-                  >
-                    ✕
-                  </button>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-        {rows.length === 0 ? <p className="empty">Empty list. Add a symbol above.</p> : null}
+        <FitList
+          items={rows}
+          rowHeight={ROW}
+          reserve={HEAD}
+          resetKey={shownList}
+          empty={<p className="empty">Empty list. Add a symbol above.</p>}
+        >
+          {(visible) => (
+            <table>
+              <thead>
+                <tr>
+                  {COLUMNS.map((column) => [
+                    column.key === "last" ? <th key="spark" aria-label="30 days" title="Last 30 daily closes" /> : null,
+                    <th
+                      key={column.key}
+                      title={column.title}
+                      className={`sortable ${sort.key === column.key ? "sorted" : ""}`}
+                      onClick={() =>
+                        setSort((current) => ({
+                          key: column.key,
+                          dir: current.key === column.key ? (current.dir === 1 ? -1 : 1) : column.key === "symbol" ? 1 : -1,
+                        }))
+                      }
+                    >
+                      {column.label}
+                      {sort.key === column.key ? (sort.dir === 1 ? " ↑" : " ↓") : ""}
+                    </th>,
+                  ])}
+                  <th aria-label="Remove" />
+                </tr>
+              </thead>
+              <tbody>
+                {visible.map(({ symbol: item, quote }) => (
+                  <tr key={item} className={item === props.state.symbol ? "active" : ""} onClick={() => props.onSymbol(item)}>
+                    <td>{item}</td>
+                    <td className="spark-cell">
+                      <Spark values={props.state.sparks?.[item]} />
+                    </td>
+                    <td>{quote ? px(quote.last) : "—"}</td>
+                    <td className={tone(quote?.changePct)}>{quote ? pct(quote.changePct) : "—"}</td>
+                    <td>{num(quote?.adr, 1, "%")}</td>
+                    <td className={quote?.rvol != null && quote.rvol >= 1.5 ? "hot" : ""}>{num(quote?.rvol, 2, "×")}</td>
+                    <td className={quote?.fromHigh != null && quote.fromHigh > -5 ? "hot" : ""}>{num(quote?.fromHigh, 1, "%")}</td>
+                    <td>
+                      <button
+                        className="remove"
+                        aria-label={`Remove ${item} from ${shownList}`}
+                        title="Remove"
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          props.onWatch("remove", shownList, item);
+                        }}
+                      >
+                        ✕
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </FitList>
       </section>
 
       <Splitter dir="x" label="Resize watchlist" onDrag={props.onListsDrag} onReset={props.onListsReset} />
@@ -172,12 +188,14 @@ export function BottomDock(props: Props) {
             </button>
           ))}
         </div>
-        {tab === "news" ? props.news : null}
-        {tab === "log" ? props.log : null}
-        {tab === "positions" ? <Positions rows={props.state.positions} active={props.state.symbol} onSymbol={props.onSymbol} /> : null}
-        {tab === "orders" ? <Orders rows={props.state.orders} onSymbol={props.onSymbol} /> : null}
-        {tab === "fills" ? <Fills rows={props.state.fills} /> : null}
-        {tab === "tape" ? <Tape state={props.state} /> : null}
+        <div className="tab-body">
+          {tab === "news" ? props.news : null}
+          {tab === "log" ? props.log : null}
+          {tab === "positions" ? <Positions rows={props.state.positions} active={props.state.symbol} onSymbol={props.onSymbol} /> : null}
+          {tab === "orders" ? <Orders rows={props.state.orders} onSymbol={props.onSymbol} /> : null}
+          {tab === "fills" ? <Fills rows={props.state.fills} /> : null}
+          {tab === "tape" ? <Tape state={props.state} /> : null}
+        </div>
       </section>
 
       <AccountPanel account={props.state.account} ready={props.ready} onFlatten={props.onFlatten} onPanic={props.onPanic} />
@@ -186,102 +204,113 @@ export function BottomDock(props: Props) {
 }
 
 function Positions(props: { rows: Position[]; active: string; onSymbol: (symbol: string) => void }) {
-  if (props.rows.length === 0) return <p className="empty">No open positions.</p>;
   return (
-    <table>
-      <thead>
-        <tr>
-          <th>Symbol</th>
-          <th>Qty</th>
-          <th>Avg</th>
-          <th>Last</th>
-          <th>Open</th>
-          <th>Open R</th>
-          <th>Acct</th>
-          <th>Stop</th>
-          <th>Risk</th>
-          <th>Trend</th>
-        </tr>
-      </thead>
-      <tbody>
-        {props.rows.map((row) => (
-          <tr key={row.symbol} className={row.symbol === props.active ? "active" : ""} onClick={() => props.onSymbol(row.symbol)}>
-            <td>{row.symbol}</td>
-            <td>{row.qty.toLocaleString("en-US")}</td>
-            <td>{px(row.avgCost)}</td>
-            <td>{px(row.last)}</td>
-            <td className={tone(row.openPnl)}>{money(row.openPnl)}</td>
-            <td className={tone(row.openR)}>{signed(row.openR)}R</td>
-            <td>{num(row.pctAccount, 1, "%")}</td>
-            <td className={row.stop == null ? "down" : ""}>{row.stop == null ? "none" : px(row.stop)}</td>
-            <td>{row.riskR == null ? "—" : `${num(row.riskR, 2)}R`}</td>
-            <td className={row.belowEma20 ? "down" : row.belowEma10 ? "flat" : "up"}>
-              {row.belowEma20 ? "< 20 EMA" : row.belowEma10 ? "< 10 EMA" : row.belowEma10 == null ? "—" : "above"}
-            </td>
-          </tr>
-        ))}
-      </tbody>
-    </table>
+    <FitList items={props.rows} rowHeight={ROW} reserve={HEAD} empty={<p className="empty">No open positions.</p>}>
+      {(visible) => (
+        <table>
+          <thead>
+            <tr>
+              <th>Symbol</th>
+              <th>Qty</th>
+              <th>Avg</th>
+              <th>Last</th>
+              <th>Open</th>
+              <th>R</th>
+              <th title="Share of the account">Acct</th>
+              <th>Stop</th>
+              <th title="Risk to the stop, in R">Risk</th>
+              <th>Trend</th>
+            </tr>
+          </thead>
+          <tbody>
+            {visible.map((row) => (
+              <tr key={row.symbol} className={row.symbol === props.active ? "active" : ""} onClick={() => props.onSymbol(row.symbol)}>
+                <td>{row.symbol}</td>
+                <td>{row.qty.toLocaleString("en-US")}</td>
+                <td>{px(row.avgCost)}</td>
+                <td>{px(row.last)}</td>
+                <td className={tone(row.openPnl)} title={pct(row.openPnlPct)}>
+                  {money(row.openPnl)}
+                </td>
+                <td className={tone(row.openR)}>{signed(row.openR)}</td>
+                <td>{num(row.pctAccount, 0, "%")}</td>
+                <td className={row.stop == null ? "down" : ""}>{row.stop == null ? "none" : px(row.stop)}</td>
+                <td>{row.riskR == null ? "—" : num(row.riskR, 2)}</td>
+                <td className={row.belowEma20 ? "down" : row.belowEma10 ? "flat" : "up"}>
+                  {row.belowEma20 ? "< 20E" : row.belowEma10 ? "< 10E" : row.belowEma10 == null ? "—" : "above"}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </FitList>
   );
 }
 
 function Orders(props: { rows: WorkingOrder[]; onSymbol: (symbol: string) => void }) {
-  if (props.rows.length === 0) return <p className="empty">No working orders.</p>;
   return (
-    <table>
-      <thead>
-        <tr>
-          <th>Symbol</th>
-          <th>Side</th>
-          <th>Qty</th>
-          <th>Type</th>
-          <th>Price</th>
-          <th>TIF</th>
-          <th>Status</th>
-        </tr>
-      </thead>
-      <tbody>
-        {props.rows.map((row) => (
-          <tr key={row.id} onClick={() => props.onSymbol(row.symbol)}>
-            <td>{row.symbol}</td>
-            <td className={row.side === "BUY" ? "up" : "down"}>{row.side}</td>
-            <td>{row.qty}</td>
-            <td>{row.type}</td>
-            <td>{px(orderPrice(row))}</td>
-            <td>{row.tif}</td>
-            <td className="flat">{row.active ? row.status : "waits for entry"}</td>
-          </tr>
-        ))}
-      </tbody>
-    </table>
+    <FitList items={props.rows} rowHeight={ROW} reserve={HEAD} empty={<p className="empty">No working orders.</p>}>
+      {(visible) => (
+        <table>
+          <thead>
+            <tr>
+              <th>Symbol</th>
+              <th>Side</th>
+              <th>Qty</th>
+              <th>Type</th>
+              <th>Price</th>
+              <th>TIF</th>
+              <th>Status</th>
+            </tr>
+          </thead>
+          <tbody>
+            {visible.map((row) => (
+              <tr key={row.id} onClick={() => props.onSymbol(row.symbol)}>
+                <td>{row.symbol}</td>
+                <td className={row.side === "BUY" ? "up" : "down"}>{row.side}</td>
+                <td>{row.qty}</td>
+                <td>{row.type}</td>
+                <td>{px(orderPrice(row))}</td>
+                <td>{row.tif}</td>
+                <td className="flat">{row.active ? row.status : "waits for entry"}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </FitList>
   );
 }
 
 function Fills(props: { rows: Fill[] }) {
-  if (props.rows.length === 0) return <p className="empty">No fills yet.</p>;
   return (
-    <table>
-      <thead>
-        <tr>
-          <th>Time</th>
-          <th>Symbol</th>
-          <th>Side</th>
-          <th>Qty</th>
-          <th>Price</th>
-        </tr>
-      </thead>
-      <tbody>
-        {props.rows.map((row, index) => (
-          <tr key={`${row.time}-${row.symbol}-${index}`}>
-            <td className="mono">{row.time}</td>
-            <td>{row.symbol}</td>
-            <td className={row.side === "BUY" ? "up" : "down"}>{row.side}</td>
-            <td>{row.qty}</td>
-            <td>{px(row.price)}</td>
-          </tr>
-        ))}
-      </tbody>
-    </table>
+    <FitList items={props.rows} rowHeight={ROW} reserve={HEAD} empty={<p className="empty">No fills yet.</p>}>
+      {(visible) => (
+        <table>
+          <thead>
+            <tr>
+              <th>Time</th>
+              <th>Symbol</th>
+              <th>Side</th>
+              <th>Qty</th>
+              <th>Price</th>
+            </tr>
+          </thead>
+          <tbody>
+            {visible.map((row, index) => (
+              <tr key={`${row.time}-${row.symbol}-${index}`}>
+                <td className="mono">{row.time}</td>
+                <td>{row.symbol}</td>
+                <td className={row.side === "BUY" ? "up" : "down"}>{row.side}</td>
+                <td>{row.qty}</td>
+                <td>{px(row.price)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </FitList>
   );
 }
 
@@ -289,39 +318,39 @@ function Tape(props: { state: DeskState }) {
   const { bids, asks } = props.state.depth;
   const biggest = Math.max(1, ...bids.map((level) => level.size), ...asks.map((level) => level.size));
   const error = props.state.depthError || props.state.tapeError;
+  const depth = [
+    ...asks.slice(0, 6).reverse().map((level) => ({ ...level, side: "ask" as const })),
+    ...bids.slice(0, 6).map((level) => ({ ...level, side: "bid" as const })),
+  ];
   return (
     <div className="tape">
-      <div>
-        <h2>Depth</h2>
-        {error ? <p className="quiet">{error}</p> : null}
+      <div className="tape-col">
+        <h2>Depth{error ? <span className="faint"> · {error}</span> : null}</h2>
         <ul>
-          {asks.slice().reverse().map((level) => (
-            <li key={`a${level.price}`} className="down">
-              <span className="bar" style={{ width: `${(level.size / biggest) * 100}%`, background: "var(--down)" }} />
-              <span>{px(level.price)}</span>
-              <span>{compact(level.size)}</span>
-            </li>
-          ))}
-          {bids.map((level) => (
-            <li key={`b${level.price}`} className="up">
-              <span className="bar" style={{ width: `${(level.size / biggest) * 100}%`, background: "var(--up)" }} />
+          {depth.map((level) => (
+            <li key={`${level.side}${level.price}`} className={level.side === "ask" ? "down" : "up"}>
+              <span className="bar" style={{ width: `${(level.size / biggest) * 100}%`, background: level.side === "ask" ? "var(--down)" : "var(--up)" }} />
               <span>{px(level.price)}</span>
               <span>{compact(level.size)}</span>
             </li>
           ))}
         </ul>
       </div>
-      <div>
+      <div className="tape-col">
         <h2>Time & sales</h2>
-        <ul>
-          {props.state.tape.map((print, index) => (
-            <li key={`${print.time}-${index}`} className={print.side === "buy" ? "up" : print.side === "sell" ? "down" : "flat"}>
-              <span>{print.time}</span>
-              <span>{px(print.price)}</span>
-              <span>{compact(print.size)}</span>
-            </li>
-          ))}
-        </ul>
+        <FitList items={props.state.tape} rowHeight={18}>
+          {(visible) => (
+            <ul>
+              {visible.map((print, index) => (
+                <li key={`${print.time}-${index}`} className={print.side === "buy" ? "up" : print.side === "sell" ? "down" : "flat"}>
+                  <span>{print.time}</span>
+                  <span>{px(print.price)}</span>
+                  <span>{compact(print.size)}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </FitList>
       </div>
     </div>
   );
@@ -345,25 +374,28 @@ function AccountPanel(props: { account: Account; ready: boolean; onFlatten: () =
   const a = props.account;
   return (
     <section className="account">
-      <div className="section-head" style={{ margin: 0 }}>
+      <div className="account-head">
         <h2>Account</h2>
-        <span className={`num ${tone(a.dayPnl)}`}>{signed(a.dayR)}R today</span>
+        <span className={`num ${tone(a.dayPnl)}`}>
+          {money(a.dayPnl)} · {signed(a.dayR)}R
+        </span>
       </div>
-      <dl>
-        <Row label="Net liquidation" value={money(a.netLiq)} />
-        <Row label="Day P&L" value={money(a.dayPnl)} tone={tone(a.dayPnl)} />
-        <Row label="Unrealized" value={money(a.unrealized)} tone={tone(a.unrealized)} />
-        <Row label="Realized" value={money(a.realized)} tone={tone(a.realized)} />
+      <dl className="account-grid">
+        <Row label="Net liq" value={money(a.netLiq)} />
         <Row label="Cash" value={money(a.cash)} />
-        <Row label="Buying power" value={money(a.buyingPower)} />
+        <Row label="Unreal" value={money(a.unrealized)} tone={tone(a.unrealized)} />
+        <Row label="Realized" value={money(a.realized)} tone={tone(a.realized)} />
+        <Row label="Buying pwr" value={money(a.buyingPower)} />
+        <Row label="1R" value={money(a.rDollars)} />
       </dl>
       <div className="exit">
-        <button className="btn sell wide" style={{ justifyContent: "center" }} disabled={!props.ready} onClick={props.onFlatten}>
-          Flatten symbol <kbd>Ctrl+9</kbd>
+        <button className="btn sell" disabled={!props.ready} onClick={props.onFlatten} title="Flatten this symbol">
+          Flatten <kbd>Ctrl+9</kbd>
         </button>
         <button
-          className={`btn panic wide ${holding ? "holding" : ""}`}
+          className={`btn panic ${holding ? "holding" : ""}`}
           disabled={!props.ready}
+          title="Close every position"
           onClick={() => {
             if (!coarse()) props.onPanic();
           }}
@@ -381,7 +413,7 @@ function AccountPanel(props: { account: Account; ready: boolean; onFlatten: () =
           onContextMenu={(event) => event.preventDefault()}
         >
           <span className="fill" />
-          <span>{armed ? "Release to close all" : holding ? "Keep holding…" : "Close everything"}</span>
+          <span>{armed ? "Release" : holding ? "Hold…" : "Close all"}</span>
           <kbd>Ctrl+Q</kbd>
         </button>
       </div>
@@ -404,8 +436,8 @@ function Spark(props: { values: number[] | undefined }) {
   const low = Math.min(...values);
   const high = Math.max(...values);
   const span = high - low || 1;
-  const width = 64;
-  const height = 18;
+  const width = 56;
+  const height = 16;
   const points = values
     .map((value, index) => `${((index / (values.length - 1)) * width).toFixed(1)},${(height - 2 - ((value - low) / span) * (height - 4)).toFixed(1)}`)
     .join(" ");

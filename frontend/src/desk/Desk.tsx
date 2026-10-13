@@ -3,7 +3,6 @@ import { applyBook, applyTick } from "./apply";
 import { BottomDock, type DockTab } from "./BottomDock";
 import { ChartPane, type Goto } from "./ChartPane";
 import { DEFAULT_LAYOUT, LIMITS, clamp, loadLayout, saveLayout, useNarrow, type Layout } from "./layout";
-import { SENTIMENT_COLOR, ago } from "./news";
 import { NewsPanel, type NewsFocus } from "./NewsPanel";
 import { LogPanel } from "./LogPanel";
 import { Splitter } from "./Splitter";
@@ -372,31 +371,6 @@ export function Desk() {
       <PreviewCard preview={preview} confirming={Boolean(confirm)} label={confirm?.label ?? preview?.action ?? ""} onSend={sendConfirm} onDrop={dropConfirm} />
     ) : null;
 
-  const latest = news.slice(-3).reverse();
-  const today = news.filter((item) => Date.now() / 1000 - item.time < 86400).length;
-  const railNews = (
-    <div className="rail-section">
-      <div className="section-head">
-        <h2>News</h2>
-        <button className="link" onClick={() => openNews(null)}>
-          {news.length ? `All ${news.length}` : "Open"} →
-        </button>
-      </div>
-      {newsStatus ? <p className="quiet">{newsStatus}</p> : null}
-      {!newsStatus && latest.length === 0 ? <p className="quiet">No news for {state.symbol} from Massive yet.</p> : null}
-      {today ? <p className="quiet" style={{ marginTop: 0 }}>{today} {today === 1 ? "story" : "stories"} in the last 24 hours</p> : null}
-      <ul className="mini-news">
-        {latest.map((item) => (
-          <li key={item.id} onClick={() => setGoto({ id: Date.now(), time: item.time })} title="Show on the chart">
-            <i style={{ background: SENTIMENT_COLOR[item.sentiment ?? "none"] }} />
-            <span className="mini-title">{item.title}</span>
-            <span className="faint">{ago(item.time)}</span>
-          </li>
-        ))}
-      </ul>
-    </div>
-  );
-
   const style = {
     "--rail": `${layout.rail}px`,
     "--dock": `${layout.dock}px`,
@@ -625,7 +599,10 @@ export function Desk() {
               onCancel={(orderId) => send({ type: "cancel", orderId })}
               onTrail={(config: TrailConfig) => control({ type: "trail", symbol: state.symbol, ...config })}
               preview={previewCard}
-              news={railNews}
+              news={news}
+              newsStatus={newsStatus}
+              onNewsAll={() => openNews(null)}
+              onNewsGoto={(time) => setGoto({ id: Date.now(), time })}
               ready={ready}
               locked={state.guard?.locked ? state.guard.reason : ""}
             />
