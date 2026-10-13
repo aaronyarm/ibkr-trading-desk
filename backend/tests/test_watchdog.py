@@ -163,3 +163,48 @@ def test_chart_lines_save_move_delete_and_survive_restart():
             await desk.control({"type": "drawing", "op": "add", "kind": "h", "price": -1})
 
     _run(go())
+
+
+def test_dead_quote_stream_is_reopened(monkeypatch):
+    """IB drops a stream it refused and never resends it. The heartbeat reopens it."""
+    import app.ib.client as client
+
+    async def go():
+        broker = _paper_broker()
+        opened = []
+
+        async def fake_open():
+            opened.append(1)
+
+        broker.open_streams = fake_open
+        monkeypatch.setattr(client, "in_regular_session", lambda: True)
+        broker._revived_at = time.monotonic() - client.REVIVE_SECONDS - 1
+        broker._maybe_revive()
+        await asyncio.sleep(0)
+        assert opened == [1] and broker.revives == 1
+        # Rate-limited: a second beat right after does nothing.
+        broker._maybe_revive()
+        await asyncio.sleep(0)
+        assert opened == [1]
+        # A fresh price stops it.
+        broker._revived_at = 0
+        broker.quote_ts["RKLB"] = time.monotonic()
+        broker._maybe_revive()
+        await asyncio.sleep(0)
+        assert opened == [1]
+
+    _run(go())
+
+
+def test_empty_ticker_update_is_not_fresh():
+    broker = _paper_broker()
+    nan = float("nan")
+    empty = SimpleNamespace(last=nan, bid=nan, ask=nan, close=nan, high=nan, low=nan, volume=nan, marketPrice=lambda: nan, marketDataType=1)
+    broker._on_ticker("RKLB", empty)
+    assert "RKLB" not in broker.quote_ts
+    broker._delayed = True
+    broker.book.delayed = True
+    live = SimpleNamespace(last=18.5, bid=18.49, ask=18.51, close=18.0, high=19.0, low=17.0, volume=10, marketPrice=lambda: 18.5, marketDataType=1)
+    broker._on_ticker("RKLB", live)
+    assert "RKLB" in broker.quote_ts
+    assert broker.book.delayed is False

@@ -13,6 +13,7 @@ from datetime import date, datetime, timezone
 from app.bars import Bar, daily_stats, ib_history_params, ny_today, opening_range, to_12h
 from app.book import STOP_TYPES, WORKING, Book, Fill, Order, Pane, Position, Quote, load_settings, public_state, retire
 from app.errors import DeskError
+from app.health import in_regular_session
 from app.hotkeys import Intent, Plan
 from app.ib.session import assert_local_paper, reconnect_delay
 from app.store import Store
@@ -23,6 +24,10 @@ MAX_QUOTES = 40
 # IB codes that are status notes, not failures.
 INFO_CODES = {2104, 2106, 2107, 2108, 2158, 2119}
 DELAYED_CODES = {354, 10089, 10167}
+# IB refused a stream for lack of data permission. IB never retries these by itself.
+NO_DATA_CODES = {354, 10089, 10167, 10168, 10186}
+# A dead quote stream is reopened after this long without a price, during the regular session.
+REVIVE_SECONDS = 30
 
 
 def _num(value, fallback=None):
@@ -96,6 +101,9 @@ class IbBroker:
         self._beat_task: asyncio.Task | None = None
         self._sent_at: dict[int, float] = {}
         self.ack_ms: deque[float] = deque(maxlen=50)
+        self._revived_at = 0.0
+        self._reviving = False
+        self.revives = 0
 
     async def connect(self, host: str, port: int, client_id: int) -> None:
         assert_local_paper(host, port)
@@ -116,6 +124,7 @@ class IbBroker:
         self._bind()
         await self.sync()
         self._attempt = 0
+        self._revived_at = time.monotonic()
         self._beat_task = asyncio.get_running_loop().create_task(self._heartbeat())
 
     async def _heartbeat(self) -> None:
@@ -127,12 +136,44 @@ class IbBroker:
                     await asyncio.wait_for(self.ib.reqCurrentTimeAsync(), 2)
                     self.rtt_ms = round((time.perf_counter() - started) * 1000, 1)
                     self.beat_fails = 0
+                    self._maybe_revive()
                 except Exception:
                     self.beat_fails += 1
             else:
                 self.beat_fails += 1
             self.on_change()
             await asyncio.sleep(1)
+
+    def _maybe_revive(self) -> None:
+        """Reopen quote and chart streams when the active symbol has had no price for a while.
+
+        IB drops a stream it refused (no data permission yet, or a farm hiccup) and never
+        sends it again, so without this the desk shows zeros until a manual reconnect.
+        """
+        if self._reviving or not self.ready or not in_regular_session():
+            return
+        now = time.monotonic()
+        if now - self._revived_at < REVIVE_SECONDS:
+            return
+        age = self.quote_age(self.book.symbol)
+        if age is not None and age < REVIVE_SECONDS:
+            return
+        self._revived_at = now
+        self._reviving = True
+        asyncio.get_running_loop().create_task(self._revive())
+
+    async def _revive(self) -> None:
+        try:
+            for symbol in list(self._tickers):
+                self._drop_ticker(symbol)
+            self.revives += 1
+            log.warning("no quotes for %s, reopening streams", self.book.symbol)
+            await self.open_streams()
+        except Exception as exc:
+            log.warning("reopening streams failed: %s", exc)
+        finally:
+            self._reviving = False
+        self.on_change()
 
     def quote_age(self, symbol: str) -> float | None:
         stamp = self.quote_ts.get(symbol)
@@ -724,13 +765,19 @@ class IbBroker:
         self.on_change()
 
     def _on_ticker(self, symbol: str, ticker) -> None:
-        self.quote_ts[symbol] = time.monotonic()
         quote = self.book.quotes.setdefault(symbol, Quote(0, 0, 0, 0, 0, 0, 0))
         last = _num(ticker.last) or _num(ticker.marketPrice())
-        if last and last > 0:
-            quote.last = last
         bid = _num(ticker.bid)
         ask = _num(ticker.ask)
+        # Only a real price counts as fresh. An empty update must not hide a dead stream.
+        if (last and last > 0) or (bid and bid > 0) or (ask and ask > 0):
+            self.quote_ts[symbol] = time.monotonic()
+            if self._delayed and getattr(ticker, "marketDataType", 1) == 1:
+                self._delayed = False
+                self.book.delayed = False
+                self.book.note = "Paper"
+        if last and last > 0:
+            quote.last = last
         if bid and bid > 0:
             quote.bid = bid
         if ask and ask > 0:
@@ -793,6 +840,8 @@ class IbBroker:
         text = f"{code}: {message}"
         if code in INFO_CODES:
             return
+        if code in NO_DATA_CODES:
+            log.warning("market data refused: %s", text)
         if code in DELAYED_CODES and not self._delayed:
             self._delayed = True
             self.book.delayed = True
