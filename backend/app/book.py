@@ -17,6 +17,7 @@ STOP_TYPES = {"STP", "STP LMT"}
 SETTINGS = (
     ("trading_capital", "trading_capital", float),
     ("risk_pct", "risk_pct", float),
+    ("max_position_pct", "max_position_pct", float),
     ("max_shares", "max_shares", lambda value: int(float(value))),
     ("max_notional", "max_notional", float),
     ("confirm_orders", "confirm_orders", lambda value: str(value) in {"1", "true", "True"}),
@@ -98,6 +99,7 @@ class Book:
     # Set by the trader. Capital 0 means the whole balance.
     trading_capital: float = 30_000
     risk_pct: float = 0.25
+    max_position_pct: float = 25
     # Derived by apply_risk from the two above and the live balance. Never set directly.
     account_size: float = 30_000
     r_dollars: float = 50
@@ -205,6 +207,7 @@ def make_view(book: Book) -> View:
         max_shares=book.max_shares,
         max_notional=book.max_notional,
         r_dollars=book.r_dollars,
+        max_position_pct=book.max_position_pct,
         or_high_1=book.or_high.get(1),
         or_high_5=book.or_high.get(5),
         ema10=stats.ema10 if stats else None,
@@ -711,6 +714,7 @@ def public_state(book: Book, mode: str, ready: bool, message: str) -> dict:
         "settings": {
             "tradingCapital": book.trading_capital,
             "riskPct": book.risk_pct,
+            "maxPositionPct": book.max_position_pct,
             "balance": round(balance(book), 2),
             "capitalUsed": round(book.account_size, 2),
             "rDollars": book.r_dollars,

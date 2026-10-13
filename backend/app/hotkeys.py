@@ -56,6 +56,7 @@ class View:
     max_shares: int = 10_000
     max_notional: float = 50_000
     r_dollars: float = 50
+    max_position_pct: float = 25
     or_high_1: float | None = None
     or_high_5: float | None = None
     ema10: float | None = None
@@ -73,15 +74,17 @@ def fraction_qty(qty: int, frac: float) -> int:
     return max(1, int(qty * frac))
 
 
-def size_for_risk(risk: float, ask: float, stop: float, last: float, account: float) -> int:
+def size_for_risk(risk: float, ask: float, stop: float, last: float, account: float, cap_pct: float = 25) -> int:
+    """Shares for the risk, held under cap_pct of trading capital in value (100 = no cap)."""
     distance = ask - stop
     if distance <= 1e-9:
         raise DeskError("Stop is not below the ask")
     want = risk / distance
-    if account / 4 <= want * last:
-        amount = round(account / 4 * 0.97 / last) - 1
+    cap = account * cap_pct / 100
+    if cap_pct < 100 and cap <= want * last:
+        amount = round(cap * 0.97 / last) - 1
         if amount < 1:
-            raise DeskError("Risk cap is under one share")
+            raise DeskError("The position cap is under one share")
         return int(amount)
     shares = int(want)
     if shares < 1:
@@ -149,7 +152,7 @@ def _risk_buy(view: View, risk: float, stop_raw: float) -> Plan:
     stop = _resting_stop(view.last, stop_raw)
     if stop >= _ask(view):
         raise DeskError("Stop is not below the ask")
-    qty = size_for_risk(risk, view.ask, stop, view.last, view.account_size)
+    qty = size_for_risk(risk, view.ask, stop, view.last, view.account_size, view.max_position_pct)
     buy = Intent(
         view.symbol,
         "BUY",
@@ -182,7 +185,7 @@ def _orh_buy(view: View, minutes: int) -> Plan:
         raise DeskError("Price is already over the opening range high")
     _high, low = _day_range(view)
     stop = _resting_stop(view.last, low - 0.01)
-    qty = size_for_risk(view.r_dollars, entry, stop, entry, view.account_size)
+    qty = size_for_risk(view.r_dollars, entry, stop, entry, view.account_size, view.max_position_pct)
     limit = round_px(max(entry * (1 + ORH_SLIP), entry + 0.05))
     buy = Intent(
         view.symbol,

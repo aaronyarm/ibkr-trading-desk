@@ -138,6 +138,7 @@ export type Events = { symbol: string; status: string; news: NewsBrief[] };
 export type Settings = {
   tradingCapital: number;
   riskPct: number;
+  maxPositionPct: number;
   balance: number;
   capitalUsed: number;
   rDollars: number;

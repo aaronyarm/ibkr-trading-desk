@@ -39,6 +39,7 @@ ORH_ACTIONS = {"buy_orh_1", "buy_orh_5"}
 SETTING_FIELDS = {
     "tradingCapital": ("trading_capital", lambda value: value >= 0),
     "riskPct": ("risk_pct", lambda value: 0 < value <= 10),
+    "maxPositionPct": ("max_position_pct", lambda value: 1 <= value <= 100),
     "maxShares": ("max_shares", lambda value: value >= 1),
     "maxNotional": ("max_notional", lambda value: value > 0),
     "maxLossR": ("max_loss_r", lambda value: 0 <= value <= 100),

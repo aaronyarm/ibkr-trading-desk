@@ -180,3 +180,5 @@ tr.done td { opacity: 0.75; }
   .rail-top .stats { grid-template-columns: repeat(3, 1fr); }
   .rail-top .context { gap: 8px; }
 }
+
+.dialog-body .grid-3.fields { gap: 12px; }

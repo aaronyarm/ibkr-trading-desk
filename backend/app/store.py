@@ -11,6 +11,8 @@ DEFAULT_PANES = (
     ("m", "5 min", "5D"),
 )
 DEFAULT_SETTINGS = {
+    # Largest position a risk buy may build, as % of trading capital. 100 = no cap.
+    "max_position_pct": "25",
     "max_shares": "10000",
     "max_notional": "50000",
     "confirm_orders": "0",

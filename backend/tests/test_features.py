@@ -283,3 +283,27 @@ def test_paper_orh_sends_a_stop_limit_parent_with_attached_stop():
         assert row.parent == str(entry.orderId)
 
     _run(go())
+
+
+def test_position_cap_is_a_setting():
+    from app.hotkeys import size_for_risk
+
+    # $50 risk, 1 cent stop wants 5,000 shares ($500k). The cap decides.
+    assert size_for_risk(50, 100, 99.99, 100, 30_000, 25) == 72
+    assert size_for_risk(50, 100, 99.99, 100, 30_000, 50) == 145
+    assert size_for_risk(50, 100, 99.99, 100, 30_000, 100) == 4_999  # rounds down, never over 1R
+
+    async def go():
+        desk = Desk()
+        await desk.control({"type": "settings", "values": {"tradingCapital": 10_000, "riskPct": 1, "maxPositionPct": 10}})
+        await desk._set_symbol("SOUN")
+        capped = await desk.preview({"kind": "order", "action": "buy_100_lod", "key": "a"})
+        assert capped["notional"] <= 1_000
+        await desk.control({"type": "settings", "values": {"maxPositionPct": 100}})
+        free = await desk.preview({"kind": "order", "action": "buy_100_lod", "key": "b"})
+        assert free["riskR"] == pytest.approx(1, abs=0.05) and free["notional"] > capped["notional"]
+        assert desk.state()["settings"]["maxPositionPct"] == 100
+        with pytest.raises(DeskError):
+            await desk.control({"type": "settings", "values": {"maxPositionPct": 0}})
+
+    _run(go())

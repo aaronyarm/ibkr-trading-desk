@@ -40,6 +40,8 @@ export function SettingsDialog(props: {
   const capital = typed > 0 ? (live > 0 ? Math.min(typed, live) : typed) : live;
   const pct = Number(draft.riskPct);
   const rValue = Number.isFinite(pct) ? (capital * pct) / 100 : 0;
+  const capPct = Number(draft.maxPositionPct);
+  const capValue = Number.isFinite(capPct) ? (capital * capPct) / 100 : 0;
 
   const field = (key: Exclude<keyof typeof draft, "confirmOrders">, label: string, hint: string) => (
     <label className="field">
@@ -71,6 +73,7 @@ export function SettingsDialog(props: {
                 ...props.settings,
                 tradingCapital: Number(draft.tradingCapital) || 0,
                 riskPct: Number(draft.riskPct),
+                maxPositionPct: Number(draft.maxPositionPct),
                 maxShares: Number(draft.maxShares),
                 maxNotional: Number(draft.maxNotional),
                 maxLossR: Number(draft.maxLossR),
@@ -91,9 +94,10 @@ export function SettingsDialog(props: {
           <b className="num">{money(props.settings.balance)}</b>
           <small className="faint">{props.settings.balance ? "net liquidation, live" : ""}</small>
         </div>
-        <div className="grid-2">
+        <div className="grid-3 fields">
           {field("tradingCapital", "Trading capital ($)", "0 = the whole balance")}
           {field("riskPct", "Risk per trade (%)", "Of trading capital")}
+          {field("maxPositionPct", "Max position (%)", "Of capital. 100 = no cap")}
         </div>
         <div className="r-preview">
           <span>
@@ -101,7 +105,10 @@ export function SettingsDialog(props: {
           </span>
           <b className="num">1R = {money(rValue)}</b>
           <small className="faint">
-            Risk keys use 1R or ½R. A risk buy never holds more than a quarter of capital ({money(capital / 4)}).
+            Risk keys use 1R or ½R.{" "}
+            {capPct >= 100
+              ? "No position cap: a tight stop can build a position as large as the size caps allow."
+              : `A risk buy holds at most ${Number.isFinite(capPct) ? capPct : 0}% of capital (${money(capValue)}), so a wide stop can risk less than 1R.`}
           </small>
         </div>
       </div>
@@ -139,6 +146,7 @@ function toDraft(settings: Settings) {
   return {
     tradingCapital: String(settings.tradingCapital ?? 0),
     riskPct: String(settings.riskPct ?? 0.25),
+    maxPositionPct: String(settings.maxPositionPct ?? 25),
     maxShares: String(settings.maxShares),
     maxNotional: String(settings.maxNotional),
     maxLossR: String(settings.maxLossR ?? 0),
