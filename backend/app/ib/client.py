@@ -3,17 +3,23 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import math
 from datetime import date, datetime, timezone
 
 from app.bars import Bar, ib_history_params, to_12h
-from app.book import Book, Fill, Order, Pane, Position, Quote, public_state
+from app.book import WORKING, Book, Fill, Order, Pane, Position, Quote, public_state
 from app.errors import DeskError
 from app.hotkeys import Intent, Plan
 from app.ib.session import assert_local_paper, reconnect_delay
 from app.store import Store
 
-WORKING = {"Sending", "Submitted", "PreSubmitted", "PendingSubmit", "ApiPending"}
+log = logging.getLogger("desk")
+DONE = {"Filled", "Cancelled", "ApiCancelled", "Inactive"}
+MAX_QUOTES = 40
+# IB codes that are status notes, not failures.
+INFO_CODES = {2104, 2106, 2107, 2108, 2158, 2119}
+DELAYED_CODES = {354, 10089, 10167}
 
 
 def _num(value, fallback=None):
@@ -23,7 +29,8 @@ def _num(value, fallback=None):
         number = float(value)
     except (TypeError, ValueError):
         return fallback
-    if math.isnan(number) or math.isinf(number):
+    # IB marks an unset double with the largest float.
+    if math.isnan(number) or math.isinf(number) or abs(number) >= 1e300:
         return fallback
     return number
 
@@ -36,6 +43,11 @@ def _unix(value) -> int:
     if isinstance(value, date):
         return int(datetime(value.year, value.month, value.day, tzinfo=timezone.utc).timestamp())
     return int(value)
+
+
+def is_paper_account(account: str) -> bool:
+    """IBKR paper accounts start with D (DU for individual, DF for advisor)."""
+    return account.upper().startswith("D")
 
 
 class IbBroker:
@@ -59,22 +71,33 @@ class IbBroker:
         self.want = False
         self._trades: dict[int, object] = {}
         self._histories: dict[str, object] = {}
+        self._contracts: dict[str, object] = {}
+        self._tickers: dict[str, tuple[object, object]] = {}
+        self._depth_symbol = ""
+        self._pnl = None
         self._attempt = 0
         self._delayed = False
+        self._endpoint: tuple[str, int, int] = ("127.0.0.1", 4002, 1)
+        self._reconnecting = False
 
     async def connect(self, host: str, port: int, client_id: int) -> None:
         assert_local_paper(host, port)
         from ib_async import IB
 
+        self._endpoint = (host, port, client_id)
         self.ib = IB()
-        self.want = True
         await asyncio.wait_for(
             self.ib.connectAsync(host, port, clientId=client_id, timeout=8, readonly=False),
             timeout=10,
         )
+        accounts = list(self.ib.managedAccounts())
+        live = [account for account in accounts if not is_paper_account(account)]
+        if not accounts or live:
+            self.ib.disconnect()
+            raise DeskError("That Gateway login is not a paper account. The desk only trades paper.")
+        self.want = True
         self._bind()
         await self.sync()
-        self.ready = True
         self._attempt = 0
 
     def close(self) -> None:
@@ -89,76 +112,147 @@ class IbBroker:
         self.ib.orderStatusEvent += self._on_status
         self.ib.execDetailsEvent += self._on_exec
         self.ib.newOrderEvent += self._on_open
+        self.ib.positionEvent += self._on_position
+        self.ib.accountValueEvent += self._on_account_value
+        self.ib.accountSummaryEvent += self._on_account_value
 
     async def sync(self) -> None:
         accounts = self.ib.managedAccounts()
         self.book.account_id = accounts[0] if accounts else ""
         self.book.positions.clear()
         for position in self.ib.positions():
-            if position.contract.secType != "STK":
-                continue
-            qty = int(position.position)
-            if qty <= 0:
-                continue
-            self.book.positions[position.contract.symbol] = Position(
-                position.contract.symbol, qty, float(position.avgCost)
-            )
-            self.ensure_quote(position.contract.symbol)
+            self._take_position(position)
         self.book.orders = []
         for trade in self.ib.openTrades():
             self._take_trade(trade)
         try:
             for item in await self.ib.accountSummaryAsync():
                 self._take_summary(item.tag, item.value)
-        except Exception:
-            pass
-        if self.book.account_id:
+        except Exception as exc:
+            log.warning("account summary failed: %s", exc)
+        if self.book.account_id and self._pnl is None:
             try:
-                pnl = self.ib.reqPnL(self.book.account_id)
-                pnl.updateEvent += self._on_pnl
-            except Exception:
-                pass
+                self._pnl = self.ib.reqPnL(self.book.account_id)
+                self._pnl.updateEvent += self._on_pnl
+            except Exception as exc:
+                log.warning("PnL stream failed: %s", exc)
         self.ready = True
 
     async def open_streams(self) -> None:
         await self.resubscribe()
+        await self.reload_panes()
+
+    async def reload_panes(self) -> None:
         for pane in list(self.book.panes):
             await self.set_pane(pane.id, pane.bar_size, pane.range_key)
+
+    async def _contract(self, symbol: str):
+        """Qualified stock contract. ib_async keys tickers by conId, so this is required."""
+        contract = self._contracts.get(symbol)
+        if contract is not None:
+            return contract
+        from ib_async import Stock
+
+        contract = Stock(symbol, "SMART", "USD")
+        await self.ib.qualifyContractsAsync(contract)
+        if not contract.conId:
+            raise DeskError(f"IB does not know {symbol}")
+        self._contracts[symbol] = contract
+        return contract
+
+    def _wanted(self) -> list[str]:
+        """Active symbol first so the quote cap never drops it."""
+        ordered: dict[str, None] = {self.book.symbol: None}
+        for listed in self.book.lists.values():
+            for symbol in listed:
+                ordered.setdefault(symbol, None)
+        return list(ordered)[:MAX_QUOTES]
 
     async def resubscribe(self) -> None:
         if self.ib is None or not self.ib.isConnected():
             return
-        from ib_async import Stock
-
-        symbols = {self.book.symbol}
-        for listed in self.book.lists.values():
-            symbols.update(listed)
-        for symbol in list(symbols)[:20]:
+        wanted = self._wanted()
+        for symbol in list(self._tickers):
+            if symbol not in wanted:
+                self._drop_ticker(symbol)
+        for symbol in wanted:
             self.ensure_quote(symbol)
-            contract = Stock(symbol, "SMART", "USD")
+            if symbol in self._tickers:
+                continue
+            try:
+                contract = await self._contract(symbol)
+            except Exception as exc:
+                log.warning("no contract for %s: %s", symbol, exc)
+                continue
             ticker = self.ib.reqMktData(contract, "", False, False)
-            ticker.updateEvent += lambda ticker, symbol=symbol: self._on_ticker(symbol, ticker)
+
+            def handler(ticker, symbol=symbol):
+                self._on_ticker(symbol, ticker)
+
+            ticker.updateEvent += handler
+            self._tickers[symbol] = (ticker, handler)
         await self._depth_and_tape(self.book.symbol)
 
-    async def _depth_and_tape(self, symbol: str) -> None:
-        from ib_async import Stock
-
-        contract = Stock(symbol, "SMART", "USD")
+    def _drop_ticker(self, symbol: str) -> None:
+        ticker, handler = self._tickers.pop(symbol)
+        ticker.updateEvent -= handler
+        if symbol == self._depth_symbol:
+            self._stop_depth_and_tape()
         try:
-            depth = self.ib.reqMktDepth(contract, numRows=5, isSmartDepth=True)
-            depth.updateEvent += lambda ticker: self._on_depth(ticker)
+            self.ib.cancelMktData(ticker.contract)
+        except Exception:
+            pass
+
+    def _forget_streams(self) -> None:
+        """Gateway dropped the streams. Unbind so a resubscribe does not double the handlers."""
+        for ticker, handler in self._tickers.values():
+            ticker.updateEvent -= handler
+        self._tickers.clear()
+        self._depth_symbol = ""
+
+    def _stop_depth_and_tape(self) -> None:
+        contract = self._contracts.get(self._depth_symbol)
+        self._depth_symbol = ""
+        if contract is None:
+            return
+        try:
+            self.ib.cancelMktDepth(contract, isSmartDepth=True)
+        except Exception:
+            pass
+        try:
+            self.ib.cancelTickByTickData(contract, "AllLast")
+        except Exception:
+            pass
+
+    async def _depth_and_tape(self, symbol: str) -> None:
+        """One depth and one tape stream, for the active symbol only. IB caps both."""
+        if symbol == self._depth_symbol:
+            return
+        self._stop_depth_and_tape()
+        self.book.depth_bids = []
+        self.book.depth_asks = []
+        self.book.tape = []
+        try:
+            contract = await self._contract(symbol)
+        except Exception as exc:
+            self.book.depth_error = self.book.tape_error = str(exc)
+            return
+        self._depth_symbol = symbol
+        try:
+            self.ib.reqMktDepth(contract, numRows=5, isSmartDepth=True)
             self.book.depth_error = ""
         except Exception as exc:
             self.book.depth_error = str(exc)
         try:
-            tape = self.ib.reqTickByTickData(contract, "AllLast", 0, False)
-            tape.updateEvent += lambda ticker: self._on_tape(ticker)
+            self.ib.reqTickByTickData(contract, "AllLast", 0, False)
             self.book.tape_error = ""
         except Exception as exc:
             self.book.tape_error = str(exc)
 
     async def set_pane(self, pane_id: str, bar_size: str, range_key: str) -> None:
-        pane = next(item for item in self.book.panes if item.id == pane_id)
+        pane = next((item for item in self.book.panes if item.id == pane_id), None)
+        if pane is None:
+            raise DeskError("Unknown chart pane")
         previous = self._histories.pop(pane_id, None)
         if previous is not None and self.ib is not None:
             try:
@@ -180,11 +274,8 @@ class IbBroker:
             pane.error = str(exc)
 
     async def _history(self, symbol: str, bar_size: str, range_key: str):
-        from ib_async import Stock
-
         size, duration, aggregate = ib_history_params(bar_size, range_key)
-        contract = Stock(symbol, "SMART", "USD")
-        await self.ib.qualifyContractsAsync(contract)
+        contract = await self._contract(symbol)
         handle = await self.ib.reqHistoricalDataAsync(
             contract,
             endDateTime="",
@@ -209,13 +300,17 @@ class IbBroker:
         if self.ib is None or not self.ib.isConnected():
             self.ready = False
             raise DeskError("Orders are off until the book syncs")
+        sells = any(intent.side == "SELL" and intent.order_type != "STP" for intent in plan.intents)
         if plan.cancel == "all":
             ids = self._cancel_working(None)
             if plan.wait_cancel:
                 await self._wait_cancelled(ids, 0.4)
         elif plan.cancel == "symbol":
             symbol = plan.intents[0].symbol if plan.intents else self.book.symbol
-            self._cancel_working(symbol)
+            ids = self._cancel_working(symbol)
+            # An old stop must be gone before a new sell, or both can fill and leave a short.
+            if sells:
+                await self._wait_cancelled(ids, 0.4)
         for change in plan.modifies:
             self._modify(change)
         parent = 0
@@ -223,7 +318,9 @@ class IbBroker:
         for index, intent in enumerate(intents):
             nxt = intents[index + 1] if index + 1 < len(intents) else None
             hold = nxt is not None and nxt.attach
-            parent = self._place(intent, parent if intent.attach else 0, transmit=not hold)
+            placed = self._place(intent, parent if intent.attach else 0, transmit=not hold)
+            if not intent.attach:
+                parent = placed
 
     def send_cancel(self, order_id: str) -> None:
         if self.ib is None or not self.ib.isConnected():
@@ -265,7 +362,7 @@ class IbBroker:
     def _place(self, intent: Intent, parent_id: int, transmit: bool = True) -> int:
         from ib_async import LimitOrder, MarketOrder, Stock, StopOrder
 
-        contract = Stock(intent.symbol, "SMART", "USD")
+        contract = self._contracts.get(intent.symbol) or Stock(intent.symbol, "SMART", "USD")
         if intent.order_type == "MKT":
             order = MarketOrder(intent.side, intent.qty)
         elif intent.order_type == "LMT":
@@ -290,6 +387,8 @@ class IbBroker:
         for trade in list(self.ib.openTrades()):
             if symbol and trade.contract.symbol != symbol:
                 continue
+            if trade.orderStatus.status in DONE or trade.orderStatus.status == "PendingCancel":
+                continue
             self.ib.cancelOrder(trade.order)
             ids.append(int(trade.order.orderId))
         return ids
@@ -305,7 +404,7 @@ class IbBroker:
             for order_id in list(pending):
                 trade = self._trades.get(order_id)
                 status = getattr(getattr(trade, "orderStatus", None), "status", "")
-                if status in {"Cancelled", "ApiCancelled", "Filled", "Inactive"}:
+                if status in DONE:
                     pending.discard(order_id)
             if not pending and not finished.done():
                 finished.set_result(True)
@@ -315,20 +414,18 @@ class IbBroker:
         try:
             await asyncio.wait_for(finished, timeout)
         except asyncio.TimeoutError:
-            pass
+            log.warning("cancel not confirmed for %s", sorted(pending))
         finally:
             self.ib.orderStatusEvent -= check
 
     def _modify(self, change) -> None:
-        if change.qty == 0:
-            trade = self._trades.get(int(change.order_id)) if str(change.order_id).isdigit() else None
-            if trade is not None:
-                self.ib.cancelOrder(trade.order)
-            return
         if not str(change.order_id).isdigit():
             return
         trade = self._trades.get(int(change.order_id))
         if trade is None:
+            return
+        if change.qty == 0:
+            self.ib.cancelOrder(trade.order)
             return
         if change.qty is not None:
             trade.order.totalQuantity = change.qty
@@ -338,23 +435,37 @@ class IbBroker:
             trade.order.lmtPrice = change.limit_price
         self.ib.placeOrder(trade.contract, trade.order)
 
+    def _take_position(self, position) -> None:
+        contract = position.contract
+        if contract.secType != "STK":
+            return
+        if self.book.account_id and position.account != self.book.account_id:
+            return
+        qty = int(position.position)
+        if qty <= 0:
+            self.book.positions.pop(contract.symbol, None)
+            return
+        self.book.positions[contract.symbol] = Position(contract.symbol, qty, float(position.avgCost))
+        self.ensure_quote(contract.symbol)
+
     def _take_trade(self, trade) -> None:
         contract = trade.contract
         if getattr(contract, "secType", "STK") not in {"STK", None}:
             return
         status = trade.orderStatus.status or "Submitted"
-        if status in {"Filled", "Cancelled", "ApiCancelled", "Inactive"}:
+        self._trades[trade.order.orderId] = trade
+        if status in DONE or status not in WORKING:
             self.book.orders = [order for order in self.book.orders if order.id != str(trade.order.orderId)]
-            self._trades[trade.order.orderId] = trade
             return
+        order_type = trade.order.orderType
         order = Order(
             id=str(trade.order.orderId),
             symbol=contract.symbol,
             side=trade.order.action,
             qty=int(float(trade.order.totalQuantity)),
-            order_type=trade.order.orderType,
-            limit_price=_num(trade.order.lmtPrice),
-            stop_price=_num(trade.order.auxPrice) if trade.order.orderType == "STP" else None,
+            order_type=order_type,
+            limit_price=_num(trade.order.lmtPrice) if order_type == "LMT" else None,
+            stop_price=_num(trade.order.auxPrice) if order_type == "STP" else None,
             status=status,
             tif=trade.order.tif or "DAY",
             ref=trade.order.orderRef or "",
@@ -362,7 +473,6 @@ class IbBroker:
         )
         self.book.orders = [item for item in self.book.orders if item.id != order.id]
         self.book.orders.append(order)
-        self._trades[trade.order.orderId] = trade
 
     def _take_summary(self, tag: str, value: str) -> None:
         number = _num(value)
@@ -381,11 +491,28 @@ class IbBroker:
         elif tag == "RealizedPnL":
             self.book.realized = number
 
-    def _on_pnl(self, pnl) -> None:
-        number = _num(getattr(pnl, "dailyPnL", None))
-        if number is None:
+    def _on_account_value(self, value) -> None:
+        if self.book.account_id and getattr(value, "account", "") not in {"", self.book.account_id}:
             return
-        self.book.day_override = number
+        if getattr(value, "currency", "") not in {"", "USD"}:
+            return
+        self._take_summary(value.tag, value.value)
+        self.on_change()
+
+    def _on_position(self, position) -> None:
+        self._take_position(position)
+        self.on_change()
+
+    def _on_pnl(self, pnl) -> None:
+        daily = _num(getattr(pnl, "dailyPnL", None))
+        unrealized = _num(getattr(pnl, "unrealizedPnL", None))
+        realized = _num(getattr(pnl, "realizedPnL", None))
+        if daily is not None:
+            self.book.day_override = daily
+        if unrealized is not None:
+            self.book.unreal_override = unrealized
+        if realized is not None:
+            self.book.realized = realized
         self.on_change()
 
     def _on_status(self, trade) -> None:
@@ -402,8 +529,8 @@ class IbBroker:
             0,
             Fill(
                 datetime.now().strftime("%H:%M:%S"),
-                execution.symbol or trade.contract.symbol,
-                execution.side if execution.side in {"BUY", "SELL"} else trade.order.action,
+                trade.contract.symbol,
+                trade.order.action,
                 int(float(execution.shares)),
                 float(execution.price),
             ),
@@ -414,57 +541,58 @@ class IbBroker:
 
     def _on_ticker(self, symbol: str, ticker) -> None:
         quote = self.book.quotes.setdefault(symbol, Quote(0, 0, 0, 0, 0, 0, 0))
-        last = _num(ticker.last, None) or _num(ticker.marketPrice(), None)
-        if last:
+        last = _num(ticker.last) or _num(ticker.marketPrice())
+        if last and last > 0:
             quote.last = last
-        bid = _num(ticker.bid, None)
-        ask = _num(ticker.ask, None)
+        bid = _num(ticker.bid)
+        ask = _num(ticker.ask)
         if bid and bid > 0:
             quote.bid = bid
         if ask and ask > 0:
             quote.ask = ask
-        close = _num(ticker.close, None)
+        close = _num(ticker.close)
         if close and close > 0:
             quote.prev = close
-        high = _num(ticker.high, None)
-        low = _num(ticker.low, None)
-        if high:
+        high = _num(ticker.high)
+        low = _num(ticker.low)
+        if high and high > 0:
             quote.high = high
-        if low:
+        if low and low > 0:
             quote.low = low
-        volume = _num(ticker.volume, None)
+        volume = _num(ticker.volume)
         if volume:
             quote.volume = int(volume)
+        if symbol == self._depth_symbol:
+            self._take_depth(ticker)
+            self._take_tape(ticker, quote)
         self.on_change()
 
-    def _on_depth(self, ticker) -> None:
-        self.book.depth_bids = [
-            {"price": level.price, "size": level.size}
-            for level in (ticker.domBids or [])[:10]
-        ]
-        self.book.depth_asks = [
-            {"price": level.price, "size": level.size}
-            for level in (ticker.domAsks or [])[:10]
-        ]
-        self.on_change()
+    def _take_depth(self, ticker) -> None:
+        bids = getattr(ticker, "domBids", None) or []
+        asks = getattr(ticker, "domAsks", None) or []
+        if bids or asks:
+            self.book.depth_bids = [{"price": level.price, "size": level.size} for level in bids[:10]]
+            self.book.depth_asks = [{"price": level.price, "size": level.size} for level in asks[:10]]
 
-    def _on_tape(self, ticker) -> None:
-        ticks = list(getattr(ticker, "tickByTicks", []) or [])[-40:]
+    def _take_tape(self, ticker, quote: Quote) -> None:
+        # ib_async clears tickByTicks on every network batch, so keep a rolling tape here.
         rows = []
-        for tick in ticks:
+        for tick in list(getattr(ticker, "tickByTicks", None) or []):
             price = _num(getattr(tick, "price", None))
-            size = _num(getattr(tick, "size", None), 0)
             if price is None:
                 continue
+            size = _num(getattr(tick, "size", None), 0)
             stamp = getattr(tick, "time", None)
-            if isinstance(stamp, datetime):
-                text = stamp.strftime("%H:%M:%S")
+            text = stamp.strftime("%H:%M:%S") if isinstance(stamp, datetime) else datetime.now().strftime("%H:%M:%S")
+            if quote.ask and price >= quote.ask:
+                side = "buy"
+            elif quote.bid and price <= quote.bid:
+                side = "sell"
             else:
-                text = datetime.now().strftime("%H:%M:%S")
-            rows.append({"time": text, "price": price, "size": int(size or 0), "side": "buy"})
+                side = "mid"
+            rows.append({"time": text, "price": price, "size": int(size or 0), "side": side})
         if rows:
-            self.book.tape = list(reversed(rows))
-            self.on_change()
+            self.book.tape = (list(reversed(rows)) + self.book.tape)[:40]
 
     def _on_hist(self, pane_id: str, bars) -> None:
         pane = next((item for item in self.book.panes if item.id == pane_id), None)
@@ -474,10 +602,13 @@ class IbBroker:
         self.on_change()
 
     def _on_error(self, *args) -> None:
+        req_id = args[0] if args else -1
         code = args[1] if len(args) > 1 else 0
         message = args[2] if len(args) > 2 else ""
         text = f"{code}: {message}"
-        if code in {354, 10089, 10167} and not self._delayed:
+        if code in INFO_CODES:
+            return
+        if code in DELAYED_CODES and not self._delayed:
             self._delayed = True
             self.book.delayed = True
             try:
@@ -485,22 +616,25 @@ class IbBroker:
             except Exception:
                 pass
             self.book.note = "Delayed quotes. " + text
-        if code in {2104, 2106, 2158}:
-            return
         if code in {1100, 2110}:
             self.ready = False
             self.book.note = "Gateway connection lost. Orders are off."
-        if code == 1102:
-            loop = asyncio.get_running_loop()
-            loop.create_task(self._restore())
-        if code in {354, 10089, 10167, 2152}:
+        elif code in {1101, 1102}:
+            asyncio.get_running_loop().create_task(self._restore(code == 1101))
+        elif code in DELAYED_CODES | {2152, 309}:
             self.book.depth_error = text
             self.book.tape_error = text
+        elif isinstance(req_id, int) and req_id in self._trades:
+            # Order rejects arrive here, not as an exception from placeOrder.
+            self.book.note = f"Order {req_id}: {message}"
         self.on_change()
 
-    async def _restore(self) -> None:
+    async def _restore(self, resubscribe: bool) -> None:
         try:
             await self.sync()
+            if resubscribe:
+                self._forget_streams()
+                await self.open_streams()
             self.book.note = "Paper"
         except Exception as exc:
             self.ready = False
@@ -510,24 +644,36 @@ class IbBroker:
     def _on_disconnect(self) -> None:
         self.ready = False
         self.book.note = "Gateway disconnected. Orders are off until it syncs again."
+        self._forget_streams()
+        self._histories.clear()
+        self._pnl = None
         self.on_change()
-        if self.want:
-            loop = asyncio.get_running_loop()
-            loop.create_task(self._reconnect())
+        if self.want and not self._reconnecting:
+            asyncio.get_running_loop().create_task(self._reconnect())
 
     async def _reconnect(self) -> None:
-        self._attempt += 1
-        await asyncio.sleep(reconnect_delay(self._attempt))
-        if not self.want:
-            return
+        self._reconnecting = True
+        host, port, client_id = self._endpoint
         try:
-            await self.ib.connectAsync(self.ib.client.host, self.ib.client.port, clientId=self.ib.client.clientId)
-            await self.sync()
-            await self.open_streams()
-            self.book.note = "Paper"
-        except Exception:
-            if self.want:
-                asyncio.get_running_loop().create_task(self._reconnect())
+            while self.want:
+                self._attempt += 1
+                await asyncio.sleep(reconnect_delay(self._attempt))
+                if not self.want:
+                    return
+                try:
+                    await self.ib.connectAsync(host, port, clientId=client_id, timeout=8)
+                    await self.sync()
+                    await self.open_streams()
+                    self.book.note = "Paper"
+                    self._attempt = 0
+                    self.on_change()
+                    return
+                except Exception as exc:
+                    log.warning("reconnect attempt %s failed: %s", self._attempt, exc)
+                    if self.ib.isConnected():
+                        self.ib.disconnect()
+        finally:
+            self._reconnecting = False
 
 
 def _ib_bar(bar) -> Bar:

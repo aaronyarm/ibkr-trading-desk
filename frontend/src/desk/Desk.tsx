@@ -5,9 +5,10 @@ import { ChartPane } from "./ChartPane";
 import { money, pct, px, tone } from "./format";
 import { actionFor, chartFor } from "./keys";
 import { PositionCard } from "./PositionCard";
-import { BAR_SIZES, RANGES, type DeskState, type Quote } from "./types";
+import { BAR_SIZES, RANGES, type DeskState, type Pending, type Quote } from "./types";
 
-const DESK = "127.0.0.1:8787";
+const DESK = import.meta.env.VITE_DESK ?? "127.0.0.1:8787";
+const NOTICE_MS = 4000;
 type Command = { id: number; type: "fit" | "in" | "out" | "hline" };
 
 export function Desk() {
@@ -25,9 +26,27 @@ export function Desk() {
   const [side, setSide] = useState<"BUY" | "SELL">("BUY");
   const [orderType, setOrderType] = useState<"MKT" | "LMT" | "STP">("LMT");
   const [port, setPort] = useState("4002");
-  const [holdPanic, setHoldPanic] = useState(false);
   const socket = useRef<WebSocket | null>(null);
-  const seen = useRef(new Set<string>());
+  const shownSymbol = useRef("");
+  const pendingRef = useRef<Pending[]>([]);
+  pendingRef.current = pending;
+  const onKeyRef = useRef<(event: KeyboardEvent) => void>(() => {});
+
+  // Seed the price box with the last only when the symbol changes, so a snapshot
+  // never overwrites a price the trader typed.
+  function takeSnapshot(next: DeskState) {
+    setState(next);
+    if (next.symbol === shownSymbol.current) return;
+    shownSymbol.current = next.symbol;
+    const quote = next.quotes?.find((item) => item.symbol === next.symbol);
+    setPrice(quote && quote.last > 0 ? String(quote.last) : "");
+  }
+
+  useEffect(() => {
+    if (!notice) return;
+    const timer = window.setTimeout(() => setNotice(""), NOTICE_MS);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
 
   useEffect(() => {
     let closed = false;
@@ -37,21 +56,25 @@ export function Desk() {
       socket.current = ws;
       ws.onopen = () => {
         setConnected(true);
-        setPending((items) =>
-          items.map((item) => ({ ...item, label: "Not confirmed. Not sent again." })),
-        );
+        const lost = pendingRef.current.length;
+        if (lost) {
+          setNotice(`${lost} order(s) not confirmed before the socket dropped. Not sent again. Check the book.`);
+          setPending([]);
+        }
       };
       ws.onclose = () => {
         setConnected(false);
         if (!closed) retry = window.setTimeout(open, 1000);
       };
       ws.onmessage = (event) => {
-        const message = JSON.parse(event.data);
+        let message;
+        try {
+          message = JSON.parse(event.data);
+        } catch {
+          return;
+        }
         if (message.type === "snapshot") {
-          const next = message as DeskState;
-          setState(next);
-          const quote = next.quotes.find((item) => item.symbol === next.symbol);
-          if (quote) setPrice(String(quote.last));
+          takeSnapshot(message as DeskState);
           return;
         }
         if (message.type === "tick") {
@@ -59,23 +82,18 @@ export function Desk() {
           return;
         }
         if (message.type === "book") {
-          setState((current) => (current ? applyBook(current, message) : message));
+          setState((current) => (current ? applyBook(current, message) : current));
           return;
         }
         if (message.type === "ack") {
           setPending((items) => items.filter((item) => item.id !== message.id));
           if (message.message) setNotice(message.message);
-          if (!message.ok && message.message) setNotice(message.message);
         }
       };
     };
     fetch(`http://${DESK}/api/state`)
       .then((response) => response.json())
-      .then((payload) => {
-        setState(payload);
-        const quote = payload.quotes?.find((item: Quote) => item.symbol === payload.symbol);
-        if (quote) setPrice(String(quote.last));
-      })
+      .then((payload: DeskState) => takeSnapshot(payload))
       .catch(() => setNotice("The desk service is not running."));
     open();
     return () => {
@@ -85,15 +103,27 @@ export function Desk() {
     };
   }, []);
 
+  function control(payload: Record<string, unknown>): boolean {
+    const ws = socket.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+      setNotice("Desk socket is down. Nothing was sent.");
+      return false;
+    }
+    ws.send(JSON.stringify(payload));
+    return true;
+  }
+
   function send(payload: Record<string, unknown>, label: string) {
     const ws = socket.current;
-    if (!ws || ws.readyState !== WebSocket.OPEN || !state?.ready) {
-      setNotice(state?.ready ? "Desk socket is down. Nothing was sent." : "Orders are off until the book syncs");
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+      setNotice("Desk socket is down. Nothing was sent.");
+      return;
+    }
+    if (!state?.ready) {
+      setNotice("Orders are off until the book syncs");
       return;
     }
     const id = crypto.randomUUID();
-    if (seen.current.has(id)) return;
-    seen.current.add(id);
     setPending((items) => [...items, { id, label }]);
     ws.send(JSON.stringify({ ...payload, id }));
   }
@@ -112,34 +142,38 @@ export function Desk() {
     send({ type: "order", action, price: Number(price) || null, shares: Number(shares) || null }, "Sending");
   }
 
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      const chart = chartFor(event);
-      if (chart) {
-        event.preventDefault();
-        if (chart === "focus") {
-          document.getElementById("position-card")?.focus();
-          setTab("position");
-          return;
-        }
-        if (typeof chart === "object") {
-          const ws = socket.current;
-          if (ws && ws.readyState === WebSocket.OPEN) {
-            ws.send(JSON.stringify({ type: "pane", paneId: focused, barSize: chart.barSize, range: chart.range }));
-          }
-          return;
-        }
-        setCommand({ id: Date.now(), type: chart });
+  onKeyRef.current = (event: KeyboardEvent) => {
+    if (event.key === "Escape" && armed) {
+      setArmed(null);
+      setNotice("");
+      return;
+    }
+    const chart = chartFor(event);
+    if (chart) {
+      event.preventDefault();
+      if (chart === "focus") {
+        document.getElementById("position-card")?.focus();
+        setTab("position");
         return;
       }
-      const action = actionFor(event);
-      if (!action) return;
-      event.preventDefault();
-      act(action);
-    };
+      if (typeof chart === "object") {
+        control({ type: "pane", paneId: focused, barSize: chart.barSize, range: chart.range });
+        return;
+      }
+      setCommand({ id: Date.now(), type: chart });
+      return;
+    }
+    const action = actionFor(event);
+    if (!action) return;
+    event.preventDefault();
+    act(action);
+  };
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => onKeyRef.current(event);
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  });
+  }, []);
 
   const quotes = useMemo(() => {
     const map = new Map<string, Quote>();
@@ -147,14 +181,21 @@ export function Desk() {
     return map;
   }, [state?.quotes]);
 
+  const allOrders = state?.orders;
+  const symbol = state?.symbol;
+  const orders = useMemo(
+    () => (allOrders ?? []).filter((order) => order.symbol === symbol),
+    [allOrders, symbol],
+  );
+
   if (!state) {
     return <main className="boot">{notice || "Opening the desk…"}</main>;
   }
 
   const quote = quotes.get(state.symbol);
   const position = state.positions.find((item) => item.symbol === state.symbol);
-  const orders = state.orders.filter((order) => order.symbol === state.symbol);
   const badge = state.mode === "paper" ? "Paper" : state.mode === "down" ? "Off" : "Demo";
+  const ready = state.ready && connected;
 
   return (
     <main className="desk" data-tab={tab} data-mobile-pane={mobilePane}>
@@ -163,11 +204,11 @@ export function Desk() {
         <form
           onSubmit={(event) => {
             event.preventDefault();
-            const symbol = new FormData(event.currentTarget).get("symbol");
-            socket.current?.send(JSON.stringify({ type: "symbol", symbol }));
+            const next = String(new FormData(event.currentTarget).get("symbol") ?? "").trim();
+            if (next) control({ type: "symbol", symbol: next });
           }}
         >
-          <input name="symbol" aria-label="Symbol" defaultValue={state.symbol} key={state.symbol} />
+          <input name="symbol" aria-label="Symbol" defaultValue={state.symbol} key={state.symbol} autoComplete="off" />
         </form>
         <strong className="last">{quote ? px(quote.last) : "—"}</strong>
         <span className="up">{quote ? px(quote.bid) : ""}</span>
@@ -182,22 +223,19 @@ export function Desk() {
             className="connect"
             onSubmit={(event) => {
               event.preventDefault();
-              socket.current?.send(JSON.stringify({ type: "connect", host: "127.0.0.1", port: Number(port), clientId: 1 }));
+              control({ type: "connect", host: "127.0.0.1", port: Number(port), clientId: 1 });
             }}
           >
-            <input aria-label="Paper port" value={port} onChange={(event) => setPort(event.target.value)} />
+            <input aria-label="Paper port" inputMode="numeric" value={port} onChange={(event) => setPort(event.target.value)} />
             <button type="submit">Connect paper</button>
           </form>
         ) : (
-          <button
-            className="text"
-            onClick={() => socket.current?.send(JSON.stringify({ type: "disconnect" }))}
-          >
+          <button className="text" onClick={() => control({ type: "disconnect" })}>
             Disconnect
           </button>
         )}
         {state.mode === "down" ? (
-          <button className="text" onClick={() => socket.current?.send(JSON.stringify({ type: "demo" }))}>
+          <button className="text" onClick={() => control({ type: "demo" })}>
             Use demo book
           </button>
         ) : null}
@@ -239,13 +277,12 @@ export function Desk() {
               barSizes={BAR_SIZES}
               ranges={RANGES}
               onFocus={() => setFocused(pane.id)}
-              onRange={(barSize, range) =>
-                socket.current?.send(JSON.stringify({ type: "pane", paneId: pane.id, barSize, range }))
-              }
+              onRange={(barSize, range) => control({ type: "pane", paneId: pane.id, barSize, range })}
               onModify={(orderId, next) => {
                 setArmed(null);
                 send({ type: "modify", orderId, price: next }, "Sending");
               }}
+              onDisarm={() => setArmed(null)}
               onTrimClick={(next) => {
                 setArmed(null);
                 setPrice(String(next));
@@ -275,31 +312,24 @@ export function Desk() {
                 side,
                 qty: Number(shares),
                 orderType,
-                price: orderType === "MKT" ? null : Number(price),
+                price: orderType === "MKT" ? null : Number(price) || null,
               },
               "Sending",
             )
           }
           onCancel={(orderId) => send({ type: "cancel", orderId }, "Sending")}
-          ready={state.ready && connected}
+          ready={ready}
         />
       </div>
 
       <BottomDock
         state={state}
         quotes={quotes}
-        onSymbol={(symbol) => socket.current?.send(JSON.stringify({ type: "symbol", symbol }))}
-        onWatch={(op, name, symbol) =>
-          socket.current?.send(JSON.stringify({ type: "watch", op, name, symbol }))
-        }
+        onSymbol={(next) => control({ type: "symbol", symbol: next })}
+        onWatch={(op, name, next) => control({ type: "watch", op, name, symbol: next })}
         onFlatten={() => act("flatten")}
-        onPanic={() => {
-          setHoldPanic(false);
-          act("panic");
-        }}
-        ready={state.ready && connected}
-        holdPanic={holdPanic}
-        setHoldPanic={setHoldPanic}
+        onPanic={() => act("panic")}
+        ready={ready}
       />
 
       <nav className="tabbar">

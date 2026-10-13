@@ -77,7 +77,8 @@ export type Account = {
 };
 
 export type DepthLevel = { price: number; size: number };
-export type Print = { time: string; price: number; size: number; side: string };
+export type Print = { time: string; price: number; size: number; side: "buy" | "sell" | "mid" };
+export type LastBar = { paneId: string; bar: Bar };
 
 export type DeskState = {
   mode: "demo" | "paper" | "down";
@@ -105,10 +106,16 @@ export type Tick = {
   quotes: Quote[];
   positions: Position[];
   account: Account;
-  bars: { paneId: string; bar: Bar }[];
+  bars: LastBar[];
   tape: Print[];
   depth: { bids: DepthLevel[]; asks: DepthLevel[] };
 };
+
+export type BookMessage = Omit<DeskState, "panes"> & { type: "book"; bars: LastBar[] };
+
+export type Ack = { type: "ack"; id: string; ok: boolean; message: string };
+
+export type Pending = { id: string; label: string };
 
 export const BAR_SIZES = [
   "1 min",

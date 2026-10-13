@@ -127,6 +127,18 @@ kbd {
 .lists, .account { padding: 8px 12px; }
 .markets { display: grid; gap: 4px; margin-bottom: 8px; }
 .watch { list-style: none; margin: 0; padding: 0; }
+.watch li { display: flex; align-items: center; gap: 4px; }
+.watch li button.remove {
+  width: auto;
+  flex: none;
+  padding: 0 6px;
+  background: transparent;
+  border: 0;
+  color: #93a0b0;
+  opacity: 0;
+}
+.watch li:hover button.remove, .watch li button.remove:focus-visible { opacity: 1; }
+@media (pointer: coarse) { .watch li button.remove { opacity: 1; } }
 .tabs { gap: 4px; padding: 6px; }
 .tabs button, .chips button, .tabbar button {
   background: transparent;

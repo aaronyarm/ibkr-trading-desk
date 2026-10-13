@@ -45,8 +45,8 @@ RANGE_DAYS = {
 }
 
 BARS_PER_DAY = {
-    "1 min": 78,
-    "3 min": 26,
+    "1 min": 390,
+    "3 min": 130,
     "5 min": 78,
     "15 min": 26,
     "30 min": 13,

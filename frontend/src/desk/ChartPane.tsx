@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import {
   ColorType,
   CrosshairMode,
@@ -31,6 +31,7 @@ type Props = {
   onRange: (barSize: string, range: string) => void;
   onModify: (orderId: string, price: number) => void;
   onTrimClick: (price: number) => void;
+  onDisarm: () => void;
   barSizes: string[];
   ranges: string[];
 };
@@ -43,6 +44,17 @@ export function ChartPane(props: Props) {
   const cross = useRef<number | null>(null);
   const drag = useRef<{ id: string; origin: number; price: number } | null>(null);
   const signature = useRef("");
+  const shown = useRef(0);
+  // Orders arrive as a new array on every book push. Redraw lines only when one moves.
+  const orderKey = useMemo(
+    () =>
+      props.orders
+        .map((order) => `${order.id}:${order.type}:${order.type === "STP" ? order.stopPrice : order.limitPrice}`)
+        .join("|"),
+    [props.orders],
+  );
+  const ordersRef = useRef(props.orders);
+  ordersRef.current = props.orders;
 
   useEffect(() => {
     const el = plotRef.current;
@@ -128,47 +140,45 @@ export function ChartPane(props: Props) {
       ema?: ISeriesApi<"Line">;
       vwap?: ISeriesApi<"Line"> | null;
     };
-    const nextSig = `${props.symbol}|${props.barSize}|${props.range}|${props.bars.length}|${props.bars[0]?.time}`;
-    const data = props.bars.map((bar) => ({
-      time: bar.time as UTCTimestamp,
-      open: bar.open,
-      high: bar.high,
-      low: bar.low,
-      close: bar.close,
-    }));
-    if (signature.current !== nextSig) {
-      candles.setData(data);
-      extra.volume?.setData(
+    const nextSig = `${props.symbol}|${props.barSize}|${props.range}|${props.bars[0]?.time}`;
+    const volumeColor = (bar: Bar) => (bar.close >= bar.open ? "rgba(31,157,106,0.45)" : "rgba(225,93,100,0.45)");
+    const emaPoints = ema(props.bars);
+    const vwapPoints = vwap(props.bars, props.barSize !== "1 day");
+    const grew = props.bars.length - shown.current;
+    if (signature.current !== nextSig || grew < 0 || grew > 1) {
+      // New symbol or range, or a history refresh: redraw everything. Fit only on a new view.
+      candles.setData(
         props.bars.map((bar) => ({
           time: bar.time as UTCTimestamp,
-          value: bar.volume,
-          color: bar.close >= bar.open ? "rgba(31,157,106,0.45)" : "rgba(225,93,100,0.45)",
+          open: bar.open,
+          high: bar.high,
+          low: bar.low,
+          close: bar.close,
         })),
       );
-      extra.ema?.setData(ema(props.bars).map((point) => ({ time: point.time as UTCTimestamp, value: point.value })));
-      extra.vwap?.setData(
-        vwap(props.bars, props.barSize !== "1 day").map((point) => ({
-          time: point.time as UTCTimestamp,
-          value: point.value,
-        })),
+      extra.volume?.setData(
+        props.bars.map((bar) => ({ time: bar.time as UTCTimestamp, value: bar.volume, color: volumeColor(bar) })),
       );
-      chart.timeScale().fitContent();
+      extra.ema?.setData(emaPoints.map((point) => ({ time: point.time as UTCTimestamp, value: point.value })));
+      extra.vwap?.setData(vwapPoints.map((point) => ({ time: point.time as UTCTimestamp, value: point.value })));
+      if (signature.current !== nextSig) chart.timeScale().fitContent();
       signature.current = nextSig;
+      shown.current = props.bars.length;
       return;
     }
-    const last = data[data.length - 1];
-    candles.update(last);
+    // Same view: update or append the last bar and keep the trader's zoom.
     const bar = props.bars[props.bars.length - 1];
-    extra.volume?.update({
-      time: last.time,
-      value: bar.volume,
-      color: bar.close >= bar.open ? "rgba(31,157,106,0.45)" : "rgba(225,93,100,0.45)",
-    });
+    const time = bar.time as UTCTimestamp;
+    candles.update({ time, open: bar.open, high: bar.high, low: bar.low, close: bar.close });
+    extra.volume?.update({ time, value: bar.volume, color: volumeColor(bar) });
+    extra.ema?.update({ time, value: emaPoints[emaPoints.length - 1].value });
+    extra.vwap?.update({ time, value: vwapPoints[vwapPoints.length - 1].value });
+    shown.current = props.bars.length;
   }, [props.bars, props.symbol, props.barSize, props.range]);
 
   useEffect(() => {
     const candles = candleRef.current;
-    if (!candles) return;
+    if (!candles || drag.current) return;
     for (const line of lines.current.values()) candles.removePriceLine(line);
     lines.current.clear();
     if (props.avgCost) {
@@ -183,7 +193,7 @@ export function ChartPane(props: Props) {
         }),
       );
     }
-    for (const order of props.orders) {
+    for (const order of ordersRef.current) {
       const price = order.type === "STP" ? order.stopPrice : order.limitPrice;
       if (price == null) continue;
       lines.current.set(
@@ -196,7 +206,7 @@ export function ChartPane(props: Props) {
         }),
       );
     }
-  }, [props.orders, props.avgCost, props.bars]);
+  }, [orderKey, props.avgCost, props.barSize]);
 
   useEffect(() => {
     const chart = chartRef.current;
@@ -251,7 +261,7 @@ export function ChartPane(props: Props) {
     const hit = hitOrder(event);
     if (props.armed === "trim") {
       const price = priceAt(event);
-      if (price) props.onTrimClick(price);
+      if (price && price > 0) props.onTrimClick(roundPx(price));
       return;
     }
     if (props.armed === "move") {
@@ -286,8 +296,12 @@ export function ChartPane(props: Props) {
     if (!current) return;
     if (Math.abs(current.price - current.origin) < 0.005) {
       lines.current.get(current.id)?.applyOptions({ price: current.origin });
+      props.onDisarm();
       return;
     }
+    // Snap back to the working price. The book push after the modify moves it for real,
+    // and a refused modify leaves the line where the order actually rests.
+    lines.current.get(current.id)?.applyOptions({ price: current.origin });
     props.onModify(current.id, roundPx(current.price));
   }
 
@@ -320,6 +334,7 @@ export function ChartPane(props: Props) {
         onPointerDownCapture={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
+        onPointerCancel={onPointerUp}
       />
     </section>
   );

@@ -11,7 +11,7 @@ from app.errors import DeskError
 from app.hotkeys import Intent, Modify, Plan, View, round_px
 from app.store import Store
 
-WORKING = {"Sending", "Submitted", "PreSubmitted", "PendingSubmit"}
+WORKING = {"Sending", "Submitted", "PreSubmitted", "PendingSubmit", "ApiPending", "PendingCancel"}
 
 
 @dataclass
@@ -117,7 +117,11 @@ def make_view(book: Book) -> View:
 
 
 def fit_sells(book: Book, plan: Plan) -> None:
-    """Keep sell size inside the long. Shrink resting stops when a new sell takes shares."""
+    """Keep sell size inside the long. Shrink resting stops when a new sell takes shares.
+
+    A stop attached to a buy in the same plan also covers the shares that buy adds,
+    so a risk buy from flat still carries its protective stop.
+    """
     sells = [intent for intent in plan.intents if intent.side == "SELL"]
     if not sells and plan.cancel == "none":
         return
@@ -125,14 +129,19 @@ def fit_sells(book: Book, plan: Plan) -> None:
     for symbol in symbols:
         position = book.positions.get(symbol)
         held = position.qty if position else 0
+        buying = sum(
+            intent.qty for intent in plan.intents if intent.symbol == symbol and intent.side == "BUY"
+        )
         if plan.cancel in {"symbol", "all"}:
             for intent in sells:
                 if intent.symbol != symbol:
                     continue
-                if intent.order_type != "STP" and intent.qty > held:
-                    raise DeskError("Sell is larger than the long" if held else "No position to close")
-                if intent.order_type == "STP":
-                    intent.qty = min(intent.qty, held)
+                if intent.order_type != "STP":
+                    if intent.qty > held:
+                        raise DeskError("Sell is larger than the long" if held else "No position to close")
+                    continue
+                cover = held + buying if intent.attach else held
+                intent.qty = min(intent.qty, cover)
             continue
         limits = sum(
             order.qty
@@ -164,10 +173,33 @@ def fit_sells(book: Book, plan: Plan) -> None:
         for intent in list(sells):
             if intent.symbol != symbol or intent.order_type != "STP":
                 continue
-            intent.qty = min(intent.qty, room)
-            room -= max(intent.qty, 0)
+            cap = room + buying if intent.attach else room
+            intent.qty = min(intent.qty, cap)
+            if not intent.attach:
+                room -= max(intent.qty, 0)
             if intent.qty < 1:
                 plan.intents.remove(intent)
+    if plan.cancel == "none" and not plan.intents and not plan.modifies:
+        raise DeskError("Stops already cover the long")
+
+
+def check_modify(book: Book, order_id: str, price: float) -> Order:
+    """Refuse a price move that would trigger a stop at once, or an order with no price."""
+    order = next(
+        (item for item in book.orders if item.id == order_id and item.status in WORKING),
+        None,
+    )
+    if order is None:
+        raise DeskError("That order is gone")
+    if price <= 0:
+        raise DeskError("Price has to be above zero")
+    if order.order_type == "STP":
+        quote = book.quotes.get(order.symbol)
+        if order.side == "SELL" and quote and quote.last > 0 and price >= quote.last:
+            raise DeskError("Price is already through that stop")
+    elif order.order_type != "LMT":
+        raise DeskError("That order has no price to move")
+    return order
 
 
 class FakeBroker:
@@ -242,7 +274,9 @@ class FakeBroker:
         self._paint_depth(symbol)
 
     def set_pane(self, pane_id: str, bar_size: str, range_key: str) -> None:
-        pane = next(item for item in self.book.panes if item.id == pane_id)
+        pane = next((item for item in self.book.panes if item.id == pane_id), None)
+        if pane is None:
+            raise DeskError("Unknown chart pane")
         pane.bar_size = bar_size
         pane.range_key = range_key
         pane.bars = self.history(self.book.symbol, bar_size, range_key)
@@ -268,18 +302,14 @@ class FakeBroker:
         self._drop_empty_stops()
 
     def modify_price(self, order_id: str, price: float) -> None:
-        order = self._order(order_id)
         price = round_px(price)
-        quote = self.book.quotes.get(order.symbol)
+        order = check_modify(self.book, order_id, price)
         if order.order_type == "STP":
-            if quote and order.side == "SELL" and price >= quote.last:
-                raise DeskError("Price is already through that stop")
             order.stop_price = price
-        elif order.order_type == "LMT":
-            order.limit_price = price
         else:
-            raise DeskError("That order has no price to move")
+            order.limit_price = price
         order.status = "Submitted"
+        self._work_resting()
 
     def cancel_id(self, order_id: str) -> None:
         order = self._order(order_id)
@@ -334,6 +364,7 @@ class FakeBroker:
             )
             self.book.tape = self.book.tape[:40]
             self._paint_depth(self.book.symbol)
+        self._work_resting()
 
     def snapshot(self) -> dict:
         return public_state(self.book, "demo", True, "")
@@ -344,16 +375,10 @@ class FakeBroker:
             "quotes": [_quote_dict(symbol, quote) for symbol, quote in self.book.quotes.items()],
             "positions": _positions(self.book),
             "account": _account(self.book),
-            "bars": _last_bars(self.book),
+            "bars": last_bars(self.book),
             "tape": self.book.tape,
             "depth": {"bids": self.book.depth_bids, "asks": self.book.depth_asks},
         }
-
-    def book_message(self, mode: str, ready: bool, message: str) -> dict:
-        payload = public_state(self.book, mode, ready, message)
-        payload["type"] = "book"
-        payload.pop("panes", None)
-        return payload
 
     def _place(self, intent: Intent, ref: str) -> None:
         self.ensure_quote(intent.symbol)
@@ -379,7 +404,7 @@ class FakeBroker:
     def _fill(self, order: Order) -> None:
         quote = self.book.quotes[order.symbol]
         if order.side == "BUY":
-            price = order.limit_price or quote.ask
+            price = min(order.limit_price, quote.ask) if order.limit_price else quote.ask
             position = self.book.positions.get(order.symbol)
             if position is None:
                 self.book.positions[order.symbol] = Position(order.symbol, order.qty, price)
@@ -389,10 +414,10 @@ class FakeBroker:
                 position.qty = total
             self.book.cash -= price * order.qty
         else:
-            price = order.limit_price or quote.bid
+            price = max(order.limit_price, quote.bid) if order.limit_price else quote.bid
             position = self.book.positions.get(order.symbol)
             if position is None or order.qty > position.qty:
-                raise DeskError("Sell is larger than the long" if not position else "Sell is larger than the long")
+                raise DeskError("Sell is larger than the long" if position else "No position to close")
             self.book.realized += (price - position.avg) * order.qty
             self.book.cash += price * order.qty
             position.qty -= order.qty
@@ -404,6 +429,31 @@ class FakeBroker:
             Fill(datetime.now().strftime("%H:%M:%S"), order.symbol, order.side, order.qty, price),
         )
         self._cap_stops(order.symbol)
+
+    def _work_resting(self) -> None:
+        """Fill resting demo orders once the quote reaches them. Sells never exceed the long."""
+        for order in list(self.book.orders):
+            if order.status not in WORKING or order.qty < 1 or order.tif == "OPG":
+                continue
+            if not any(item is order for item in self.book.orders):
+                continue
+            quote = self.book.quotes.get(order.symbol)
+            if quote is None:
+                continue
+            if order.order_type == "STP":
+                hit = order.side == "SELL" and order.stop_price is not None and quote.last <= order.stop_price
+            else:
+                hit = _marketable(order, quote)
+            if not hit:
+                continue
+            if order.side == "SELL":
+                position = self.book.positions.get(order.symbol)
+                order.qty = min(order.qty, position.qty if position else 0)
+                if order.qty < 1:
+                    order.status = "Cancelled"
+                    continue
+            self._fill(order)
+        self._drop_empty_stops()
 
     def _cap_stops(self, symbol: str) -> None:
         position = self.book.positions.get(symbol)
@@ -638,7 +688,7 @@ def _pane_dict(pane: Pane) -> dict:
     }
 
 
-def _last_bars(book: Book) -> list[dict]:
+def last_bars(book: Book) -> list[dict]:
     rows = []
     for pane in book.panes:
         if pane.bars:

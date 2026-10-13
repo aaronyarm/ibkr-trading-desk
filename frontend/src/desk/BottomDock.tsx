@@ -1,8 +1,11 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Account, DeskState, Fill, Position, Quote, WorkingOrder } from "./types";
 import { money, pct, px, signed, tone } from "./format";
 
 type Tab = "positions" | "orders" | "activity" | "tape";
+
+const NEW_LIST = "__new__";
+const HOLD_MS = 700;
 
 type Props = {
   state: DeskState;
@@ -12,16 +15,15 @@ type Props = {
   onFlatten: () => void;
   onPanic: () => void;
   ready: boolean;
-  holdPanic: boolean;
-  setHoldPanic: (value: boolean) => void;
 };
 
 export function BottomDock(props: Props) {
   const [tab, setTab] = useState<Tab>("positions");
   const [listName, setListName] = useState("Main");
   const [symbol, setSymbol] = useState("");
-  const lists = Object.keys(props.state.lists);
-  const activeList = props.state.lists[listName] ?? props.state.lists[lists[0]] ?? [];
+  const lists = Object.keys(props.state.lists).filter((name) => name !== "Markets");
+  const shownList = lists.includes(listName) ? listName : lists[0] ?? "Main";
+  const activeList = props.state.lists[shownList] ?? [];
   const markets = props.state.lists.Markets ?? [];
 
   return (
@@ -40,16 +42,30 @@ export function BottomDock(props: Props) {
           })}
         </div>
         <div className="list-head">
-          <select aria-label="Watchlist" value={listName} onChange={(event) => setListName(event.target.value)}>
-            {lists.filter((name) => name !== "Markets").map((name) => (
+          <select
+            aria-label="Watchlist"
+            value={shownList}
+            onChange={(event) => {
+              if (event.target.value !== NEW_LIST) {
+                setListName(event.target.value);
+                return;
+              }
+              const name = window.prompt("Name the new list")?.trim();
+              if (!name) return;
+              props.onWatch("add-list", name);
+              setListName(name);
+            }}
+          >
+            {lists.map((name) => (
               <option key={name}>{name}</option>
             ))}
+            <option value={NEW_LIST}>New list…</option>
           </select>
           <form
             onSubmit={(event) => {
               event.preventDefault();
               if (!symbol.trim()) return;
-              props.onWatch("add", listName, symbol.trim().toUpperCase());
+              props.onWatch("add", shownList, symbol.trim().toUpperCase());
               setSymbol("");
             }}
           >
@@ -70,6 +86,14 @@ export function BottomDock(props: Props) {
                   <span>{item}</span>
                   <span>{quote ? px(quote.last) : "—"}</span>
                   <span className={tone(quote?.changePct)}>{quote ? pct(quote.changePct) : ""}</span>
+                </button>
+                <button
+                  className="remove"
+                  aria-label={`Remove ${item} from ${shownList}`}
+                  title="Remove"
+                  onClick={() => props.onWatch("remove", shownList, item)}
+                >
+                  ×
                 </button>
               </li>
             );
@@ -104,8 +128,6 @@ export function BottomDock(props: Props) {
         ready={props.ready}
         onFlatten={props.onFlatten}
         onPanic={props.onPanic}
-        holdPanic={props.holdPanic}
-        setHoldPanic={props.setHoldPanic}
       />
     </div>
   );
@@ -233,7 +255,7 @@ function Tape(props: {
         <h2>Time and sales</h2>
         <ul>
           {props.prints.map((print, index) => (
-            <li key={`${print.time}-${index}`} className={print.side === "buy" ? "up" : "down"}>
+            <li key={`${print.time}-${index}`} className={print.side === "buy" ? "up" : print.side === "sell" ? "down" : "flat"}>
               <span>{print.time}</span>
               <span>{px(print.price)}</span>
               <span>{print.size}</span>
@@ -250,9 +272,21 @@ function AccountPanel(props: {
   ready: boolean;
   onFlatten: () => void;
   onPanic: () => void;
-  holdPanic: boolean;
-  setHoldPanic: (value: boolean) => void;
 }) {
+  // On touch screens panic needs a deliberate hold. A tap or a scroll never fires it.
+  const [holding, setHolding] = useState(false);
+  const [armed, setArmed] = useState(false);
+  const timer = useRef<number | undefined>(undefined);
+  const coarse = () => window.matchMedia("(pointer: coarse)").matches;
+
+  function reset() {
+    window.clearTimeout(timer.current);
+    setHolding(false);
+    setArmed(false);
+  }
+
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+
   return (
     <section className="account">
       <dl>
@@ -295,19 +329,22 @@ function AccountPanel(props: {
         className="ghost wide"
         disabled={!props.ready}
         onClick={() => {
-          if (window.matchMedia("(pointer: coarse)").matches) {
-            props.setHoldPanic(true);
-            return;
-          }
-          props.onPanic();
+          if (!coarse()) props.onPanic();
         }}
         onPointerDown={() => {
-          if (window.matchMedia("(pointer: coarse)").matches) props.setHoldPanic(true);
+          if (!coarse()) return;
+          setHolding(true);
+          timer.current = window.setTimeout(() => setArmed(true), HOLD_MS);
         }}
-        onPointerUp={() => props.holdPanic && props.onPanic()}
-        onPointerLeave={() => props.setHoldPanic(false)}
+        onPointerUp={() => {
+          if (armed) props.onPanic();
+          reset();
+        }}
+        onPointerLeave={reset}
+        onPointerCancel={reset}
+        onContextMenu={(event) => event.preventDefault()}
       >
-        {props.holdPanic ? "Release to close all" : "Panic"} <kbd>Ctrl+Q</kbd>
+        {armed ? "Release to close all" : holding ? "Keep holding…" : "Panic"} <kbd>Ctrl+Q</kbd>
       </button>
     </section>
   );

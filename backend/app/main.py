@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
+import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -16,63 +19,84 @@ from app.store import Store
 
 log = logging.getLogger("desk")
 DATA = Path(__file__).resolve().parent.parent / "data" / "desk.sqlite"
+ORDER_TYPES = {"order", "manual", "modify", "cancel"}
+ORIGINS = [
+    "http://127.0.0.1:5173",
+    "http://localhost:5173",
+    "http://127.0.0.1:5174",
+    "http://localhost:5174",
+    *filter(None, os.environ.get("DESK_ORIGINS", "").split(",")),
+]
 desk = Desk(Store(str(DATA)))
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    import asyncio
-
     task = asyncio.create_task(desk.run_ticks())
     try:
         yield
     finally:
         task.cancel()
+        desk.shutdown()
 
 
 app = FastAPI(lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://127.0.0.1:5173",
-        "http://localhost:5173",
-        "http://127.0.0.1:5174",
-        "http://localhost:5174",
-    ],
+    allow_origins=ORIGINS,
     allow_methods=["GET"],
     allow_headers=["*"],
 )
 
 
 @app.get("/api/state")
-def state():
+async def state():
+    # async so it runs on the loop thread and never reads the book mid-update.
     return desk.state()
 
 
 @app.websocket("/ws")
 async def socket(ws: WebSocket):
+    # Browsers do not apply CORS to WebSockets. Without this check any open web page
+    # could place orders through the desk.
+    origin = ws.headers.get("origin")
+    if origin is not None and origin not in ORIGINS:
+        log.warning("refused socket from %s", origin)
+        await ws.close(code=1008)
+        return
     await ws.accept()
     desk.sockets.add(ws)
     try:
         await ws.send_json(desk.state())
         while True:
-            message = await ws.receive_json()
-            kind = message.get("type")
+            raw = await ws.receive_text()
             try:
-                if kind in {"order", "manual", "modify", "cancel"}:
-                    ack = await desk.submit(message)
-                    await ws.send_json({"type": "ack", "id": message.get("id"), **ack})
-                else:
-                    await desk.control(message)
-                    await ws.send_json({"type": "ack", "id": message.get("id", ""), "ok": True, "message": ""})
-            except DeskError as exc:
-                await ws.send_json(
-                    {"type": "ack", "id": message.get("id", ""), "ok": False, "message": exc.message}
-                )
+                message = json.loads(raw)
+            except ValueError:
+                message = None
+            if not isinstance(message, dict):
+                await ws.send_json({"type": "ack", "id": "", "ok": False, "message": "Message is not JSON"})
+                continue
+            await ws.send_json(await _handle(message))
     except WebSocketDisconnect:
         pass
     finally:
         desk.sockets.discard(ws)
+
+
+async def _handle(message: dict) -> dict:
+    message_id = message.get("id", "")
+    try:
+        if message.get("type") in ORDER_TYPES:
+            ack = await desk.submit(message)
+            return {"type": "ack", "id": message_id, **ack}
+        await desk.control(message)
+        return {"type": "ack", "id": message_id, "ok": True, "message": ""}
+    except DeskError as exc:
+        return {"type": "ack", "id": message_id, "ok": False, "message": exc.message}
+    except Exception:
+        log.exception("message failed: %s", message.get("type"))
+        return {"type": "ack", "id": message_id, "ok": False, "message": "The desk hit an error. Check the log."}
 
 
 @app.exception_handler(DeskError)
