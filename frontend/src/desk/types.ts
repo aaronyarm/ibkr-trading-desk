@@ -1,0 +1,127 @@
+export type Bar = {
+  time: number;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+};
+
+export type Quote = {
+  symbol: string;
+  bid: number;
+  ask: number;
+  last: number;
+  change: number;
+  changePct: number;
+  high: number;
+  low: number;
+  volume: number;
+};
+
+export type Position = {
+  symbol: string;
+  qty: number;
+  avgCost: number;
+  last: number;
+  openPnl: number;
+  openPnlPct: number;
+  pctAccount: number;
+  stop: number | null;
+  stopOrderId: string | null;
+  riskDollars: number | null;
+  riskPct: number | null;
+  openR: number;
+  riskR: number | null;
+};
+
+export type WorkingOrder = {
+  id: string;
+  symbol: string;
+  side: string;
+  qty: number;
+  type: string;
+  limitPrice: number | null;
+  stopPrice: number | null;
+  status: string;
+  tif: string;
+  label: string;
+};
+
+export type Fill = {
+  time: string;
+  symbol: string;
+  side: string;
+  qty: number;
+  price: number;
+};
+
+export type Pane = {
+  id: string;
+  barSize: string;
+  range: string;
+  bars: Bar[];
+  error: string;
+};
+
+export type Account = {
+  netLiq: number;
+  cash: number;
+  buyingPower: number;
+  excessLiquidity: number;
+  dayPnl: number;
+  unrealized: number;
+  realized: number;
+  rDollars: number;
+  dayR: number;
+};
+
+export type DepthLevel = { price: number; size: number };
+export type Print = { time: string; price: number; size: number; side: string };
+
+export type DeskState = {
+  mode: "demo" | "paper" | "down";
+  ready: boolean;
+  accountId: string;
+  symbol: string;
+  delayed: boolean;
+  note: string;
+  message: string;
+  quotes: Quote[];
+  positions: Position[];
+  orders: WorkingOrder[];
+  fills: Fill[];
+  panes: Pane[];
+  lists: Record<string, string[]>;
+  account: Account;
+  tape: Print[];
+  depth: { bids: DepthLevel[]; asks: DepthLevel[] };
+  depthError: string;
+  tapeError: string;
+};
+
+export type Tick = {
+  type: "tick";
+  quotes: Quote[];
+  positions: Position[];
+  account: Account;
+  bars: { paneId: string; bar: Bar }[];
+  tape: Print[];
+  depth: { bids: DepthLevel[]; asks: DepthLevel[] };
+};
+
+export const BAR_SIZES = [
+  "1 min",
+  "3 min",
+  "5 min",
+  "15 min",
+  "30 min",
+  "1 hour",
+  "4 hour",
+  "12 hour",
+  "1 day",
+  "1 week",
+  "1 month",
+];
+
+export const RANGES = ["session", "5D", "15D", "1M", "6M", "1Y", "4Y", "5Y"];
