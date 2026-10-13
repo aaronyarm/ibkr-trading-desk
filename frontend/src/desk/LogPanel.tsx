@@ -68,6 +68,11 @@ export function LogPanel(props: Props) {
                   <td className="mono faint">{entry.ref ? `#${entry.ref.slice(0, 10)}` : ""}</td>
                   <td className="log-message">
                     {entry.message}
+                    {typeof entry.data.ack_ms === "number" ? (
+                      <span className="latency ib" title="Order written to IB until IB first answered">
+                        IB {entry.data.ack_ms} ms
+                      </span>
+                    ) : null}
                     {typeof entry.data.latency_us === "number" ? (
                       <span className="latency" title="Request received to order written to IB">
                         {(entry.data.latency_us / 1000).toFixed(2)} ms

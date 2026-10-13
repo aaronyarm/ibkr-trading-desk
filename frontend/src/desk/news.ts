@@ -124,3 +124,38 @@ export function ago(stamp: number, now = Date.now() / 1000): string {
   if (seconds < 86400 * 30) return `${Math.round(seconds / 86400)}d`;
   return newsTime(stamp).replace(/,.*$/, "");
 }
+
+const NY_DAY_KEY = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit" });
+
+/** The New York date of each bar, as YYYY-MM-DD, for matching across bar sizes. */
+export function barDays(bars: Bar[], barSize: string): string[] {
+  if (DAILY.has(barSize) || LONG.has(barSize)) return bars.map((bar) => new Date(bar.time * 1000).toISOString().slice(0, 10));
+  return bars.map((bar) => NY_DAY_KEY.format(new Date(bar.time * 1000)));
+}
+
+/**
+ * The bar in this pane that matches a moment from another pane. A daily moment lands on the
+ * first intraday bar of that day; an intraday moment lands on its daily bar.
+ */
+export function matchBar(bars: Bar[], days: string[], barSize: string, time: number, fromDaily: boolean): number | null {
+  if (bars.length === 0) return null;
+  const day = fromDaily ? new Date(time * 1000).toISOString().slice(0, 10) : NY_DAY_KEY.format(new Date(time * 1000));
+  if (DAILY.has(barSize) || LONG.has(barSize)) {
+    let low = 0;
+    let high = days.length;
+    while (low < high) {
+      const mid = (low + high) >> 1;
+      if (days[mid] <= day) low = mid + 1;
+      else high = mid;
+    }
+    const index = low - 1;
+    return index >= 0 ? bars[index].time : null;
+  }
+  if (fromDaily) {
+    const index = days.findIndex((value) => value >= day);
+    return index >= 0 && days[index] === day ? bars[index].time : null;
+  }
+  const times = bars.map((bar) => bar.time);
+  const index = lowerBound(times, time + 1) - 1;
+  return index >= 0 ? bars[index].time : null;
+}

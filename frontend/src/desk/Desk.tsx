@@ -6,12 +6,13 @@ import { DEFAULT_LAYOUT, LIMITS, clamp, loadLayout, saveLayout, useNarrow, type 
 import { NewsPanel, type NewsFocus } from "./NewsPanel";
 import { LogPanel } from "./LogPanel";
 import { Splitter } from "./Splitter";
+import { LayoutMenu } from "./LayoutMenu";
 import { SymbolSearch } from "./SymbolSearch";
 import { KeysDialog, SettingsDialog } from "./Dialogs";
 import { money, num, pct, px, signed, tone } from "./format";
-import { IMMEDIATE, actionFor, chartFor } from "./keys";
+import { CHART_ONLY, CHART_PRESETS, IMMEDIATE, bindingFor, keymap, lookup } from "./keys";
 import { PositionCard, type TrailConfig } from "./PositionCard";
-import { BAR_SIZES, RANGES, type AuditEntry, type DeskState, type Events, type NewsDetail, type Pending, type Preview, type Quote } from "./types";
+import { BAR_SIZES, RANGES, type AuditEntry, type DeskState, type Pane, type Events, type NewsDetail, type Pending, type Preview, type Quote } from "./types";
 
 const DESK = import.meta.env.VITE_DESK ?? "127.0.0.1:8787";
 const TOAST_MS = 4000;
@@ -20,7 +21,7 @@ type Command = { id: number; type: "fit" | "in" | "out" | "hline" };
 type Toast = { id: number; text: string; tone: "ok" | "error" | "warn" | "info" };
 type Order = Record<string, unknown> & { type: "order" | "manual" };
 
-export function Desk() {
+export function Desk(props: { popout?: string }) {
   const [state, setState] = useState<DeskState | null>(null);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [connected, setConnected] = useState(false);
@@ -28,7 +29,7 @@ export function Desk() {
   const [focused, setFocused] = useState("m");
   const [mobilePane, setMobilePane] = useState("m");
   const [tab, setTab] = useState("chart");
-  const [armed, setArmed] = useState<"trim" | "move" | null>(null);
+  const [armed, setArmed] = useState<"trim" | "move" | "trend" | null>(null);
   const [command, setCommand] = useState<Command | null>(null);
   const [shares, setShares] = useState("100");
   const [price, setPrice] = useState("");
@@ -48,6 +49,9 @@ export function Desk() {
   const [flash, setFlash] = useState<"up" | "down" | null>(null);
   const [audit, setAudit] = useState<AuditEntry[]>([]);
   const narrow = useNarrow();
+  const savedKeys = state?.settings.hotkeys;
+  const savedKeysKey = JSON.stringify(savedKeys ?? {});
+  const keyTable = useMemo(() => lookup(keymap(savedKeys)), [savedKeysKey]); // eslint-disable-line react-hooks/exhaustive-deps
   const chartsRef = useRef<HTMLDivElement>(null);
   const asked = useRef(new Set<string>());
   const lastPrice = useRef<number | null>(null);
@@ -267,37 +271,31 @@ export function Desk() {
       setArmed(null);
       return;
     }
-    const typingNow = (event.target as HTMLElement | null)?.closest("input, select, textarea");
-    if ((event.key === "n" || event.key === "N") && !event.ctrlKey && !event.altKey && !event.metaKey && !typingNow) {
+    const id = bindingFor(event, keyTable);
+    if (!id) return;
+    // A pop-out chart window never places orders from the keyboard.
+    if (props.popout && !CHART_ONLY.has(id) && id !== "help") return;
+    event.preventDefault();
+    if (id === "help") setKeysOpen(true);
+    else if (id === "news")
       setLayout((current) => {
         const now = current.newsMode[focused] ?? "all";
         return { ...current, newsMode: { ...current.newsMode, [focused]: now === "off" ? "all" : "off" } };
       });
-      return;
-    }
-    if (event.key === "?" && !(event.target instanceof HTMLInputElement)) {
-      setKeysOpen(true);
-      return;
-    }
-    const chart = chartFor(event);
-    if (chart) {
-      event.preventDefault();
-      if (chart === "focus") {
-        document.getElementById("position-card")?.focus();
-        setTab("position");
-        return;
-      }
-      if (typeof chart === "object") {
-        control({ type: "pane", paneId: focused, barSize: chart.barSize, range: chart.range });
-        return;
-      }
-      setCommand({ id: Date.now(), type: chart });
-      return;
-    }
-    const action = actionFor(event);
-    if (!action) return;
-    event.preventDefault();
-    act(action);
+    else if (id === "focus") {
+      document.getElementById("position-card")?.focus();
+      setTab("position");
+    } else if (id in CHART_PRESETS) {
+      const [barSize, range] = CHART_PRESETS[id];
+      control({ type: "pane", paneId: focused, barSize, range });
+    } else if (id === "fit") setCommand({ id: Date.now(), type: "fit" });
+    else if (id === "zoom_in") setCommand({ id: Date.now(), type: "in" });
+    else if (id === "zoom_out") setCommand({ id: Date.now(), type: "out" });
+    else if (id === "hline") setCommand({ id: Date.now(), type: "hline" });
+    else if (id === "trend") {
+      setArmed("trend");
+      notify("Click two points on the chart. Esc drops it.");
+    } else act(id);
   };
 
   useEffect(() => {
@@ -346,8 +344,18 @@ export function Desk() {
   const position = state.positions.find((item) => item.symbol === state.symbol);
   const trail = state.trails?.[state.symbol];
   const ready = state.ready && connected;
-  const health = !connected || state.mode === "down" ? "bad" : state.ready ? "ok" : "warn";
+  const feed = state.health;
+  const health = !connected || state.mode === "down" || (feed && !feed.ok) ? "bad" : state.ready ? "ok" : "warn";
   const statusText = !connected ? "Desk service offline" : state.message || state.note;
+  const healthTitle = feed
+    ? [
+        feed.rttMs != null ? `IB round trip ${feed.rttMs} ms` : null,
+        feed.quoteAge != null ? `quote ${feed.quoteAge.toFixed(1)} s old` : null,
+        feed.ackMs != null ? `last IB ack ${feed.ackMs} ms (median ${feed.ackMedianMs} ms)` : null,
+      ]
+        .filter(Boolean)
+        .join(" · ")
+    : "";
   const news = events && events.symbol === state.symbol ? events.news : [];
   const newsStatus = events && events.symbol === state.symbol ? events.status : "";
   const paneIds = state.panes.map((pane) => pane.id);
@@ -358,6 +366,12 @@ export function Desk() {
       ? state.panes.filter((pane) => pane.id === single)
       : state.panes;
   const range = quote && quote.high > quote.low ? Math.min(100, Math.max(0, ((quote.last - quote.low) / (quote.high - quote.low)) * 100)) : null;
+
+  function popOut(paneId: string) {
+    const url = `${window.location.origin}${window.location.pathname}?popout=${encodeURIComponent(paneId)}`;
+    const opened = window.open(url, `desk-chart-${paneId}`, "popup,width=1280,height=820");
+    if (!opened) notify("The browser blocked the pop-out window. Allow pop-ups for the desk.", "warn");
+  }
 
   function openNews(focus: NewsFocus) {
     setNewsFocus(focus);
@@ -370,6 +384,83 @@ export function Desk() {
     confirm || preview ? (
       <PreviewCard preview={preview} confirming={Boolean(confirm)} label={confirm?.label ?? preview?.action ?? ""} onSend={sendConfirm} onDrop={dropConfirm} />
     ) : null;
+
+  function chartView(pane: Pane, fitKey: string, maximized: boolean) {
+    if (!state) return null;
+    return (
+      <ChartPane
+        paneId={pane.id}
+        symbol={state.symbol}
+        barSize={pane.barSize}
+        range={pane.range}
+        bars={pane.bars}
+        error={pane.error}
+        ext={pane.ext}
+        fitKey={fitKey}
+        orders={orders}
+        avgCost={position?.avgCost ?? null}
+        openingRange={state.openingRange}
+        trailLevel={position && trail ? trail.level : null}
+        news={news}
+        newsMode={layout.newsMode[pane.id] ?? "all"}
+        details={details}
+        focused={focused === pane.id}
+        maximized={maximized}
+        popout={Boolean(props.popout)}
+        onPopOut={props.popout ? undefined : () => popOut(pane.id)}
+        armed={focused === pane.id || armed !== "trend" ? armed : null}
+        drawings={state.drawings ?? []}
+        onDrawing={(message) => control({ type: "drawing", ...message })}
+        onArmTrend={() => {
+          setFocused(pane.id);
+          setArmed((current) => (current === "trend" ? null : "trend"));
+        }}
+        command={focused === pane.id ? command : null}
+        goto={goto}
+        barSizes={BAR_SIZES}
+        ranges={RANGES}
+        onFocus={() => setFocused(pane.id)}
+        onRange={(barSize, nextRange, ext) => control({ type: "pane", paneId: pane.id, barSize, range: nextRange, ...(ext === undefined ? {} : { ext }) })}
+        onModify={(orderId, next) => {
+          setArmed(null);
+          send({ type: "modify", orderId, price: next });
+        }}
+        onDisarm={() => setArmed(null)}
+        onTrimClick={(next) => {
+          setArmed(null);
+          setPrice(String(next));
+          place({ type: "order", action: "trim_at_click", price: next, shares: Number(shares) || null }, "Trim at click");
+        }}
+        onNewsMode={(mode) => setLayout((current) => ({ ...current, newsMode: { ...current.newsMode, [pane.id]: mode } }))}
+        onMaximize={() =>
+          setLayout((current) =>
+            current.charts === 2 ? { ...current, charts: 1, single: pane.id } : { ...current, charts: 2 },
+          )
+        }
+        onNewsHover={requestDetails}
+        onNewsOpen={(bucket, label) => openNews({ label, ids: bucket.items.map((item) => item.id) })}
+      />
+    );
+  }
+
+  // A pop-out window shows one chart and nothing else. It never places orders from the keyboard.
+  if (props.popout) {
+    const pane = state.panes.find((item) => item.id === props.popout) ?? state.panes[0];
+    return (
+      <main className="popout">
+        <header className="popout-head">
+          <span className={`dot ${health}`} title={statusText} />
+          <strong>{state.symbol}</strong>
+          <span className={`num last ${tone(quote?.change)}`}>{quote ? px(quote.last) : "—"}</span>
+          <span className={`num ${tone(quote?.changePct)}`}>{quote ? pct(quote.changePct) : ""}</span>
+          <span className="spacer" />
+          <span className="faint">Pop-out · follows the desk&apos;s symbol · chart keys only</span>
+        </header>
+        <div className="popout-body">{chartView(pane, "popout", true)}</div>
+        <Toasts items={toasts} />
+      </main>
+    );
+  }
 
   const style = {
     "--rail": `${layout.rail}px`,
@@ -439,6 +530,18 @@ export function Desk() {
             <Icon path="M4 5h16v14H4zM4 12h16" />
           </button>
           <span className="tool-gap" />
+          <LayoutMenu
+            current={layout}
+            panes={state.panes}
+            onApply={(saved) => {
+              setLayout({ ...DEFAULT_LAYOUT, ...saved.layout });
+              for (const pane of saved.panes) {
+                control({ type: "pane", paneId: pane.id, barSize: pane.barSize, range: pane.range, ext: pane.ext });
+              }
+              notify(`Layout "${saved.name}" applied`, "ok");
+            }}
+          />
+          <span className="tool-gap" />
           <button className={layout.railOpen ? "on" : ""} onClick={() => setLayout((current) => ({ ...current, railOpen: !current.railOpen }))} title="Order panel">
             <Icon path="M4 5h16v14H4zM15 5v14" />
           </button>
@@ -446,9 +549,16 @@ export function Desk() {
             <Icon path="M4 5h16v14H4zM4 14h16" />
           </button>
         </div>
-        <span className="status" title={statusText}>
+        {connected && feed && !feed.ok && state.mode === "paper" ? (
+          <span className="feed-pill" title={`${feed.reason}. New entries are refused until it recovers. Exits still work.`}>
+            <Icon path="M12 9v4M12 17h.01M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z" />
+            {feed.reason} · entries blocked
+          </span>
+        ) : null}
+        <span className="status" title={healthTitle ? `${statusText} · ${healthTitle}` : statusText}>
           <span className={`dot ${health}`} />
           {statusText}
+          {feed?.ackMedianMs != null ? <span className="ack-chip">IB {feed.ackMedianMs} ms</span> : null}
         </span>
         {state.mode !== "paper" ? (
           <form
@@ -503,50 +613,7 @@ export function Desk() {
             return (
               <Fragment key={pane.id}>
                 <div className="pane-slot" style={first ? { flex: `0 0 ${layout.split * 100}%` } : { flex: "1 1 0" }}>
-                  <ChartPane
-                    paneId={pane.id}
-                    symbol={state.symbol}
-                    barSize={pane.barSize}
-                    range={pane.range}
-                    bars={pane.bars}
-                    error={pane.error}
-                    ext={pane.ext}
-                    fitKey={`${layout.charts}|${layout.dir}|${layout.railOpen}|${layout.dockOpen}|${shownPanes.length}`}
-                    orders={orders}
-                    avgCost={position?.avgCost ?? null}
-                    openingRange={state.openingRange}
-                    trailLevel={position && trail ? trail.level : null}
-                    news={news}
-                    newsMode={layout.newsMode[pane.id] ?? "all"}
-                    details={details}
-                    focused={focused === pane.id}
-                    maximized={shownPanes.length === 1 && !narrow}
-                    armed={armed}
-                    command={focused === pane.id ? command : null}
-                    goto={goto}
-                    barSizes={BAR_SIZES}
-                    ranges={RANGES}
-                    onFocus={() => setFocused(pane.id)}
-                    onRange={(barSize, nextRange, ext) => control({ type: "pane", paneId: pane.id, barSize, range: nextRange, ...(ext === undefined ? {} : { ext }) })}
-                    onModify={(orderId, next) => {
-                      setArmed(null);
-                      send({ type: "modify", orderId, price: next });
-                    }}
-                    onDisarm={() => setArmed(null)}
-                    onTrimClick={(next) => {
-                      setArmed(null);
-                      setPrice(String(next));
-                      place({ type: "order", action: "trim_at_click", price: next, shares: Number(shares) || null }, "Trim at click");
-                    }}
-                    onNewsMode={(mode) => setLayout((current) => ({ ...current, newsMode: { ...current.newsMode, [pane.id]: mode } }))}
-                    onMaximize={() =>
-                      setLayout((current) =>
-                        current.charts === 2 ? { ...current, charts: 1, single: pane.id } : { ...current, charts: 2 },
-                      )
-                    }
-                    onNewsHover={requestDetails}
-                    onNewsOpen={(bucket, label) => openNews({ label, ids: bucket.items.map((item) => item.id) })}
-                  />
+                  {chartView(pane, `${layout.charts}|${layout.dir}|${layout.railOpen}|${layout.dockOpen}|${shownPanes.length}`, shownPanes.length === 1 && !narrow)}
                 </div>
                 {first ? (
                   <Splitter
@@ -605,6 +672,8 @@ export function Desk() {
               onNewsGoto={(time) => setGoto({ id: Date.now(), time })}
               ready={ready}
               locked={state.guard?.locked ? state.guard.reason : ""}
+              orhStop={state.settings.orhStop ?? "lod"}
+              onOrhStop={(basis) => control({ type: "settings", values: { orhStop: basis } })}
             />
           </>
         ) : null}
@@ -673,7 +742,48 @@ export function Desk() {
           }
         }}
       />
-      <KeysDialog open={keysOpen} onClose={() => setKeysOpen(false)} />
+      <KeysDialog
+        open={keysOpen}
+        saved={state.settings.hotkeys}
+        onClose={() => setKeysOpen(false)}
+        onSave={(map) => {
+          if (control({ type: "settings", values: { hotkeys: map } })) {
+            setKeysOpen(false);
+            notify("Hotkeys saved", "ok");
+          }
+        }}
+      />
+      {state.reconcile ? (
+        <div className="reconcile" role="alertdialog" aria-label="Changes while away">
+          <div className="reconcile-head">
+            <Icon path="M12 9v4M12 17h.01M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z" />
+            <strong>Account changed {state.reconcile.when}</strong>
+            <span className="faint">{state.reconcile.account}</span>
+          </div>
+          <ul>
+            {state.reconcile.items.slice(0, 8).map((item, index) => (
+              <li key={index} className={item.kind} onClick={() => item.symbol && control({ type: "symbol", symbol: item.symbol })}>
+                {item.text}
+              </li>
+            ))}
+          </ul>
+          {state.reconcile.items.length > 8 ? <p className="quiet">and {state.reconcile.items.length - 8} more in the Log tab</p> : null}
+          <div className="reconcile-foot">
+            <button
+              className="btn ghost"
+              onClick={() => {
+                setDockTab("orders");
+                setLayout((current) => ({ ...current, dockOpen: true }));
+              }}
+            >
+              Show orders
+            </button>
+            <button className="btn primary" onClick={() => control({ type: "reconcileAck" })}>
+              Got it
+            </button>
+          </div>
+        </div>
+      ) : null}
       <Toasts items={toasts} />
     </main>
   );

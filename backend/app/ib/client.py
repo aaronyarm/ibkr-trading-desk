@@ -5,6 +5,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
+import statistics
+import time
+from collections import deque
 from datetime import date, datetime, timezone
 
 from app.bars import Bar, daily_stats, ib_history_params, ny_today, opening_range, to_12h
@@ -81,8 +84,18 @@ class IbBroker:
         self._daily_queue: list[str] = []
         self._or_key: tuple[str, object] | None = None
         self.events = None
+        # Set by the desk: called right before a drop clears anything, and after every resync.
+        self.on_drop = None
+        self.on_resync = None
         self._last_status: dict[int, str] = {}
         self._retired: set[int] = set()
+        # Watchdog and IB acknowledgement timing.
+        self.quote_ts: dict[str, float] = {}
+        self.beat_fails = 0
+        self.rtt_ms: float | None = None
+        self._beat_task: asyncio.Task | None = None
+        self._sent_at: dict[int, float] = {}
+        self.ack_ms: deque[float] = deque(maxlen=50)
 
     async def connect(self, host: str, port: int, client_id: int) -> None:
         assert_local_paper(host, port)
@@ -103,10 +116,38 @@ class IbBroker:
         self._bind()
         await self.sync()
         self._attempt = 0
+        self._beat_task = asyncio.get_running_loop().create_task(self._heartbeat())
+
+    async def _heartbeat(self) -> None:
+        """Ask IB the time once a second. Misses trip the watchdog; every beat refreshes the page."""
+        while self.want:
+            if self.ib is not None and self.ib.isConnected():
+                started = time.perf_counter()
+                try:
+                    await asyncio.wait_for(self.ib.reqCurrentTimeAsync(), 2)
+                    self.rtt_ms = round((time.perf_counter() - started) * 1000, 1)
+                    self.beat_fails = 0
+                except Exception:
+                    self.beat_fails += 1
+            else:
+                self.beat_fails += 1
+            self.on_change()
+            await asyncio.sleep(1)
+
+    def quote_age(self, symbol: str) -> float | None:
+        stamp = self.quote_ts.get(symbol)
+        return None if stamp is None else time.monotonic() - stamp
+
+    def ack_stats(self) -> tuple[float | None, float | None]:
+        if not self.ack_ms:
+            return None, None
+        return self.ack_ms[-1], round(statistics.median(self.ack_ms), 1)
 
     def close(self) -> None:
         self.want = False
         self.ready = False
+        if self._beat_task is not None:
+            self._beat_task.cancel()
         if self.ib is not None and self.ib.isConnected():
             self.ib.disconnect()
 
@@ -454,6 +495,7 @@ class IbBroker:
         if intent.attach and parent_id:
             order.parentId = parent_id
         trade = self.ib.placeOrder(contract, order)
+        self._sent_at[int(trade.order.orderId)] = time.perf_counter()
         self._trades[trade.order.orderId] = trade
         self._take_trade(trade)
         return int(trade.order.orderId)
@@ -510,6 +552,7 @@ class IbBroker:
         if trade.order.orderType in {"LMT", "STP LMT"} and change.limit_price is not None:
             trade.order.lmtPrice = change.limit_price
         self.ib.placeOrder(trade.contract, trade.order)
+        self._sent_at[int(trade.order.orderId)] = time.perf_counter()
 
     def _take_position(self, position) -> None:
         contract = position.contract
@@ -623,7 +666,14 @@ class IbBroker:
         self._take_trade(trade)
         order_id = int(trade.order.orderId)
         status = trade.orderStatus.status or ""
-        if self._last_status.get(order_id) != status:
+        ack = None
+        sent = self._sent_at.get(order_id)
+        if sent is not None and status in {"PreSubmitted", "Submitted", "Filled", "Cancelled", "Inactive"}:
+            # First word back from IB after a place or a modify.
+            del self._sent_at[order_id]
+            ack = round((time.perf_counter() - sent) * 1000, 1)
+            self.ack_ms.append(ack)
+        if self._last_status.get(order_id) != status or ack is not None:
             self._last_status[order_id] = status
             self._emit(
                 "status",
@@ -633,6 +683,7 @@ class IbBroker:
                 filled=_num(trade.orderStatus.filled, 0),
                 remaining=_num(trade.orderStatus.remaining, 0),
                 why=getattr(trade.orderStatus, "whyHeld", "") or "",
+                ack_ms=ack,
             )
         self.on_change()
 
@@ -673,6 +724,7 @@ class IbBroker:
         self.on_change()
 
     def _on_ticker(self, symbol: str, ticker) -> None:
+        self.quote_ts[symbol] = time.monotonic()
         quote = self.book.quotes.setdefault(symbol, Quote(0, 0, 0, 0, 0, 0, 0))
         last = _num(ticker.last) or _num(ticker.marketPrice())
         if last and last > 0:
@@ -769,12 +821,16 @@ class IbBroker:
                 self._forget_streams()
                 await self.open_streams()
             self.book.note = "Paper"
+            if self.on_resync is not None:
+                self.on_resync()
         except Exception as exc:
             self.ready = False
             self.book.note = f"Sync failed. {exc}"
         self.on_change()
 
     def _on_disconnect(self) -> None:
+        if self.on_drop is not None:
+            self.on_drop()
         self.ready = False
         self.book.note = "Gateway disconnected. Orders are off until it syncs again."
         if self.want:
@@ -801,6 +857,8 @@ class IbBroker:
                     await self.open_streams()
                     self.book.note = "Paper"
                     self._emit("connect", "", "", status=f"Reconnected after {self._attempt} tries")
+                    if self.on_resync is not None:
+                        self.on_resync()
                     self._attempt = 0
                     self.on_change()
                     return

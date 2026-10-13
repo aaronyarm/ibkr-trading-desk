@@ -18,6 +18,7 @@ SETTINGS = (
     ("trading_capital", "trading_capital", float),
     ("risk_pct", "risk_pct", float),
     ("max_position_pct", "max_position_pct", float),
+    ("orh_stop", "orh_stop", str),
     ("max_shares", "max_shares", lambda value: int(float(value))),
     ("max_notional", "max_notional", float),
     ("confirm_orders", "confirm_orders", lambda value: str(value) in {"1", "true", "True"}),
@@ -100,6 +101,7 @@ class Book:
     trading_capital: float = 30_000
     risk_pct: float = 0.25
     max_position_pct: float = 25
+    orh_stop: str = "lod"
     # Derived by apply_risk from the two above and the live balance. Never set directly.
     account_size: float = 30_000
     r_dollars: float = 50
@@ -208,6 +210,8 @@ def make_view(book: Book) -> View:
         max_notional=book.max_notional,
         r_dollars=book.r_dollars,
         max_position_pct=book.max_position_pct,
+        low3=_three_day_low(book, quote),
+        orh_stop=book.orh_stop,
         or_high_1=book.or_high.get(1),
         or_high_5=book.or_high.get(5),
         ema10=stats.ema10 if stats else None,
@@ -715,6 +719,7 @@ def public_state(book: Book, mode: str, ready: bool, message: str) -> dict:
             "tradingCapital": book.trading_capital,
             "riskPct": book.risk_pct,
             "maxPositionPct": book.max_position_pct,
+            "orhStop": book.orh_stop,
             "balance": round(balance(book), 2),
             "capitalUsed": round(book.account_size, 2),
             "rDollars": book.r_dollars,
@@ -725,13 +730,24 @@ def public_state(book: Book, mode: str, ready: bool, message: str) -> dict:
             "maxLosers": book.max_losers,
         },
         "openingRange": {"m1": book.or_high.get(1), "m5": book.or_high.get(5)},
-        "daily": _daily_dict(book.stats.get(book.symbol)),
+        "daily": {**_daily_dict(book.stats.get(book.symbol)), "low3": _three_day_low(book, book.quotes.get(book.symbol))},
         "sparks": {
             symbol: [bar.close for bar in book.daily.get(symbol, [])[-30:]]
             for symbol in book.quotes
             if book.daily.get(symbol)
         },
     }
+
+
+def _three_day_low(book: Book, quote: Quote | None) -> float | None:
+    """Lowest low of the last three sessions. Today's live low counts as one of them."""
+    daily = book.daily.get(book.symbol) or []
+    if not daily:
+        return None
+    lows = [bar.low for bar in daily[-3:] if bar.low > 0]
+    if quote is not None and quote.low > 0:
+        lows.append(quote.low)
+    return round_px(min(lows)) if lows else None
 
 
 def _daily_dict(stats: DailyStats | None) -> dict:

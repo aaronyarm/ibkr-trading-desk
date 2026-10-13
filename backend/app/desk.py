@@ -23,6 +23,7 @@ from app.book import (
     plan_modify,
 )
 from app.audit import Audit, ny_day
+from app.health import assess, in_regular_session
 from app.errors import DeskError
 from app.hotkeys import Intent, Modify, Plan, build_manual, build_plan, round_px
 from app.ib.session import assert_local_paper
@@ -55,6 +56,15 @@ class Desk:
         self._news_task: asyncio.Task | None = None
         self.audit = Audit(self.store.conn, on_entry=self._stream_audit)
         self._locked_day = ""
+        # Reconnect check: what the desk last saw, and what changed while it was away.
+        self._last_snapshot: dict | None = None
+        self._saved_snapshot = ""
+        self.reconcile: dict | None = None
+        self.hotkeys: dict[str, str] = _load_hotkeys(self.store.get_setting("hotkeys"))
+        # Chart lines per symbol: horizontal lines on every pane, trendlines on the bar size they were drawn on.
+        self.drawings: dict[str, list[dict]] = {}
+        for item in self.store.drawings():
+            self.drawings.setdefault(item["symbol"], []).append(item)
         self.fake = FakeBroker(self.store)
         self.fake.events = self._broker_event
         self.ib = None
@@ -78,8 +88,12 @@ class Desk:
             payload["ready"] = self.mode == "demo"
             payload["message"] = self.message
         payload["type"] = "snapshot"
+        payload["settings"]["hotkeys"] = self.hotkeys
+        payload["drawings"] = self.drawings.get(payload["symbol"], [])
         payload["trails"] = self._trail_view(self._active().book)
         payload["guard"] = self.guard()
+        payload["health"] = self.health()
+        payload["reconcile"] = self.reconcile
         return payload
 
     async def submit(self, msg: dict) -> dict:
@@ -121,6 +135,7 @@ class Desk:
                 plan = self._plan(broker.book, msg)
                 fit_sells(broker.book, plan)
                 self._enforce_guard(plan)
+                self._enforce_health(plan)
                 lines = describe_plan(broker.book, plan)["lines"]
                 if paper:
                     outbound = plan
@@ -208,6 +223,14 @@ class Desk:
         if kind == "trail":
             await self.set_trail(msg)
             return
+        if kind == "drawing":
+            self.change_drawing(msg)
+            await self.push_book()
+            return
+        if kind == "reconcileAck":
+            self.reconcile = None
+            await self.push_book()
+            return
         raise DeskError("Unknown message")
 
     async def update_settings(self, values: dict) -> None:
@@ -221,6 +244,14 @@ class Desk:
             clean[key] = str(number)
         if "confirmOrders" in values:
             clean["confirm_orders"] = "1" if values["confirmOrders"] else "0"
+        if "orhStop" in values:
+            if values["orhStop"] not in {"lod", "mid", "l3"}:
+                raise DeskError("ORH stop is low of day, half range or 3-day low")
+            clean["orh_stop"] = values["orhStop"]
+        if "hotkeys" in values:
+            keys = _check_hotkeys(values["hotkeys"])
+            clean["hotkeys"] = json.dumps(keys, sort_keys=True)
+            self.hotkeys = keys
         self.audit.log("settings", self.mode, message=", ".join(f"{k}={v}" for k, v in clean.items()), values=clean)
         async with self.lock:
             for key, value in clean.items():
@@ -327,6 +358,8 @@ class Desk:
                 self.mode = "down"
         broker = IbBroker(self.store, self._on_ib)
         broker.events = self._broker_event
+        broker.on_drop = lambda: self._remember_book(broker)
+        broker.on_resync = lambda: self._check_after_resync(broker)
         try:
             await broker.connect(host, port, client_id)
         except DeskError:
@@ -340,6 +373,8 @@ class Desk:
             self.mode = "paper"
             self.message = ""
         self.audit.log("connect", "paper", message=f"Gateway {host}:{port} account {broker.book.account_id}", account=broker.book.account_id)
+        saved = self.store.get_setting(_snapshot_key(broker.book.account_id))
+        self._report_changes(json.loads(saved) if saved else None, _snapshot(broker.book), "since the desk last ran")
         await broker.open_streams()
         await self._send(self.state())
 
@@ -397,10 +432,16 @@ class Desk:
             payload["ready"] = self.mode == "demo"
             payload["message"] = self.message
         payload["type"] = "book"
+        payload["settings"]["hotkeys"] = self.hotkeys
+        payload["drawings"] = self.drawings.get(payload["symbol"], [])
         payload.pop("panes", None)
         payload["bars"] = last_bars(book)
         payload["trails"] = self._trail_view(book)
         payload["guard"] = self.guard()
+        payload["health"] = self.health()
+        payload["reconcile"] = self.reconcile
+        if self.mode == "paper" and self.ib is not None and self.ib.ready:
+            self._last_snapshot = _snapshot(book)
         return payload
 
     def guard(self) -> dict:
@@ -429,6 +470,117 @@ class Desk:
             "maxLossR": book.max_loss_r,
             "maxLosers": book.max_losers,
         }
+
+    def change_drawing(self, msg: dict) -> None:
+        op = msg.get("op")
+        symbol = self._active().book.symbol
+        items = self.drawings.setdefault(symbol, [])
+        if op == "clear":
+            items.clear()
+            self.store.clear_drawings(symbol)
+            return
+        if op == "delete":
+            drawing_id = _required(msg, "id")
+            self.drawings[symbol] = [item for item in items if item["id"] != drawing_id]
+            self.store.delete_drawing(drawing_id)
+            return
+        if op == "move":
+            drawing_id = _required(msg, "id")
+            item = next((entry for entry in items if entry["id"] == drawing_id), None)
+            if item is None:
+                raise DeskError("That line is gone")
+            item["p1"] = round_px(_positive(msg.get("price")))
+            self.store.save_drawing(item)
+            return
+        if op != "add":
+            raise DeskError("Unknown line change")
+        if len(items) >= 200:
+            raise DeskError("That symbol has 200 lines already")
+        kind = msg.get("kind")
+        if kind == "h":
+            item = {"id": _drawing_id(), "symbol": symbol, "kind": "h", "barSize": "", "t1": None,
+                    "p1": round_px(_positive(msg.get("price"))), "t2": None, "p2": None}
+        elif kind == "trend":
+            t1, t2 = int(_number(msg.get("t1"), "Line time looks wrong")), int(_number(msg.get("t2"), "Line time looks wrong"))
+            if t1 == t2:
+                raise DeskError("Pick two different bars")
+            item = {"id": _drawing_id(), "symbol": symbol, "kind": "trend", "barSize": str(msg.get("barSize", "")),
+                    "t1": t1, "p1": round_px(_positive(msg.get("p1"))), "t2": t2, "p2": round_px(_positive(msg.get("p2")))}
+            if item["t1"] > item["t2"]:
+                item["t1"], item["t2"], item["p1"], item["p2"] = item["t2"], item["t1"], item["p2"], item["p1"]
+        else:
+            raise DeskError("Unknown line")
+        items.append(item)
+        self.store.save_drawing(item)
+
+    def health(self) -> dict:
+        """Watchdog state for the page. Demo is always healthy."""
+        if self.mode != "paper" or self.ib is None:
+            return {"ok": self.mode != "down", "reason": "" if self.mode != "down" else "Gateway is not connected",
+                    "rttMs": None, "quoteAge": None, "ackMs": None, "ackMedianMs": None}
+        ib = self.ib
+        symbol = ib.book.symbol
+        age = ib.quote_age(symbol)
+        ok, reason = assess(
+            connected=ib.ib is not None and ib.ib.isConnected(),
+            ready=ib.ready,
+            beat_fails=ib.beat_fails,
+            quote_age=age,
+            symbol=symbol,
+            session_open=in_regular_session(),
+        )
+        last, median = ib.ack_stats()
+        return {
+            "ok": ok,
+            "reason": reason,
+            "rttMs": ib.rtt_ms,
+            "quoteAge": None if age is None else round(age, 1),
+            "ackMs": last,
+            "ackMedianMs": median,
+        }
+
+    def _enforce_health(self, plan: Plan) -> None:
+        """A bad feed or a silent IB blocks entries. Exits still go out."""
+        if self.mode != "paper":
+            return
+        if not any(intent.side == "BUY" and intent.qty >= 1 for intent in plan.intents):
+            return
+        state = self.health()
+        if not state["ok"]:
+            raise DeskError(f"Entries are blocked: {state['reason']}. Exits still work.")
+
+    def _remember_book(self, broker) -> None:
+        if broker.ready:
+            self._last_snapshot = _snapshot(broker.book)
+
+    def _check_after_resync(self, broker) -> None:
+        self._report_changes(self._last_snapshot, _snapshot(broker.book), "while the Gateway was down")
+
+    def _report_changes(self, before: dict | None, after: dict, when: str) -> None:
+        items = diff_snapshots(before, after)
+        self._last_snapshot = after
+        if not items:
+            return
+        self.reconcile = {"time": time.time(), "when": when, "account": after.get("account", ""), "items": items}
+        for item in items:
+            self.audit.log("reconcile", "paper", item.get("symbol", ""), item.get("ref", ""), f"{item['text']} ({when})")
+        self._on_ib()
+
+    async def run_snapshots(self) -> None:
+        """Save what the desk sees every few seconds, so a restart can say what changed."""
+        while True:
+            await asyncio.sleep(5)
+            snap = self._last_snapshot
+            if self.mode != "paper" or snap is None:
+                continue
+            raw = json.dumps(snap, sort_keys=True)
+            if raw == self._saved_snapshot:
+                continue
+            try:
+                await asyncio.to_thread(self.store.write_isolated, _snapshot_key(snap.get("account", "")), raw)
+                self._saved_snapshot = raw
+            except Exception:
+                log.exception("snapshot save failed")
 
     def _enforce_guard(self, plan: Plan) -> None:
         """Exits always pass. Anything that buys waits for tomorrow once a limit is hit."""
@@ -645,3 +797,97 @@ def _describe_request(msg: dict) -> str:
     if kind == "cancel":
         return f"Cancel {msg.get('orderId')}"
     return str(kind)
+
+
+def _snapshot_key(account: str) -> str:
+    return f"snapshot:{account}"
+
+
+def _order_text(order) -> str:
+    price = order.stop_price if order.order_type in {"STP", "STP LMT"} else order.limit_price
+    return f"{order.side} {order.qty} {order.symbol} {order.order_type}{f' {price}' if price else ''}"
+
+
+def _snapshot(book) -> dict:
+    return {
+        "account": book.account_id,
+        "positions": {symbol: position.qty for symbol, position in book.positions.items()},
+        "orders": {order.id: _order_text(order) for order in book.orders},
+        "history": {item["id"]: item["status"] for item in book.history[:60]},
+    }
+
+
+def diff_snapshots(before: dict | None, after: dict) -> list[dict]:
+    """What changed between two looks at the account. Nothing is reported on a first look."""
+    if not before or before.get("account") != after.get("account"):
+        return []
+    items: list[dict] = []
+    old_pos, new_pos = before.get("positions", {}), after.get("positions", {})
+    for symbol in sorted(set(old_pos) | set(new_pos)):
+        was, now = old_pos.get(symbol, 0), new_pos.get(symbol, 0)
+        if was == now:
+            continue
+        if not was:
+            text = f"New position: {symbol} {now} shares"
+        elif not now:
+            text = f"{symbol} position closed (was {was} shares)"
+        else:
+            text = f"{symbol} position changed from {was} to {now} shares"
+        items.append({"kind": "position", "symbol": symbol, "ref": "", "text": text})
+    old_orders, new_orders = before.get("orders", {}), after.get("orders", {})
+    finished = after.get("history", {})
+    for order_id in sorted(set(old_orders) - set(new_orders)):
+        status = finished.get(order_id)
+        outcome = status.lower() if status else "filled or cancelled"
+        symbol = old_orders[order_id].split(" ")[2] if len(old_orders[order_id].split(" ")) > 2 else ""
+        items.append({"kind": "order-gone", "symbol": symbol, "ref": order_id, "text": f"Order #{order_id} {old_orders[order_id]} is no longer open ({outcome})"})
+    for order_id in sorted(set(new_orders) - set(old_orders)):
+        symbol = new_orders[order_id].split(" ")[2] if len(new_orders[order_id].split(" ")) > 2 else ""
+        items.append({"kind": "order-new", "symbol": symbol, "ref": order_id, "text": f"Order #{order_id} {new_orders[order_id]} is new (placed outside the desk)"})
+    return items
+
+
+HOTKEY_ID = re.compile(r"[a-z0-9_:]{1,40}")
+HOTKEY_COMBO = re.compile(r"(Ctrl\+)?(Alt\+)?(Shift\+)?[A-Za-z0-9=\-+/?.,;'\[\]`]{1,12}")
+
+
+def _check_hotkeys(value) -> dict[str, str]:
+    """Binding id to key combo. An empty combo leaves a binding unassigned."""
+    if not isinstance(value, dict) or len(value) > 120:
+        raise DeskError("Hotkeys look wrong")
+    keys: dict[str, str] = {}
+    used: dict[str, str] = {}
+    for binding, combo in value.items():
+        binding, combo = str(binding), str(combo or "")
+        if not HOTKEY_ID.fullmatch(binding):
+            raise DeskError(f"Unknown hotkey {binding}")
+        if combo and not HOTKEY_COMBO.fullmatch(combo):
+            raise DeskError(f"{combo} is not a key the desk can use")
+        if combo and combo in used:
+            raise DeskError(f"{combo} is on both {used[combo]} and {binding}")
+        if combo:
+            used[combo] = binding
+        keys[binding] = combo
+    return keys
+
+
+def _load_hotkeys(raw: str | None) -> dict[str, str]:
+    if not raw:
+        return {}
+    try:
+        return _check_hotkeys(json.loads(raw))
+    except (ValueError, DeskError):
+        return {}
+
+
+def _positive(value) -> float:
+    number = _number(value, "Price looks wrong")
+    if number <= 0:
+        raise DeskError("Price has to be above zero")
+    return number
+
+
+def _drawing_id() -> str:
+    import uuid
+
+    return uuid.uuid4().hex[:12]

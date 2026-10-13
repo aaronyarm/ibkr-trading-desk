@@ -57,6 +57,10 @@ class View:
     max_notional: float = 50_000
     r_dollars: float = 50
     max_position_pct: float = 25
+    # Lowest low of the last three sessions, today included. None until daily bars arrive.
+    low3: float | None = None
+    # Where an ORH entry puts its stop: "lod", "mid" (half the day's range) or "l3".
+    orh_stop: str = "lod"
     or_high_1: float | None = None
     or_high_5: float | None = None
     ema10: float | None = None
@@ -175,6 +179,21 @@ def _risk_buy(view: View, risk: float, stop_raw: float) -> Plan:
     return Plan(cancel="symbol", intents=[buy, guard])
 
 
+STOP_BASES = {"lod", "mid", "l3"}
+
+
+def stop_level(view: View, basis: str) -> float:
+    """The three stop levels: low of day, half the day's range, low of the last 3 days. One cent under."""
+    if basis == "l3":
+        if not view.low3 or view.low3 <= 0:
+            raise DeskError("No 3-day low yet")
+        return view.low3 - 0.01
+    high, low = _day_range(view)
+    if basis == "mid":
+        return (high + low) / 2 - 0.01
+    return low - 0.01
+
+
 def _orh_buy(view: View, minutes: int) -> Plan:
     """Buy stop-limit one cent over the opening range high, stop under the low of day, sized to 1R."""
     orh = view.or_high_1 if minutes == 1 else view.or_high_5
@@ -183,8 +202,7 @@ def _orh_buy(view: View, minutes: int) -> Plan:
     entry = round_px(orh + 0.01)
     if entry <= view.last:
         raise DeskError("Price is already over the opening range high")
-    _high, low = _day_range(view)
-    stop = _resting_stop(view.last, low - 0.01)
+    stop = _resting_stop(view.last, stop_level(view, view.orh_stop if view.orh_stop in STOP_BASES else "lod"))
     qty = size_for_risk(view.r_dollars, entry, stop, entry, view.account_size, view.max_position_pct)
     limit = round_px(max(entry * (1 + ORH_SLIP), entry + 0.05))
     buy = Intent(
@@ -306,12 +324,18 @@ def build_plan(view: View, action: str, price: float | None, shares: int | None)
             intents=[Intent(symbol, "SELL", view.qty, "STP", stop_price=stop, tif="GTC", label="stop at mid")],
         )
 
-    if action in {"buy_100_lod", "buy_50_lod", "buy_50_mid", "buy_100_mid"}:
-        high, low = _day_range(view)
+    if action in {"buy_100_lod", "buy_50_lod", "buy_50_mid", "buy_100_mid", "buy_100_l3", "buy_50_l3"}:
         # The "100" keys risk 1R and the "50" keys half of it, R from Settings.
         risk = view.r_dollars if action.startswith("buy_100") else view.r_dollars / 2
-        stop = low - 0.01 if action.endswith("lod") else (high + low) / 2 - 0.01
-        return _risk_buy(view, risk, stop)
+        return _risk_buy(view, risk, stop_level(view, action.rsplit("_", 1)[1]))
+
+    if action == "stop_l3":
+        _require_long(view.qty, view.qty)
+        stop = _resting_stop(view.last, stop_level(view, "l3"))
+        return Plan(
+            cancel="symbol",
+            intents=[Intent(symbol, "SELL", view.qty, "STP", stop_price=stop, tif="GTC", label="stop at 3-day low")],
+        )
 
     if action == "buy_10":
         limit = round_px(_ask(view) + 0.01)

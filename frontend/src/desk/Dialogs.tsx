@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { money } from "./format";
+import { BINDINGS, BROWSER_KEYS, RESERVED, comboOf, keymap } from "./keys";
 import type { Settings } from "./types";
 
-function Dialog(props: { open: boolean; title: string; onClose: () => void; children: ReactNode; foot?: ReactNode }) {
+function Dialog(props: { open: boolean; title: string; onClose: () => void; children: ReactNode; foot?: ReactNode; wide?: boolean }) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     const dialog = ref.current;
@@ -11,7 +12,15 @@ function Dialog(props: { open: boolean; title: string; onClose: () => void; chil
     if (!props.open && dialog.open) dialog.close();
   }, [props.open]);
   return (
-    <dialog ref={ref} onClose={props.onClose} onCancel={props.onClose}>
+    <dialog
+      ref={ref}
+      className={props.wide ? "wide" : ""}
+      onClose={props.onClose}
+      onCancel={(event) => {
+        event.preventDefault();
+        props.onClose();
+      }}
+    >
       <div className="dialog-head">
         <strong>{props.title}</strong>
         <button className="icon-btn" aria-label="Close" onClick={props.onClose}>
@@ -155,37 +164,124 @@ function toDraft(settings: Settings) {
   };
 }
 
-const KEYS: [string, string][] = [
-  ["F8 / F9", "Buy over the 1 / 5 min opening range high, stop under the low"],
-  ["Ctrl+2 / Ctrl+3", "Risk $100 / $50, stop under the low of day"],
-  ["Ctrl+Y / F11", "Risk $100 / $50, stop under the day's midpoint"],
-  ["Ctrl+7 / Ctrl+Z / Ctrl+X", "Stop at the low / cost / midpoint"],
-  ["Alt+1 / Alt+2", "Stop at the daily 10 / 20 EMA"],
-  ["Ctrl+5 / Ctrl+6 / Ctrl+4", "Sell 33% / 50% / 70% and stop the rest at cost"],
-  ["Ctrl+9", "Flatten the symbol"],
-  ["Ctrl+Q", "Close every position"],
-  ["Ctrl+C", "Cancel the symbol's orders"],
-  ["F1 – F7", "Chart timeframes for the focused pane"],
-  ["Insert / Num + / Num −", "Fit / zoom in / zoom out"],
-  ["Page Down", "Line at the crosshair"],
-  ["Enter / Esc", "Send / drop a confirm"],
-];
+export function KeysDialog(props: {
+  open: boolean;
+  saved: Record<string, string> | undefined;
+  onClose: () => void;
+  onSave: (map: Record<string, string>) => void;
+}) {
+  const [draft, setDraft] = useState<Record<string, string>>(() => keymap(props.saved));
+  const [listening, setListening] = useState<string | null>(null);
+  const [note, setNote] = useState("");
 
-export function KeysDialog(props: { open: boolean; onClose: () => void }) {
+  useEffect(() => {
+    if (props.open) {
+      setDraft(keymap(props.saved));
+      setListening(null);
+      setNote("");
+    }
+  }, [props.open]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // While a row listens, the next key press becomes its combo.
+  useEffect(() => {
+    if (!listening) return;
+    const onKey = (event: KeyboardEvent) => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.key === "Escape") {
+        setListening(null);
+        return;
+      }
+      if (event.key === "Backspace" || event.key === "Delete") {
+        setDraft((current) => ({ ...current, [listening]: "" }));
+        setListening(null);
+        return;
+      }
+      const combo = comboOf(event);
+      if (!combo) return;
+      if (RESERVED.has(combo)) {
+        setNote(`${combo} is kept by the desk (send, cancel a dialog, search).`);
+        return;
+      }
+      const clash = Object.entries(draft).find(([id, value]) => value === combo && id !== listening);
+      setDraft((current) => {
+        const next = { ...current, [listening]: combo };
+        if (clash) next[clash[0]] = "";
+        return next;
+      });
+      setNote(clash ? `${combo} moved here from "${BINDINGS.find((item) => item.id === clash[0])?.label}", which is now unassigned.` : "");
+      setListening(null);
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [listening, draft]);
+
+  const groups = [...new Set(BINDINGS.map((item) => item.group))];
+  const browserTaken = Object.values(draft).filter((combo) => BROWSER_KEYS.has(combo));
+
   return (
-    <Dialog open={props.open} title="Keyboard" onClose={props.onClose}>
-      <div className="help">
-        {KEYS.map(([key, text]) => (
-          <div key={key} style={{ display: "contents" }}>
-            <kbd style={{ justifySelf: "start" }}>{key}</kbd>
-            <span>{text}</span>
-          </div>
+    <Dialog
+      open={props.open}
+      title="Hotkeys"
+      wide
+      onClose={() => (listening ? setListening(null) : props.onClose())}
+      foot={
+        <>
+          <button className="btn ghost" onClick={() => setDraft(keymap({}))} title="Back to the DAS layout">
+            Reset all
+          </button>
+          <span className="spacer" />
+          <button className="btn ghost" onClick={props.onClose}>
+            Cancel
+          </button>
+          <button className="btn primary" onClick={() => props.onSave(draft)}>
+            Save
+          </button>
+        </>
+      }
+    >
+      <p className="quiet" style={{ margin: 0 }}>
+        Click a key, then press the new combination. Backspace clears it, Esc keeps the old one. Enter, Esc and / stay with the desk.
+      </p>
+      {note ? <p className="key-note">{note}</p> : null}
+      <div className="key-grid">
+        {groups.map((group) => (
+          <section key={group}>
+            <span className="label">{group}</span>
+            {BINDINGS.filter((item) => item.group === group).map((item) => {
+              const combo = draft[item.id];
+              const taken = combo && BROWSER_KEYS.has(combo);
+              return (
+                <div key={item.id} className="key-row">
+                  <span className="key-name" title={item.label}>{item.label}</span>
+                  <button
+                    className={`key-capture ${listening === item.id ? "listening" : ""} ${combo ? "" : "empty"} ${taken ? "warn" : ""}`}
+                    onClick={() => setListening(listening === item.id ? null : item.id)}
+                    title={taken ? "Chrome keeps this key in a normal tab. It works in an app window." : "Click, then press keys"}
+                  >
+                    {listening === item.id ? "Press keys…" : combo || "—"}
+                  </button>
+                  <button
+                    className="key-reset"
+                    disabled={combo === item.defaultKey}
+                    onClick={() => setDraft((current) => ({ ...current, [item.id]: item.defaultKey }))}
+                    title={`Back to ${item.defaultKey}`}
+                    aria-label={`Reset ${item.label}`}
+                  >
+                    ↺
+                  </button>
+                </div>
+              );
+            })}
+          </section>
         ))}
       </div>
-      <p className="quiet">
-        Chrome may keep Ctrl+1 – Ctrl+9 for switching tabs. If those keys do nothing, open the desk in its own window:
-        <span className="mono"> chrome --app=http://127.0.0.1:5173</span>
-      </p>
+      {browserTaken.length ? (
+        <p className="quiet">
+          Chrome may keep {browserTaken.join(", ")} for itself in a normal tab. Open the desk as an app window to free them:
+          <span className="mono"> chrome --app=http://127.0.0.1:5183</span>
+        </p>
+      ) : null}
     </Dialog>
   );
 }

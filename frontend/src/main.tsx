@@ -6,6 +6,6 @@ import "./noscroll.css";
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
-    <Desk />
+    <Desk popout={new URLSearchParams(window.location.search).get("popout") ?? undefined} />
   </StrictMode>,
 );

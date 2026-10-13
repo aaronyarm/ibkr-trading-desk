@@ -113,6 +113,36 @@ export type DeskState = {
   sparks: Record<string, number[]>;
   guard: Guard;
   history: PastOrder[];
+  health: Health;
+  reconcile: Reconcile | null;
+  drawings: Drawing[];
+};
+
+export type Drawing = {
+  id: string;
+  symbol: string;
+  kind: "h" | "trend";
+  barSize: string;
+  t1: number | null;
+  p1: number;
+  t2: number | null;
+  p2: number | null;
+};
+
+export type Health = {
+  ok: boolean;
+  reason: string;
+  rttMs: number | null;
+  quoteAge: number | null;
+  ackMs: number | null;
+  ackMedianMs: number | null;
+};
+
+export type Reconcile = {
+  time: number;
+  when: string;
+  account: string;
+  items: { kind: string; symbol: string; ref: string; text: string }[];
 };
 
 export type PastOrder = WorkingOrder & { time: string; filled: number; fillPrice: number | null };
@@ -139,6 +169,7 @@ export type Settings = {
   tradingCapital: number;
   riskPct: number;
   maxPositionPct: number;
+  orhStop: "lod" | "mid" | "l3";
   balance: number;
   capitalUsed: number;
   rDollars: number;
@@ -147,6 +178,7 @@ export type Settings = {
   confirmOrders: boolean;
   maxLossR: number;
   maxLosers: number;
+  hotkeys?: Record<string, string>;
 };
 
 export type Daily = {
@@ -156,6 +188,7 @@ export type Daily = {
   sma50: number | null;
   high52w: number | null;
   atr: number | null;
+  low3: number | null;
 };
 
 export type TrailMode = "chandelier" | "atr" | "ma";

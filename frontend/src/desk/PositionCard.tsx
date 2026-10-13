@@ -36,6 +36,8 @@ type Props = {
   onNewsGoto: (time: number) => void;
   ready: boolean;
   locked: string;
+  orhStop: "lod" | "mid" | "l3";
+  onOrhStop: (basis: "lod" | "mid" | "l3") => void;
 };
 
 type KeyProps = {
@@ -120,6 +122,11 @@ export function PositionCard(props: Props) {
   if (position && position.stop == null) flags.push(<span key="ns" className="pill warn">No stop</span>);
   if (props.trail) flags.push(<span key="tr" className="pill orh" title={trailName(props.trail)}>Trailing</span>);
   const today = props.news.filter((item) => Date.now() / 1000 - item.time < 86400).length;
+  // The three stop levels, one cent under, as the desk will place them.
+  const quote = props.quote;
+  const stopLod = quote && quote.low > 0 ? quote.low - 0.01 : null;
+  const stopMid = quote && quote.low > 0 && quote.high > 0 ? (quote.high + quote.low) / 2 - 0.01 : null;
+  const stopL3 = props.daily.low3 ? props.daily.low3 - 0.01 : null;
 
   return (
     <KeyContext.Provider value={{ off, locked: props.locked, onAction: props.onAction, onHover: props.onHover }}>
@@ -149,6 +156,7 @@ export function PositionCard(props: Props) {
             <span>RVOL <b>{num(props.quote?.rvol, 2, "×")}</b></span>
             <span>Sprd <b>{props.quote ? px(props.quote.ask - props.quote.bid) : "—"}</b></span>
             <span>1R <b>{money(props.rDollars).replace(".00", "")}</b></span>
+            <span>3D low <b>{px(props.daily.low3)}</b></span>
           </div>
           {props.locked ? <div className="lock-note">Entries locked today. {props.locked}. Exits and stops still work.</div> : null}
         </div>
@@ -170,18 +178,32 @@ export function PositionCard(props: Props) {
               <Group title="Entry">
                 <Key entry action="buy_orh_1" label="ORH 1m" sub={props.openingRange.m1 ? px(props.openingRange.m1) : "not set"} keys="F8" kind="orh" />
                 <Key entry action="buy_orh_5" label="ORH 5m" sub={props.openingRange.m5 ? px(props.openingRange.m5) : "not set"} keys="F9" kind="orh" />
-                <Key entry action="buy_100_lod" label="1R · low" keys="Ctrl+2" kind="buy" title={`Risk ${money(props.rDollars)}, stop under the low of day`} />
-                <Key entry action="buy_50_lod" label="½R · low" keys="Ctrl+3" kind="buy" title={`Risk ${money(props.rDollars / 2)}, stop under the low of day`} />
-                <Key entry action="buy_100_mid" label="1R · mid" keys="Ctrl+Y" kind="buy" title={`Risk ${money(props.rDollars)}, stop under the day's midpoint`} />
-                <Key entry action="buy_50_mid" label="½R · mid" keys="F11" kind="buy" title={`Risk ${money(props.rDollars / 2)}, stop under the day's midpoint`} />
+                <label className="key basis" title="Where ORH entries put their stop">
+                  <span className="key-meta">ORH stop</span>
+                  <select value={props.orhStop} onChange={(event) => props.onOrhStop(event.target.value as "lod" | "mid" | "l3")}>
+                    <option value="lod">Low of day</option>
+                    <option value="mid">Half range</option>
+                    <option value="l3">3-day low</option>
+                  </select>
+                </label>
+                <Key entry action="buy_100_lod" label="1R · LOD" sub={px(stopLod)} keys="Ctrl+2" kind="buy" title={`Risk ${money(props.rDollars)}, stop under the low of day`} />
+                <Key entry action="buy_100_mid" label="1R · ½ rng" sub={px(stopMid)} keys="Ctrl+Y" kind="buy" title={`Risk ${money(props.rDollars)}, stop at half the day's range`} />
+                <Key entry action="buy_100_l3" label="1R · 3D" sub={px(stopL3)} keys="Alt+4" kind="buy" title={`Risk ${money(props.rDollars)}, stop under the 3-day low`} />
+                <Key entry action="buy_50_lod" label="½R · LOD" keys="Ctrl+3" kind="buy" title={`Risk ${money(props.rDollars / 2)}, stop under the low of day`} />
+                <Key entry action="buy_50_mid" label="½R · ½ rng" keys="F11" kind="buy" title={`Risk ${money(props.rDollars / 2)}, stop at half the day's range`} />
+                <Key entry action="buy_50_l3" label="½R · 3D" keys="Alt+5" kind="buy" title={`Risk ${money(props.rDollars / 2)}, stop under the 3-day low`} />
               </Group>
-              <Group title="Stop">
-                <Key action="stop_lod" label="Low" keys="Ctrl+7" kind="stop" disabled={flat} />
-                <Key action="stop_be" label="Cost" keys="Ctrl+Z" kind="stop" disabled={flat} />
-                <Key action="stop_mid" label="Mid" keys="Ctrl+X" kind="stop" disabled={flat} title="Midpoint of the day's range minus one cent" />
-                <Key action="stop_ema10" label="10 EMA" sub={px(props.daily.ema10)} keys="Alt+1" kind="stop" disabled={flat} />
-                <Key action="stop_ema20" label="20 EMA" sub={px(props.daily.ema20)} keys="Alt+2" kind="stop" disabled={flat} />
-                <Key action="arm_move" label="Drag" sub="chart" disabled={flat || !position?.stopOrderId} />
+              <Group
+                title="Stop"
+                aside={
+                  <button className="link" disabled={flat || !position?.stopOrderId} onClick={() => props.onAction("arm_move")}>
+                    Drag on chart
+                  </button>
+                }
+              >
+                <Key action="stop_lod" label="Low of day" sub={px(stopLod)} keys="Ctrl+7" kind="stop" disabled={flat} />
+                <Key action="stop_mid" label="Half range" sub={px(stopMid)} keys="Ctrl+X" kind="stop" disabled={flat} title="Half the day's range, one cent under" />
+                <Key action="stop_l3" label="3-day low" sub={px(stopL3)} keys="Alt+3" kind="stop" disabled={flat} title="Lowest low of the last three sessions, today included" />
               </Group>
               <Group title="Scale out">
                 <Key action="trim_20" label="20%" kind="sell" disabled={flat} />
@@ -307,10 +329,13 @@ export function PositionCard(props: Props) {
   );
 }
 
-function Group(props: { title: string; children: ReactNode }) {
+function Group(props: { title: string; children: ReactNode; aside?: ReactNode }) {
   return (
     <div className="key-group">
-      <span className="label">{props.title}</span>
+      <div className="section-head" style={{ margin: 0 }}>
+        <span className="label">{props.title}</span>
+        {props.aside}
+      </div>
       <div className="keys">{props.children}</div>
     </div>
   );

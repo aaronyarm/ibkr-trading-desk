@@ -307,3 +307,35 @@ def test_position_cap_is_a_setting():
             await desk.control({"type": "settings", "values": {"maxPositionPct": 0}})
 
     _run(go())
+
+
+def test_three_stop_levels_and_orh_stop_choice():
+    from app.hotkeys import stop_level
+
+    view = _view(qty=100, low3=9.2)
+    assert stop_level(view, "lod") == pytest.approx(9.49)
+    assert stop_level(view, "mid") == pytest.approx(9.99)
+    assert stop_level(view, "l3") == pytest.approx(9.19)
+    with pytest.raises(DeskError, match="3-day low"):
+        stop_level(_view(), "l3")
+    plan = build_plan(view, "stop_l3", None, None)
+    assert plan.intents[0].stop_price == 9.19 and plan.intents[0].qty == 100
+    buy = build_plan(view, "buy_100_l3", None, None)
+    assert buy.intents[1].stop_price == 9.19
+    orh = build_plan(_view(low3=9.2, orh_stop="mid"), "buy_orh_5", None, None)
+    assert orh.intents[1].stop_price == 9.99
+
+
+def test_three_day_low_reaches_the_page_and_orh_stop_saves():
+    async def go():
+        desk = Desk()
+        daily = desk.state()["daily"]
+        bars = desk.fake.book.daily["RKLB"][-3:]
+        expected = min([bar.low for bar in bars] + [desk.fake.book.quotes["RKLB"].low])
+        assert daily["low3"] == pytest.approx(expected, abs=0.01)
+        await desk.control({"type": "settings", "values": {"orhStop": "l3"}})
+        assert desk.state()["settings"]["orhStop"] == "l3"
+        with pytest.raises(DeskError):
+            await desk.control({"type": "settings", "values": {"orhStop": "ema"}})
+
+    _run(go())

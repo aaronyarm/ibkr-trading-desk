@@ -42,6 +42,30 @@ The desk also refuses a Gateway login whose account is not a paper account (`DU�
 - Watchlist columns: ADR %, RVOL and distance from the 52-week high. Click a header to sort.
 - Press ? for the full key list.
 
+## Stops
+
+Every stop is one of three levels, one cent under: the low of day, half the day's range, or the lowest low of the last 3 sessions (today included). The Stop keys place them; the 1R and ½R entry keys come in all three; and the ORH stop selector in the Entry group picks which one ORH entries use.
+
+## Watchdog
+
+In paper, the desk asks IB the time every second and watches the active symbol's quotes. If IB misses 3 beats, or the quotes go 15 seconds without an update during the regular session, a red banner names the problem and new entries are refused until it clears. Sells, stops and cancels always go out. The status tooltip shows the IB round trip, the quote age, and how long IB took to acknowledge the last order (median of the last 50); every order's IB acknowledgement time is in the Log tab.
+
+## After a reconnect or restart
+
+The desk saves what it sees in the account every few seconds. After the Gateway drops and comes back, or after the desk restarts and connects again, it compares that with what IB reports and lists every difference: positions that changed, orders that filled or were cancelled while away, and orders placed outside the desk. The list stays up until you dismiss it, and each line is in the Log tab.
+
+## Hotkeys
+
+Press ? (or the keyboard icon) to remap any key: click a key, press the new combination, Save. Backspace clears one, ↺ puts one back, Reset all returns to the DAS layout. A key taken from another action moves and the other is left unassigned. The map is saved with the settings. Chrome keeps some combinations (Ctrl+1 – Ctrl+9, F11 and a few more) in a normal tab; the editor marks them, and they work when the desk runs as an app window.
+
+## Chart lines
+
+PageDown puts a horizontal line at the crosshair; drag it to move it. T (or the pen button) draws a trendline: click two points. Double-click any line to delete it; the bin button deletes all of a symbol's lines. Horizontal lines show on every chart, trendlines on the timeframe they were drawn on. Lines are saved per symbol. The crosshair follows between the two charts: hovering a 5 min bar marks its day on the daily chart, and hovering a day marks that day's first bar on the 5 min chart when it is in range. The chart under the mouse takes the chart keys.
+
+## Saved layouts and pop-outs
+
+The bookmark button in the top bar saves the current layout under a name (chart count and arrangement, panel sizes, each chart's timeframe) and applies a saved one. The pop-out button on a chart opens it in its own window for a second monitor; it follows the desk's symbol and answers chart keys only, never order keys.
+
 ## Kill switch
 
 Settings has two limits: the most you may lose in a day, in R, and the most losing trades in a day. A limit of 0 is off. Once either one is hit, every key or ticket that buys is refused until the next New York day, and the header says why. Sells, stops, cancels, flatten and panic always work.

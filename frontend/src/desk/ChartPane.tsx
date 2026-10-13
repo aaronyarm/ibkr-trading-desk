@@ -12,8 +12,9 @@ import {
   type UTCTimestamp,
 } from "lightweight-charts";
 import { ema, sma, vwap } from "./indicators";
-import { SENTIMENT_COLOR, bucketNews, bucketTone, newsTime, type Bucket } from "./news";
-import type { Bar, NewsBrief, NewsDetail, WorkingOrder } from "./types";
+import { SENTIMENT_COLOR, barDays, bucketNews, bucketTone, matchBar, newsTime, type Bucket } from "./news";
+import type { Bar, Drawing, NewsBrief, NewsDetail, WorkingOrder } from "./types";
+import { onCross, publishCross } from "./bus";
 import type { NewsMode } from "./layout";
 import { compact, orderPrice, px, roundPx } from "./format";
 
@@ -33,6 +34,7 @@ const C = {
   accent: "#6e9bff",
   orh: "#a78bfa",
   avg: "#8592a6",
+  line: "#a7b3c5",
 };
 const DAILY = ["1 day", "1 week", "1 month"];
 // Daily bars are stamped at midnight UTC of their session date.
@@ -70,7 +72,12 @@ type Props = {
   details: Map<string, NewsDetail>;
   focused: boolean;
   maximized: boolean;
-  armed: "trim" | "move" | null;
+  popout?: boolean;
+  onPopOut?: () => void;
+  armed: "trim" | "move" | "trend" | null;
+  drawings: Drawing[];
+  onDrawing: (message: Record<string, unknown>) => void;
+  onArmTrend: () => void;
   command: Command;
   goto: Goto;
   onFocus: () => void;
@@ -101,6 +108,11 @@ export function ChartPane(props: Props) {
   const volumeRef = useRef<ISeriesApi<"Histogram"> | null>(null);
   const overlayRef = useRef<Map<string, ISeriesApi<"Line">>>(new Map());
   const lines = useRef<Map<string, IPriceLine>>(new Map());
+  const trendSeries = useRef<Map<string, ISeriesApi<"Line">>>(new Map());
+  const draftTrend = useRef<ISeriesApi<"Line"> | null>(null);
+  const trendStart = useRef<{ time: number; price: number } | null>(null);
+  const drawingsRef = useRef(props.drawings);
+  drawingsRef.current = props.drawings;
   const cross = useRef<number | null>(null);
   const drag = useRef<{ id: string; origin: number; price: number } | null>(null);
   const signature = useRef("");
@@ -110,6 +122,10 @@ export function ChartPane(props: Props) {
   const overlays = useMemo(() => overlaysFor(props.barSize), [props.barSize]);
   const intraday = !DAILY.includes(props.barSize);
 
+  const drawingKey = useMemo(
+    () => props.drawings.map((item) => `${item.id}:${item.p1}:${item.p2}:${item.t1}:${item.t2}:${item.barSize}`).join("|"),
+    [props.drawings],
+  );
   const orderKey = useMemo(
     () => props.orders.map((order) => `${order.id}:${order.type}:${orderPrice(order)}:${order.active}`).join("|"),
     [props.orders],
@@ -128,8 +144,15 @@ export function ChartPane(props: Props) {
     [props.bars, props.news, props.barSize, props.newsMode],
   );
   const barLabel = (time: number) => (intraday ? newsTime(time) : DAY_LABEL.format(new Date(time * 1000)));
-  const live = useRef({ byTime, buckets, armed: props.armed, onNewsOpen: props.onNewsOpen, onNewsHover: props.onNewsHover, barLabel });
-  live.current = { byTime, buckets, armed: props.armed, onNewsOpen: props.onNewsOpen, onNewsHover: props.onNewsHover, barLabel };
+  const days = useMemo(() => barDays(props.bars, props.barSize), [props.bars, props.barSize]);
+  const live = useRef({
+    byTime, buckets, armed: props.armed, onNewsOpen: props.onNewsOpen, onNewsHover: props.onNewsHover, barLabel,
+    bars: props.bars, days, paneId: props.paneId, barSize: props.barSize, onDrawing: props.onDrawing, onDisarm: props.onDisarm,
+  });
+  live.current = {
+    byTime, buckets, armed: props.armed, onNewsOpen: props.onNewsOpen, onNewsHover: props.onNewsHover, barLabel,
+    bars: props.bars, days, paneId: props.paneId, barSize: props.barSize, onDrawing: props.onDrawing, onDisarm: props.onDisarm,
+  };
 
   useEffect(() => {
     const el = plotRef.current;
@@ -162,10 +185,36 @@ export function ChartPane(props: Props) {
         chart.addLineSeries({ color: overlay.color, lineWidth: 1, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false }),
       ]),
     );
+    const draft = chart.addLineSeries({
+      color: C.accent,
+      lineWidth: 2,
+      lineStyle: LineStyle.Dashed,
+      priceLineVisible: false,
+      lastValueVisible: false,
+      crosshairMarkerVisible: false,
+    });
+    draftTrend.current = draft;
     chart.subscribeCrosshairMove((param) => {
       cross.current = param.point ? candles.coordinateToPrice(param.point.y) : null;
       const time = typeof param.time === "number" ? param.time : null;
       const bar = time == null ? undefined : live.current.byTime.get(time);
+      // Only the chart under the mouse speaks; the others follow.
+      if (param.sourceEvent) {
+        const daily = DAILY.includes(live.current.barSize);
+        if (param.point && time != null && cross.current != null) {
+          publishCross({ from: live.current.paneId, time, price: cross.current, daily });
+        } else {
+          publishCross({ from: live.current.paneId, time: null, price: null, daily });
+        }
+      }
+      const start = trendStart.current;
+      if (start && time != null && cross.current != null && time !== start.time) {
+        const points = [
+          { time: start.time as UTCTimestamp, value: start.price },
+          { time: time as UTCTimestamp, value: cross.current },
+        ].sort((a, b) => (a.time as number) - (b.time as number));
+        draft.setData(points);
+      }
       if (!param.point || !bar) {
         setHover(null);
         return;
@@ -175,6 +224,30 @@ export function ChartPane(props: Props) {
       if (bucket) live.current.onNewsHover(bucket.items.slice(0, 5).map((item) => item.id));
     });
     chart.subscribeClick((param) => {
+      if (live.current.armed === "trend" && typeof param.time === "number" && param.point) {
+        const price = candles.coordinateToPrice(param.point.y);
+        if (price == null) return;
+        const start = trendStart.current;
+        if (!start) {
+          trendStart.current = { time: param.time, price };
+          return;
+        }
+        if (start.time !== param.time) {
+          live.current.onDrawing({
+            op: "add",
+            kind: "trend",
+            barSize: live.current.barSize,
+            t1: start.time,
+            p1: start.price,
+            t2: param.time,
+            p2: price,
+          });
+        }
+        trendStart.current = null;
+        draft.setData([]);
+        live.current.onDisarm();
+        return;
+      }
       if (live.current.armed || typeof param.time !== "number") return;
       const bucket = live.current.buckets.get(param.time);
       if (bucket) live.current.onNewsOpen(bucket, `${bucket.items.length} on ${live.current.barLabel(bucket.time)}`);
@@ -185,6 +258,9 @@ export function ChartPane(props: Props) {
     signature.current = "";
     return () => {
       chart.remove();
+      trendSeries.current.clear();
+      draftTrend.current = null;
+      trendStart.current = null;
       chartRef.current = null;
       candleRef.current = null;
       volumeRef.current = null;
@@ -308,7 +384,64 @@ export function ChartPane(props: Props) {
       const look = orderLine(order);
       add(order.id, price, look.color, look.title, order.active ? LineStyle.Solid : LineStyle.Dashed, 2);
     }
-  }, [orderKey, props.avgCost, props.barSize, orh1, orh5, props.trailLevel]);
+    for (const drawing of drawingsRef.current) {
+      if (drawing.kind === "h") add(`d:${drawing.id}`, drawing.p1, C.line, "", LineStyle.Dashed, 1);
+    }
+  }, [orderKey, props.avgCost, props.barSize, orh1, orh5, props.trailLevel, drawingKey]);
+
+  // Trendlines live on the bar size they were drawn on.
+  useEffect(() => {
+    const chart = chartRef.current;
+    if (!chart) return;
+    const wanted = new Map(
+      drawingsRef.current
+        .filter((item) => item.kind === "trend" && item.barSize === props.barSize && item.t1 != null && item.t2 != null && item.p2 != null)
+        .map((item) => [item.id, item]),
+    );
+    for (const [id, series] of trendSeries.current) {
+      if (!wanted.has(id)) {
+        chart.removeSeries(series);
+        trendSeries.current.delete(id);
+      }
+    }
+    for (const [id, item] of wanted) {
+      let series = trendSeries.current.get(id);
+      if (!series) {
+        series = chart.addLineSeries({ color: C.accent, lineWidth: 2, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
+        trendSeries.current.set(id, series);
+      }
+      series.setData([
+        { time: item.t1 as UTCTimestamp, value: item.p1 },
+        { time: item.t2 as UTCTimestamp, value: item.p2 as number },
+      ]);
+    }
+  }, [drawingKey, props.barSize, props.symbol]);
+
+  // Follow the other chart's crosshair.
+  useEffect(
+    () =>
+      onCross((event) => {
+        if (event.from === props.paneId) return;
+        const chart = chartRef.current;
+        const candles = candleRef.current;
+        if (!chart || !candles) return;
+        if (event.time == null) {
+          chart.clearCrosshairPosition();
+          return;
+        }
+        const target = matchBar(live.current.bars, live.current.days, props.barSize, event.time, event.daily);
+        if (target == null) chart.clearCrosshairPosition();
+        else chart.setCrosshairPosition(event.price, target as UTCTimestamp, candles);
+      }),
+    [props.paneId, props.barSize],
+  );
+
+  // Leaving trend mode drops a half-drawn line.
+  useEffect(() => {
+    if (props.armed === "trend") return;
+    trendStart.current = null;
+    draftTrend.current?.setData([]);
+  }, [props.armed]);
 
   useEffect(() => {
     const chart = chartRef.current;
@@ -322,8 +455,8 @@ export function ChartPane(props: Props) {
       const next = props.command.type === "in" ? span * 0.8 : span * 1.25;
       chart.timeScale().setVisibleLogicalRange({ from: mid - next / 2, to: mid + next / 2 });
     }
-    if (props.command.type === "hline" && cross.current && candleRef.current) {
-      candleRef.current.createPriceLine({ price: cross.current, color: "#566174", lineStyle: LineStyle.Dotted, lineWidth: 1, title: "" });
+    if (props.command.type === "hline" && cross.current && cross.current > 0) {
+      props.onDrawing({ op: "add", kind: "h", price: roundPx(cross.current) });
     }
   }, [props.command]);
 
@@ -334,14 +467,18 @@ export function ChartPane(props: Props) {
     return candles.coordinateToPrice(event.clientY - plot.getBoundingClientRect().top);
   }
 
-  function hitOrder(event: React.PointerEvent): { id: string; price: number } | null {
+  function hitOrder(event: React.PointerEvent | React.MouseEvent): { id: string; price: number } | null {
     const plot = plotRef.current;
     const candles = candleRef.current;
     if (!plot || !candles) return null;
     const y = event.clientY - plot.getBoundingClientRect().top;
     let best: { id: string; price: number; distance: number } | null = null;
-    for (const order of props.orders) {
-      const price = orderPrice(order);
+    const targets = [
+      ...props.orders.map((order) => ({ id: order.id, price: orderPrice(order) })),
+      ...props.drawings.filter((item) => item.kind === "h").map((item) => ({ id: `d:${item.id}`, price: item.p1 })),
+    ];
+    for (const order of targets) {
+      const price = order.price;
       if (price == null) continue;
       const lineY = candles.priceToCoordinate(price);
       if (lineY == null) continue;
@@ -351,8 +488,44 @@ export function ChartPane(props: Props) {
     return best ? { id: best.id, price: best.price } : null;
   }
 
+  function hitTrend(event: React.MouseEvent): string | null {
+    const plot = plotRef.current;
+    const chart = chartRef.current;
+    const candles = candleRef.current;
+    if (!plot || !chart || !candles) return null;
+    const box = plot.getBoundingClientRect();
+    const x = event.clientX - box.left;
+    const y = event.clientY - box.top;
+    for (const item of props.drawings) {
+      if (item.kind !== "trend" || item.barSize !== props.barSize || item.t1 == null || item.t2 == null || item.p2 == null) continue;
+      const x1 = chart.timeScale().timeToCoordinate(item.t1 as UTCTimestamp);
+      const x2 = chart.timeScale().timeToCoordinate(item.t2 as UTCTimestamp);
+      const y1 = candles.priceToCoordinate(item.p1);
+      const y2 = candles.priceToCoordinate(item.p2);
+      if (x1 == null || x2 == null || y1 == null || y2 == null) continue;
+      const dx = x2 - x1;
+      const dy = y2 - y1;
+      const length = dx * dx + dy * dy || 1;
+      const t = Math.max(0, Math.min(1, ((x - x1) * dx + (y - y1) * dy) / length));
+      const distance = Math.hypot(x - (x1 + t * dx), y - (y1 + t * dy));
+      if (distance <= 6) return item.id;
+    }
+    return null;
+  }
+
+  function onDoubleClick(event: React.MouseEvent) {
+    const line = hitOrder(event);
+    if (line && line.id.startsWith("d:")) {
+      props.onDrawing({ op: "delete", id: line.id.slice(2) });
+      return;
+    }
+    const trend = hitTrend(event);
+    if (trend) props.onDrawing({ op: "delete", id: trend });
+  }
+
   function onPointerDown(event: React.PointerEvent) {
     props.onFocus();
+    if (props.armed === "trend") return;
     if (props.armed === "trim") {
       const price = priceAt(event);
       if (price && price > 0) props.onTrimClick(roundPx(price));
@@ -379,7 +552,9 @@ export function ChartPane(props: Props) {
 
   function onPointerMove(event: React.PointerEvent) {
     const plot = plotRef.current;
-    if (plot && !drag.current && !props.armed) plot.style.cursor = hitOrder(event) ? "ns-resize" : hover?.bucket ? "pointer" : "";
+    if (plot && !drag.current && !props.armed) {
+      plot.style.cursor = hitOrder(event) ? "ns-resize" : hitTrend(event) ? "pointer" : hover?.bucket ? "pointer" : "";
+    }
     if (!drag.current) return;
     const price = priceAt(event);
     if (price == null) return;
@@ -394,6 +569,10 @@ export function ChartPane(props: Props) {
     lines.current.get(current.id)?.applyOptions({ price: current.origin });
     if (Math.abs(current.price - current.origin) < 0.005) {
       props.onDisarm();
+      return;
+    }
+    if (current.id.startsWith("d:")) {
+      props.onDrawing({ op: "move", id: current.id.slice(2), price: roundPx(current.price) });
       return;
     }
     props.onModify(current.id, roundPx(current.price));
@@ -411,7 +590,8 @@ export function ChartPane(props: Props) {
   const newsCount = useMemo(() => [...buckets.values()].reduce((sum, bucket) => sum + bucket.items.length, 0), [buckets]);
 
   return (
-    <section className={`pane ${props.focused ? "focused" : ""}`} onPointerDown={props.onFocus}>
+    // The chart under the mouse takes the chart keys (timeframes, zoom, lines).
+    <section className={`pane ${props.focused ? "focused" : ""}`} onPointerDown={props.onFocus} onPointerEnter={props.onFocus}>
       <header className="pane-head" onDoubleClick={(event) => event.target === event.currentTarget && props.onMaximize()}>
         <TimeframeMenu
           barSize={props.barSize}
@@ -445,11 +625,44 @@ export function ChartPane(props: Props) {
         <span className="spacer" />
         {props.error ? <span className="pane-error" title={props.error}>{props.error}</span> : null}
         <NewsMenu mode={props.newsMode} count={newsCount} total={props.news.length} onMode={props.onNewsMode} />
+        <button
+          className={`icon-btn sm ${props.armed === "trend" && props.focused ? "on" : ""}`}
+          onClick={props.onArmTrend}
+          title="Draw a trendline: click two points (T). Double-click a line to delete it."
+          aria-label="Draw a trendline"
+        >
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+            <path d="M4 19 20 5M4 19h.01M20 5h.01" />
+          </svg>
+        </button>
+        {props.drawings.length ? (
+          <button
+            className="icon-btn sm"
+            onClick={() => {
+              if (window.confirm(`Delete all ${props.drawings.length} lines on ${props.symbol}?`)) props.onDrawing({ op: "clear" });
+            }}
+            title={`Delete all lines on ${props.symbol}`}
+            aria-label="Delete all lines"
+          >
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+              <path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13" />
+            </svg>
+          </button>
+        ) : null}
+        {props.onPopOut ? (
+          <button className="icon-btn sm" onClick={props.onPopOut} title="Open this chart in its own window (for a second monitor)" aria-label="Pop out chart">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+              <path d="M14 4h6v6M20 4l-8 8M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5" />
+            </svg>
+          </button>
+        ) : null}
+        {props.popout ? null : (
         <button className="icon-btn sm" onClick={props.onMaximize} title={props.maximized ? "Back to two charts" : "Only this chart"} aria-label="Maximize chart">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
             {props.maximized ? <path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5" /> : <path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" />}
           </svg>
         </button>
+        )}
       </header>
       <div className="plot-wrap">
         <div
@@ -459,7 +672,11 @@ export function ChartPane(props: Props) {
           onPointerMove={onPointerMove}
           onPointerUp={onPointerUp}
           onPointerCancel={onPointerUp}
-          onPointerLeave={() => setHover(null)}
+          onDoubleClick={onDoubleClick}
+          onPointerLeave={() => {
+            setHover(null);
+            publishCross({ from: props.paneId, time: null, price: null, daily: !intraday });
+          }}
         />
         {props.bars.length === 0 ? (
           <div className="plot-empty">{props.error ? props.error : `Loading ${props.symbol} · ${props.barSize}…`}</div>
