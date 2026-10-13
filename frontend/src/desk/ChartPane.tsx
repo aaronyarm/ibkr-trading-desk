@@ -327,7 +327,17 @@ export function ChartPane(props: Props) {
   useEffect(() => {
     const chart = chartRef.current;
     const candles = candleRef.current;
-    if (!chart || !candles || props.bars.length === 0) return;
+    if (!chart || !candles) return;
+    if (props.bars.length === 0) {
+      // Loading a new symbol: wipe the old one so it never shows under the new name.
+      candles.setData([]);
+      volumeRef.current?.setData([]);
+      for (const series of overlayRef.current.values()) series.setData([]);
+      signature.current = "";
+      shown.current = 0;
+      settledRef.current = undefined;
+      return;
+    }
     const nextSig = `${props.symbol}|${props.barSize}|${props.range}|${props.bars[0]?.time}`;
     const volumeColor = (bar: Bar) => (bar.close >= bar.open ? "rgba(46,189,133,0.35)" : "rgba(240,97,109,0.35)");
     const grew = props.bars.length - shown.current;
