@@ -208,3 +208,45 @@ def test_empty_ticker_update_is_not_fresh():
     broker._on_ticker("RKLB", live)
     assert "RKLB" in broker.quote_ts
     assert broker.book.delayed is False
+
+
+def test_slow_chart_load_for_old_symbol_does_not_overwrite_new_one():
+    """Switching GOOG then NVDL quickly: GOOG's late history must not land on NVDL's chart."""
+
+    async def go():
+        broker = _paper_broker()
+        broker.store = SimpleNamespace(save_pane=lambda *a: None, set_pane_ext=lambda *a: None)
+        gates = {}
+        cancelled = []
+        broker.ib.cancelHistoricalData = lambda handle: cancelled.append(handle)
+
+        async def fake_history(symbol, bar_size, range_key, ext=False):
+            gates[symbol] = asyncio.Event()
+            await gates[symbol].wait()
+            price = 350.0 if symbol == "GOOG" else 36.7
+            return [SimpleNamespace(close=price)], None
+
+        broker._history = fake_history
+        pane = broker.book.panes[0]
+        broker.book.symbol = "GOOG"
+        old = asyncio.create_task(broker.set_pane(pane.id, pane.bar_size, pane.range_key))
+        await asyncio.sleep(0)
+        broker.book.symbol = "NVDL"
+        new = asyncio.create_task(broker.set_pane(pane.id, pane.bar_size, pane.range_key))
+        await asyncio.sleep(0)
+        gates["NVDL"].set()
+        await new
+        gates["GOOG"].set()
+        await old
+        assert pane.bars[0].close == 36.7
+
+    _run(go())
+
+
+def test_pnl_arrives_on_the_ib_event():
+    broker = _paper_broker()
+    broker.book.account_id = "DU1"
+    broker._on_pnl(SimpleNamespace(account="DU2", dailyPnL=999.0, unrealizedPnL=0.0, realizedPnL=0.0))
+    assert broker.book.day_override != 999.0
+    broker._on_pnl(SimpleNamespace(account="DU1", dailyPnL=12.5, unrealizedPnL=1.0, realizedPnL=11.5))
+    assert broker.book.day_override == 12.5 and broker.book.realized == 11.5

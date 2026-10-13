@@ -76,6 +76,8 @@ class IbBroker:
         self.want = False
         self._trades: dict[int, object] = {}
         self._histories: dict[str, object] = {}
+        # Bumped on every chart load, so a slow load for an older symbol is dropped when it lands.
+        self._pane_gen: dict[str, int] = {}
         self._contracts: dict[str, object] = {}
         self._tickers: dict[str, tuple[object, object]] = {}
         self._depth_symbol = ""
@@ -199,6 +201,7 @@ class IbBroker:
         self.ib.execDetailsEvent += self._on_exec
         self.ib.newOrderEvent += self._on_open
         self.ib.positionEvent += self._on_position
+        self.ib.pnlEvent += self._on_pnl
         self.ib.commissionReportEvent += self._on_commission
         self.ib.accountValueEvent += self._on_account_value
         self.ib.accountSummaryEvent += self._on_account_value
@@ -220,7 +223,6 @@ class IbBroker:
         if self.book.account_id and self._pnl is None:
             try:
                 self._pnl = self.ib.reqPnL(self.book.account_id)
-                self._pnl.updateEvent += self._on_pnl
             except Exception as exc:
                 log.warning("PnL stream failed: %s", exc)
         self.ready = True
@@ -417,16 +419,29 @@ class IbBroker:
         pane.bar_size = bar_size
         pane.range_key = range_key
         self.store.save_pane(pane_id, bar_size, range_key)
+        gen = self._pane_gen.get(pane_id, 0) + 1
+        self._pane_gen[pane_id] = gen
+        symbol = self.book.symbol
         try:
-            bars, handle = await self._history(self.book.symbol, bar_size, range_key, pane.ext)
-            pane.bars = bars
-            pane.error = ""
-            self._histories[pane_id] = handle
-            if handle is not None:
-                handle.updateEvent += lambda bars, has_new, pane_id=pane_id: self._on_hist(pane_id, bars)
+            bars, handle = await self._history(symbol, bar_size, range_key, pane.ext)
         except Exception as exc:
-            pane.bars = []
-            pane.error = str(exc)
+            if self._pane_gen.get(pane_id) == gen:
+                pane.bars = []
+                pane.error = str(exc)
+            return
+        if self._pane_gen.get(pane_id) != gen or symbol != self.book.symbol:
+            # A newer load for this pane started while this one was in flight. Drop this one.
+            if handle is not None:
+                try:
+                    self.ib.cancelHistoricalData(handle)
+                except Exception:
+                    pass
+            return
+        pane.bars = bars
+        pane.error = ""
+        self._histories[pane_id] = handle
+        if handle is not None:
+            handle.updateEvent += lambda bars, has_new, pane_id=pane_id, handle=handle: self._on_hist(pane_id, bars, handle)
 
     async def _history(self, symbol: str, bar_size: str, range_key: str, ext: bool = False):
         size, duration, aggregate = ib_history_params(bar_size, range_key)
@@ -688,6 +703,8 @@ class IbBroker:
         self.on_change()
 
     def _on_pnl(self, pnl) -> None:
+        if getattr(pnl, "account", self.book.account_id) != self.book.account_id:
+            return
         daily = _num(getattr(pnl, "dailyPnL", None))
         unrealized = _num(getattr(pnl, "unrealizedPnL", None))
         realized = _num(getattr(pnl, "realizedPnL", None))
@@ -826,7 +843,9 @@ class IbBroker:
         if rows:
             self.book.tape = (list(reversed(rows)) + self.book.tape)[:40]
 
-    def _on_hist(self, pane_id: str, bars) -> None:
+    def _on_hist(self, pane_id: str, bars, handle=None) -> None:
+        if handle is not None and self._histories.get(pane_id) is not handle:
+            return  # an update from a chart that has since been replaced
         pane = next((item for item in self.book.panes if item.id == pane_id), None)
         if pane is None:
             return

@@ -39,6 +39,40 @@ const C = {
 const DAILY = ["1 day", "1 week", "1 month"];
 // Daily bars are stamped at midnight UTC of their session date.
 const DAY_LABEL = new Intl.DateTimeFormat("en-US", { timeZone: "UTC", month: "short", day: "numeric" });
+// Intraday bars carry real UTC instants; the axis and crosshair show them in New York time.
+const NY_CLOCK = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+const NY_DAY = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", month: "short", day: "numeric" });
+const NY_FULL = new Intl.DateTimeFormat("en-US", {
+  timeZone: "America/New_York", weekday: "short", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+});
+const UTC_FULL = new Intl.DateTimeFormat("en-US", { timeZone: "UTC", weekday: "short", year: "2-digit", month: "short", day: "numeric" });
+const MONTH = (zone: string) => new Intl.DateTimeFormat("en-US", { timeZone: zone, month: "short" });
+const YEAR = (zone: string) => new Intl.DateTimeFormat("en-US", { timeZone: zone, year: "numeric" });
+const NY_MONTH = MONTH("America/New_York");
+const UTC_MONTH = MONTH("UTC");
+const NY_YEAR = YEAR("America/New_York");
+const UTC_YEAR = YEAR("UTC");
+
+function stampOf(time: Time): number {
+  if (typeof time === "number") return time;
+  if (typeof time === "string") return Date.parse(`${time}T00:00:00Z`) / 1000;
+  return Date.UTC(time.year, time.month - 1, time.day) / 1000;
+}
+
+/** Axis label. Daily bars sit at midnight UTC of their session date, so they read in UTC; intraday in New York. */
+export function tickLabel(time: Time, type: number, daily: boolean): string {
+  const date = new Date(stampOf(time) * 1000);
+  // lightweight-charts TickMarkType: 0 year, 1 month, 2 day of month, 3 time, 4 time with seconds.
+  if (type === 0) return (daily ? UTC_YEAR : NY_YEAR).format(date);
+  if (type === 1) return (daily ? UTC_MONTH : NY_MONTH).format(date);
+  if (type === 2) return daily ? DAY_LABEL.format(date) : NY_DAY.format(date);
+  return daily ? DAY_LABEL.format(date) : NY_CLOCK.format(date);
+}
+
+export function crossLabel(time: Time, daily: boolean): string {
+  const date = new Date(stampOf(time) * 1000);
+  return daily ? UTC_FULL.format(date) : `${NY_FULL.format(date)} ET`;
+}
 
 function overlaysFor(barSize: string): Overlay[] {
   if (DAILY.includes(barSize)) {
@@ -162,7 +196,14 @@ export function ChartPane(props: Props) {
       layout: { background: { type: ColorType.Solid, color: C.bg }, textColor: C.text, fontFamily: "Inter, system-ui, sans-serif", fontSize: 11 },
       grid: { vertLines: { color: C.grid }, horzLines: { color: C.grid } },
       rightPriceScale: { borderColor: C.border, scaleMargins: { top: 0.1, bottom: 0.2 } },
-      timeScale: { borderColor: C.border, timeVisible: !DAILY.includes(props.barSize), secondsVisible: false, rightOffset: 4 },
+      timeScale: {
+        borderColor: C.border,
+        timeVisible: !DAILY.includes(props.barSize),
+        secondsVisible: false,
+        rightOffset: 4,
+        tickMarkFormatter: (time: Time, type: number) => tickLabel(time, type, DAILY.includes(live.current.barSize)),
+      },
+      localization: { timeFormatter: (time: Time) => crossLabel(time, DAILY.includes(live.current.barSize)) },
       crosshair: {
         mode: CrosshairMode.Normal,
         vertLine: { color: "#566174", labelBackgroundColor: "#2b3442" },
