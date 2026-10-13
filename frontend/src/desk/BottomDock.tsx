@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { FitList } from "./fit";
 import { Splitter } from "./Splitter";
-import type { Account, DeskState, Fill, Position, Quote, WorkingOrder } from "./types";
+import type { Account, DeskState, Fill, PastOrder, Position, Quote, WorkingOrder } from "./types";
 import { compact, money, num, orderPrice, pct, px, signed, tone } from "./format";
 
 export type DockTab = "news" | "positions" | "orders" | "fills" | "tape" | "log";
@@ -35,6 +35,8 @@ type Props = {
   log: ReactNode;
   onListsDrag: (delta: number) => void;
   onListsReset: () => void;
+  onCancel: (id: string) => void;
+  onCancelAll: () => void;
 };
 
 export function BottomDock(props: Props) {
@@ -57,6 +59,12 @@ export function BottomDock(props: Props) {
       return (left < right ? -1 : left > right ? 1 : 0) * sort.dir;
     });
   }, [props.state.lists, shownList, props.quotes, sort]);
+
+  const openBySymbol = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const order of props.state.orders) map.set(order.symbol, (map.get(order.symbol) ?? 0) + 1);
+    return map;
+  }, [props.state.orders]);
 
   const counts: Record<DockTab, number> = {
     news: props.newsCount,
@@ -147,7 +155,10 @@ export function BottomDock(props: Props) {
               <tbody>
                 {visible.map(({ symbol: item, quote }) => (
                   <tr key={item} className={item === props.state.symbol ? "active" : ""} onClick={() => props.onSymbol(item)}>
-                    <td>{item}</td>
+                    <td>
+                      {item}
+                      <OpenMark count={openBySymbol.get(item)} />
+                    </td>
                     <td className="spark-cell">
                       <Spark values={props.state.sparks?.[item]} />
                     </td>
@@ -191,8 +202,19 @@ export function BottomDock(props: Props) {
         <div className="tab-body">
           {tab === "news" ? props.news : null}
           {tab === "log" ? props.log : null}
-          {tab === "positions" ? <Positions rows={props.state.positions} active={props.state.symbol} onSymbol={props.onSymbol} /> : null}
-          {tab === "orders" ? <Orders rows={props.state.orders} onSymbol={props.onSymbol} /> : null}
+          {tab === "positions" ? (
+            <Positions rows={props.state.positions} active={props.state.symbol} open={openBySymbol} onSymbol={props.onSymbol} />
+          ) : null}
+          {tab === "orders" ? (
+            <Orders
+              rows={props.state.orders}
+              history={props.state.history ?? []}
+              ready={props.ready}
+              onSymbol={props.onSymbol}
+              onCancel={props.onCancel}
+              onCancelAll={props.onCancelAll}
+            />
+          ) : null}
           {tab === "fills" ? <Fills rows={props.state.fills} /> : null}
           {tab === "tape" ? <Tape state={props.state} /> : null}
         </div>
@@ -203,7 +225,16 @@ export function BottomDock(props: Props) {
   );
 }
 
-function Positions(props: { rows: Position[]; active: string; onSymbol: (symbol: string) => void }) {
+function OpenMark(props: { count: number | undefined }) {
+  if (!props.count) return null;
+  return (
+    <span className="open-mark" title={`${props.count} open ${props.count === 1 ? "order" : "orders"}`}>
+      {props.count}
+    </span>
+  );
+}
+
+function Positions(props: { rows: Position[]; active: string; open: Map<string, number>; onSymbol: (symbol: string) => void }) {
   return (
     <FitList items={props.rows} rowHeight={ROW} reserve={HEAD} empty={<p className="empty">No open positions.</p>}>
       {(visible) => (
@@ -225,7 +256,10 @@ function Positions(props: { rows: Position[]; active: string; onSymbol: (symbol:
           <tbody>
             {visible.map((row) => (
               <tr key={row.symbol} className={row.symbol === props.active ? "active" : ""} onClick={() => props.onSymbol(row.symbol)}>
-                <td>{row.symbol}</td>
+                <td>
+                  {row.symbol}
+                  <OpenMark count={props.open.get(row.symbol)} />
+                </td>
                 <td>{row.qty.toLocaleString("en-US")}</td>
                 <td>{px(row.avgCost)}</td>
                 <td>{px(row.last)}</td>
@@ -248,38 +282,99 @@ function Positions(props: { rows: Position[]; active: string; onSymbol: (symbol:
   );
 }
 
-function Orders(props: { rows: WorkingOrder[]; onSymbol: (symbol: string) => void }) {
+function Orders(props: {
+  rows: WorkingOrder[];
+  history: PastOrder[];
+  ready: boolean;
+  onSymbol: (symbol: string) => void;
+  onCancel: (id: string) => void;
+  onCancelAll: () => void;
+}) {
+  const [view, setView] = useState<"open" | "today">("open");
+  const open = view === "open";
+  const items: (WorkingOrder | PastOrder)[] = open ? props.rows : props.history;
   return (
-    <FitList items={props.rows} rowHeight={ROW} reserve={HEAD} empty={<p className="empty">No working orders.</p>}>
-      {(visible) => (
-        <table>
-          <thead>
-            <tr>
-              <th>Symbol</th>
-              <th>Side</th>
-              <th>Qty</th>
-              <th>Type</th>
-              <th>Price</th>
-              <th>TIF</th>
-              <th>Status</th>
-            </tr>
-          </thead>
-          <tbody>
-            {visible.map((row) => (
-              <tr key={row.id} onClick={() => props.onSymbol(row.symbol)}>
-                <td>{row.symbol}</td>
-                <td className={row.side === "BUY" ? "up" : "down"}>{row.side}</td>
-                <td>{row.qty}</td>
-                <td>{row.type}</td>
-                <td>{px(orderPrice(row))}</td>
-                <td>{row.tif}</td>
-                <td className="flat">{row.active ? row.status : "waits for entry"}</td>
+    <div className="orders-panel">
+      <div className="panel-bar">
+        <div className="seg">
+          <button className={open ? "on" : ""} onClick={() => setView("open")}>
+            Open <span className="faint">{props.rows.length}</span>
+          </button>
+          <button className={!open ? "on" : ""} onClick={() => setView("today")}>
+            Done today <span className="faint">{props.history.length}</span>
+          </button>
+        </div>
+        <span className="spacer" />
+        {open && props.rows.length ? (
+          <button className="btn sell slim" disabled={!props.ready} onClick={props.onCancelAll} title="Cancel every open order. Positions stay as they are.">
+            Cancel all {props.rows.length}
+          </button>
+        ) : null}
+      </div>
+      <FitList
+        items={items}
+        rowHeight={ROW}
+        reserve={HEAD}
+        resetKey={view}
+        empty={<p className="empty">{open ? "No open orders." : "No finished orders yet today."}</p>}
+      >
+        {(visible) => (
+          <table>
+            <thead>
+              <tr>
+                <th>Status</th>
+                <th>Symbol</th>
+                <th>Side</th>
+                <th>Qty</th>
+                <th>Type</th>
+                <th>Price</th>
+                <th>TIF</th>
+                <th>{open ? "Label" : "Time"}</th>
+                <th aria-label="Actions" />
               </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
-    </FitList>
+            </thead>
+            <tbody>
+              {visible.map((row) => {
+                const done = "time" in row;
+                const status = done ? row.status : row.active ? (row.status === "PendingCancel" ? "Cancelling" : "Open") : "Waits";
+                return (
+                  <tr key={`${row.id}-${done ? row.time : ""}`} className={done ? "done" : ""} onClick={() => props.onSymbol(row.symbol)}>
+                    <td>
+                      <span className={`state ${status.toLowerCase()}`} title={done ? row.status : row.active ? row.status : "Waits for its entry to fill"}>
+                        {status}
+                      </span>
+                    </td>
+                    <td>{row.symbol}</td>
+                    <td className={row.side === "BUY" ? "up" : "down"}>{row.side}</td>
+                    <td>{done && row.filled && row.filled !== row.qty ? `${row.filled}/${row.qty}` : row.qty}</td>
+                    <td>{row.type}</td>
+                    <td>{done && row.fillPrice ? px(row.fillPrice) : px(orderPrice(row))}</td>
+                    <td>{row.tif}</td>
+                    <td className="flat">{done ? row.time : row.label}</td>
+                    <td>
+                      {!done ? (
+                        <button
+                          className="cancel-x"
+                          disabled={!props.ready}
+                          title="Cancel this order"
+                          aria-label={`Cancel ${row.side} ${row.qty} ${row.symbol}`}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            props.onCancel(row.id);
+                          }}
+                        >
+                          Cancel
+                        </button>
+                      ) : null}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        )}
+      </FitList>
+    </div>
   );
 }
 
@@ -386,7 +481,7 @@ function AccountPanel(props: { account: Account; ready: boolean; onFlatten: () =
         <Row label="Unreal" value={money(a.unrealized)} tone={tone(a.unrealized)} />
         <Row label="Realized" value={money(a.realized)} tone={tone(a.realized)} />
         <Row label="Buying pwr" value={money(a.buyingPower)} />
-        <Row label="1R" value={money(a.rDollars)} />
+        <Row label="1R risk" value={money(a.rDollars)} />
       </dl>
       <div className="exit">
         <button className="btn sell" disabled={!props.ready} onClick={props.onFlatten} title="Flatten this symbol">

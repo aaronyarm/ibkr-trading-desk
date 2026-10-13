@@ -112,7 +112,10 @@ export type DeskState = {
   trails: Record<string, TrailState>;
   sparks: Record<string, number[]>;
   guard: Guard;
+  history: PastOrder[];
 };
+
+export type PastOrder = WorkingOrder & { time: string; filled: number; fillPrice: number | null };
 
 export type Guard = { locked: boolean; reason: string; dayR: number; losers: number; maxLossR: number; maxLosers: number };
 
@@ -133,7 +136,10 @@ export type NewsDetail = NewsBrief & { url: string; reason: string; tickers: str
 export type Events = { symbol: string; status: string; news: NewsBrief[] };
 
 export type Settings = {
-  accountSize: number;
+  tradingCapital: number;
+  riskPct: number;
+  balance: number;
+  capitalUsed: number;
   rDollars: number;
   maxShares: number;
   maxNotional: number;

@@ -11,8 +11,6 @@ DEFAULT_PANES = (
     ("m", "5 min", "5D"),
 )
 DEFAULT_SETTINGS = {
-    "account_size": "30000",
-    "r_dollars": "50",
     "max_shares": "10000",
     "max_notional": "50000",
     "confirm_orders": "0",
@@ -73,6 +71,12 @@ class Store:
         for key, value in DEFAULT_SETTINGS.items():
             if self.get_setting(key) is None:
                 self.set_setting(key, value)
+        if self.get_setting("trading_capital") is None:
+            # Older desks kept a fixed account size and 1R. Carry them over so 1R stays the same.
+            capital = float(self.get_setting("account_size") or 30000)
+            r_dollars = float(self.get_setting("r_dollars") or 50)
+            self.set_setting("trading_capital", str(capital))
+            self.set_setting("risk_pct", str(round(r_dollars / capital * 100, 6) if capital else 0.25))
         self.conn.commit()
 
     def get_setting(self, key: str) -> str | None:

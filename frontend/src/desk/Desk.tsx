@@ -646,6 +646,8 @@ export function Desk() {
                 onNeedDetails={requestDetails}
               />
             }
+            onCancel={(orderId) => send({ type: "cancel", orderId })}
+            onCancelAll={() => state.orders.forEach((order) => send({ type: "cancel", orderId: order.id }))}
             onListsDrag={(delta) => setLayout((current) => ({ ...current, lists: clamp(current.lists + delta, LIMITS.lists) }))}
             onListsReset={() => setLayout((current) => ({ ...current, lists: DEFAULT_LAYOUT.lists }))}
           />

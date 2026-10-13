@@ -155,12 +155,70 @@ def test_preview_describes_risk_and_changes_nothing():
 def test_settings_validate_and_persist():
     async def go():
         desk = Desk()
-        await desk.control({"type": "settings", "values": {"rDollars": 80, "confirmOrders": True}})
-        assert desk.fake.book.r_dollars == 80 and desk.fake.book.confirm_orders is True
-        assert desk.store.get_setting("r_dollars") == "80.0"
+        await desk.control({"type": "settings", "values": {"tradingCapital": 10_000, "riskPct": 1, "confirmOrders": True}})
+        book = desk.fake.book
+        assert book.r_dollars == 100 and book.account_size == 10_000 and book.confirm_orders is True
+        assert desk.store.get_setting("risk_pct") == "1.0"
+        settings = desk.state()["settings"]
+        assert settings["rDollars"] == 100 and settings["capitalUsed"] == 10_000 and settings["balance"] > 10_000
         with pytest.raises(DeskError):
-            await desk.control({"type": "settings", "values": {"accountSize": -5}})
-        assert desk.state()["settings"]["rDollars"] == 80
+            await desk.control({"type": "settings", "values": {"riskPct": 0}})
+        with pytest.raises(DeskError):
+            await desk.control({"type": "settings", "values": {"tradingCapital": -5}})
+
+    _run(go())
+
+
+def test_capital_zero_means_whole_balance_and_never_exceeds_it():
+    async def go():
+        desk = Desk()
+        balance = desk.state()["settings"]["balance"]
+        await desk.control({"type": "settings", "values": {"tradingCapital": 0, "riskPct": 0.5}})
+        assert desk.fake.book.r_dollars == round(balance * 0.005, 2)
+        await desk.control({"type": "settings", "values": {"tradingCapital": 10_000_000, "riskPct": 1}})
+        assert desk.fake.book.account_size == pytest.approx(balance, rel=0.01)
+
+    _run(go())
+
+
+def test_risk_keys_risk_one_r_and_half_r():
+    async def go():
+        desk = Desk()
+        await desk.control({"type": "settings", "values": {"tradingCapital": 10_000, "riskPct": 1}})
+        await desk._set_symbol("SOUN")
+        full = await desk.preview({"kind": "order", "action": "buy_100_lod", "key": "a"})
+        half = await desk.preview({"kind": "order", "action": "buy_50_lod", "key": "b"})
+        # A risk buy never holds more than a quarter of capital, so 1R can come out smaller.
+        assert half["riskR"] == pytest.approx(0.5, abs=0.05)
+        assert half["riskR"] < full["riskR"] <= 1.0 and full["risk"] <= 100
+        assert full["notional"] <= 10_000 / 4
+
+    _run(go())
+
+
+def test_old_fixed_r_carries_over(tmp_path):
+    path = str(tmp_path / "old.sqlite")
+    old = Store(path)
+    old.conn.execute("delete from settings where key in ('trading_capital', 'risk_pct')")
+    old.set_setting("account_size", "40000")
+    old.set_setting("r_dollars", "80")
+    old.conn.close()
+    store = Store(path)
+    assert float(store.get_setting("trading_capital")) == 40000
+    assert float(store.get_setting("risk_pct")) == pytest.approx(0.2)
+
+
+def test_orders_tab_keeps_cancelled_and_filled_orders():
+    async def go():
+        desk = Desk()
+        quote = desk.fake.book.quotes["RKLB"]
+        await desk.submit({"type": "manual", "id": "l1", "side": "BUY", "qty": 5, "orderType": "LMT", "price": round(quote.bid - 1, 2)})
+        resting = next(o for o in desk.fake.book.orders if o.side == "BUY")
+        await desk.submit({"type": "cancel", "id": "c1", "orderId": resting.id})
+        await desk.submit({"type": "manual", "id": "m1", "side": "BUY", "qty": 3, "orderType": "MKT"})
+        history = desk.state()["history"]
+        assert history[0]["status"] == "Filled" and history[0]["filled"] == 3
+        assert history[1]["id"] == resting.id and history[1]["status"] == "Cancelled"
 
     _run(go())
 

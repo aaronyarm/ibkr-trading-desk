@@ -8,7 +8,7 @@ import math
 from datetime import date, datetime, timezone
 
 from app.bars import Bar, daily_stats, ib_history_params, ny_today, opening_range, to_12h
-from app.book import STOP_TYPES, WORKING, Book, Fill, Order, Pane, Position, Quote, load_settings, public_state
+from app.book import STOP_TYPES, WORKING, Book, Fill, Order, Pane, Position, Quote, load_settings, public_state, retire
 from app.errors import DeskError
 from app.hotkeys import Intent, Plan
 from app.ib.session import assert_local_paper, reconnect_delay
@@ -82,6 +82,7 @@ class IbBroker:
         self._or_key: tuple[str, object] | None = None
         self.events = None
         self._last_status: dict[int, str] = {}
+        self._retired: set[int] = set()
 
     async def connect(self, host: str, port: int, client_id: int) -> None:
         assert_local_paper(host, port)
@@ -530,7 +531,30 @@ class IbBroker:
         status = trade.orderStatus.status or "Submitted"
         self._trades[trade.order.orderId] = trade
         if status in DONE or status not in WORKING:
+            known = next((order for order in self.book.orders if order.id == str(trade.order.orderId)), None)
             self.book.orders = [order for order in self.book.orders if order.id != str(trade.order.orderId)]
+            order_id = int(trade.order.orderId)
+            if status in DONE and order_id not in self._retired:
+                self._retired.add(order_id)
+                record = known or Order(
+                    id=str(order_id),
+                    symbol=contract.symbol,
+                    side=trade.order.action,
+                    qty=int(float(trade.order.totalQuantity)),
+                    order_type=trade.order.orderType,
+                    limit_price=_num(trade.order.lmtPrice) if trade.order.orderType in {"LMT", "STP LMT"} else None,
+                    stop_price=_num(trade.order.auxPrice) if trade.order.orderType in STOP_TYPES else None,
+                    status=status,
+                    tif=trade.order.tif or "DAY",
+                    label=trade.order.orderRef or "",
+                )
+                retire(
+                    self.book,
+                    record,
+                    status,
+                    _num(trade.orderStatus.filled, 0),
+                    _num(trade.orderStatus.avgFillPrice),
+                )
             return
         order_type = trade.order.orderType
         order = Order(

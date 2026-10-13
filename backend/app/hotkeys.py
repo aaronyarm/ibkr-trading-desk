@@ -305,7 +305,8 @@ def build_plan(view: View, action: str, price: float | None, shares: int | None)
 
     if action in {"buy_100_lod", "buy_50_lod", "buy_50_mid", "buy_100_mid"}:
         high, low = _day_range(view)
-        risk = 100 if action.startswith("buy_100") else 50
+        # The "100" keys risk 1R and the "50" keys half of it, R from Settings.
+        risk = view.r_dollars if action.startswith("buy_100") else view.r_dollars / 2
         stop = low - 0.01 if action.endswith("lod") else (high + low) / 2 - 0.01
         return _risk_buy(view, risk, stop)
 

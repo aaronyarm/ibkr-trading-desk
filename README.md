@@ -33,7 +33,9 @@ The desk also refuses a Gateway login whose account is not a paper account (`DU�
 ## Trading tools
 
 - Two charts: daily (10/20 EMA, 50 SMA) and 5 min (9 EMA, VWAP, opening range lines). F1 – F7 change the focused chart.
-- Breakout entries: F8 / F9 buy a stop-limit one cent over the 1 / 5 min opening range high, with a stop under the low of day attached. Size is 1R from Settings.
+- Risk per trade: Settings shows your live balance (net liquidation from IB, or the demo book). Set a trading capital (0 = the whole balance) and a risk %; 1R = capital × %. Capital never counts for more than the balance. Example: balance $100K, capital $10K, 1% → 1R = $100.
+- Breakout entries: F8 / F9 buy a stop-limit one cent over the 1 / 5 min opening range high, with a stop under the low of day attached, sized to 1R. The risk keys buy 1R or ½R with the stop under the low or the midpoint. A risk buy never holds more than a quarter of trading capital, so on a tight capital it can risk less than 1R; the preview shows the real R before you send.
+- Orders tab: Open shows every working order with a Cancel button and Cancel all; Done today shows filled and cancelled orders. Symbols with open orders carry a count badge in the watchlist and positions.
 - Stops: low, cost, midpoint, daily 10 / 20 EMA (Alt+1 / Alt+2), or drag a line on the chart.
 - Trailing stops per symbol: chandelier (highest high of N days minus k × ATR), ATR (last minus k × ATR) or a moving average (EMA or SMA, with an optional ATR cushion). A trail checks every 10 seconds and only ever raises the stop.
 - Hover any order button to see shares, value, risk in dollars and R, and stop distance against ADR. Turn on "Confirm before sending" in Settings to review every order first (Enter sends, Esc drops). Flatten, panic and cancel never wait.

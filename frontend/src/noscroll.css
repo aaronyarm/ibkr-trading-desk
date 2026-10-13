@@ -26,10 +26,7 @@ td { height: 24px; padding: 0 8px; line-height: 23px; overflow: hidden; text-ove
 /* Rail */
 .rail { display: flex; flex-direction: column; min-height: 0; }
 .rail { container-type: inline-size; }
-@container (max-width: 380px) {
-  .rail-top .stats { grid-template-columns: repeat(3, 1fr); }
-  .rail-top .context { gap: 8px; }
-}
+
 .rail-top { padding: 10px 12px 8px; border-bottom: 1px solid var(--line); flex: none; }
 .rail-top .position-head { margin-bottom: 8px; flex-wrap: wrap; row-gap: 4px; }
 .rail-top .position-head strong { font-size: 15px; }
@@ -146,4 +143,40 @@ a.news-open:hover { color: var(--accent); }
 @media (max-width: 1000px) {
   html, body, #root { overflow: auto; height: auto; }
   .rail, .rail-body, .bottom > * { overflow: auto; }
+}
+
+/* Charts shrink with their box. Without min-width: 0 the canvas keeps the old width
+   and slides under the order panel. */
+.charts, .pane-slot, .pane, .plot-wrap, .plot { min-width: 0; min-height: 0; }
+.pane, .plot-wrap, .plot { overflow: hidden; }
+.plot-wrap { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+.charts { overflow: hidden; }
+.pane-slot { min-width: 160px; min-height: 120px; }
+
+/* Orders */
+.orders-panel { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.state { display: inline-block; min-width: 58px; text-align: center; font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; padding: 0 6px; line-height: 16px; border-radius: 4px; border: 1px solid var(--line-strong); color: var(--muted); font-family: var(--sans); }
+.state.open { color: var(--up); border-color: rgba(46, 189, 133, 0.5); background: var(--up-soft); }
+.state.waits { color: var(--orh); border-color: rgba(167, 139, 250, 0.45); }
+.state.cancelling { color: var(--stop); border-color: rgba(232, 176, 74, 0.45); }
+.state.filled { color: var(--accent); border-color: rgba(110, 155, 255, 0.45); }
+.state.cancelled, .state.apicancelled { color: var(--faint); }
+.state.inactive { color: var(--down); border-color: rgba(240, 97, 109, 0.45); }
+tr.done td { opacity: 0.75; }
+.cancel-x { border: 1px solid rgba(240, 97, 109, 0.4); background: transparent; color: var(--down); border-radius: 4px; font-size: 11px; padding: 0 8px; line-height: 17px; }
+.cancel-x:hover:not(:disabled) { background: var(--down-soft); }
+.open-mark { display: inline-block; margin-left: 6px; min-width: 15px; padding: 0 4px; line-height: 15px; border-radius: 8px; font-size: 10px; font-family: var(--mono); text-align: center; color: #0a0d12; background: var(--stop); vertical-align: 1px; }
+
+/* Settings: risk */
+.dialog-section.first { border-top: 0; padding-top: 0; }
+.balance-row { display: flex; align-items: baseline; gap: 10px; font-size: 12px; color: var(--muted); }
+.balance-row b { color: var(--text); font-size: 14px; }
+.r-preview { display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; align-items: baseline; padding: 10px 12px; border-radius: var(--radius-sm); background: var(--accent-soft); border: 1px solid rgba(110, 155, 255, 0.35); font-size: 12px; }
+.r-preview b { font-size: 15px; color: var(--text); }
+.r-preview small { grid-column: 1 / -1; }
+
+/* Narrow order panel: stats wrap to 3x2. Last in the file so it wins over the base grid. */
+@container (max-width: 380px) {
+  .rail-top .stats { grid-template-columns: repeat(3, 1fr); }
+  .rail-top .context { gap: 8px; }
 }

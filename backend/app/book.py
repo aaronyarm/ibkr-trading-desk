@@ -15,8 +15,8 @@ WORKING = {"Sending", "Submitted", "PreSubmitted", "PendingSubmit", "ApiPending"
 STOP_TYPES = {"STP", "STP LMT"}
 # Store key, Book attribute, parser. Each one is editable from the settings panel.
 SETTINGS = (
-    ("account_size", "account_size", float),
-    ("r_dollars", "r_dollars", float),
+    ("trading_capital", "trading_capital", float),
+    ("risk_pct", "risk_pct", float),
     ("max_shares", "max_shares", lambda value: int(float(value))),
     ("max_notional", "max_notional", float),
     ("confirm_orders", "confirm_orders", lambda value: str(value) in {"1", "true", "True"}),
@@ -95,6 +95,10 @@ class Book:
     tape_error: str = ""
     cash: float = 22_000
     realized: float = 40
+    # Set by the trader. Capital 0 means the whole balance.
+    trading_capital: float = 30_000
+    risk_pct: float = 0.25
+    # Derived by apply_risk from the two above and the live balance. Never set directly.
     account_size: float = 30_000
     r_dollars: float = 50
     max_shares: int = 10_000
@@ -110,6 +114,7 @@ class Book:
     confirm_orders: bool = False
     max_loss_r: float = 3
     max_losers: int = 0
+    history: list[dict] = field(default_factory=list)
     stats: dict[str, DailyStats] = field(default_factory=dict)
     daily: dict[str, list[Bar]] = field(default_factory=dict)
     or_high: dict[int, float] = field(default_factory=dict)
@@ -120,6 +125,44 @@ def load_settings(book: Book, store: Store) -> None:
         value = store.get_setting(key)
         if value is not None:
             setattr(book, attr, parse(value))
+    apply_risk(book)
+
+
+def balance(book: Book) -> float:
+    """Net liquidation: IB's figure when connected, the demo book's otherwise."""
+    if book.net_override is not None:
+        return book.net_override
+    gross = sum(
+        position.qty * (book.quotes[position.symbol].last if position.symbol in book.quotes else position.avg)
+        for position in book.positions.values()
+    )
+    return book.cash + gross
+
+
+def apply_risk(book: Book) -> None:
+    """1R = trading capital x risk %. Capital never counts for more than the balance."""
+    live = balance(book)
+    capital = book.trading_capital if book.trading_capital > 0 else live
+    if live > 0:
+        capital = min(capital, live)
+    book.account_size = max(capital, 0)
+    book.r_dollars = round(book.account_size * book.risk_pct / 100, 2)
+
+
+def retire(book: Book, order: Order, status: str, filled: float | None = None, price: float | None = None) -> None:
+    """Keep a finished order for the Orders tab, newest first."""
+    book.history.insert(
+        0,
+        {
+            **_order_dict(book, order),
+            "status": status,
+            "active": False,
+            "time": datetime.now().strftime("%H:%M:%S"),
+            "filled": filled if filled is not None else (order.qty if status == "Filled" else 0),
+            "fillPrice": price,
+        },
+    )
+    del book.history[100:]
 
 
 def waiting(book: Book, order: Order) -> bool:
@@ -143,6 +186,9 @@ def make_view(book: Book) -> View:
     quote = book.quotes.get(book.symbol)
     if quote is None or quote.last <= 0:
         raise DeskError("No quote yet")
+    apply_risk(book)
+    if book.r_dollars <= 0:
+        raise DeskError("Set a trading capital and risk % in Settings")
     position = book.positions.get(book.symbol)
     stats = book.stats.get(book.symbol)
     return View(
@@ -265,6 +311,7 @@ class FakeBroker:
         self.ready = True
         # Set by the desk: events(kind, symbol, ref, **data) for the audit log.
         self.events = None
+        self._open: dict[str, Order] = {}
         self._seq = 10
         self._rng = random.Random(7)
         self._cache: dict[tuple[str, str, str], list[Bar]] = {}
@@ -383,6 +430,7 @@ class FakeBroker:
             if item.parent == order_id:
                 item.status = "Cancelled"
         self.book.orders = [item for item in self.book.orders if item.status in WORKING]
+        self._sync_history()
 
     def add_symbol(self, list_name: str, symbol: str) -> None:
         self.store.add_symbol(list_name, symbol)
@@ -501,6 +549,7 @@ class FakeBroker:
             Fill(datetime.now().strftime("%H:%M:%S"), order.symbol, order.side, order.qty, price),
         )
         self._emit("fill", order.symbol, order.id, side=order.side, qty=order.qty, price=price, label=order.label)
+        retire(self.book, order, "Filled", order.qty, price)
         self._cap_stops(order.symbol)
 
     def _work_resting(self) -> None:
@@ -565,6 +614,15 @@ class FakeBroker:
         self.book.orders = [
             order for order in self.book.orders if order.status in WORKING and order.qty > 0
         ]
+        self._sync_history()
+
+    def _sync_history(self) -> None:
+        """Anything that left the working list without filling was cancelled."""
+        current = {order.id: order for order in self.book.orders if order.status in WORKING}
+        for order_id, order in self._open.items():
+            if order_id not in current and order.status != "Filled":
+                retire(self.book, order, "Cancelled")
+        self._open = current
 
     def _modify(self, change: Modify) -> None:
         if change.qty == 0:
@@ -629,6 +687,7 @@ def _marketable(order: Order, quote: Quote) -> bool:
 
 
 def public_state(book: Book, mode: str, ready: bool, message: str) -> dict:
+    apply_risk(book)
     return {
         "mode": mode,
         "ready": ready,
@@ -648,8 +707,12 @@ def public_state(book: Book, mode: str, ready: bool, message: str) -> dict:
         "depth": {"bids": book.depth_bids, "asks": book.depth_asks},
         "depthError": book.depth_error,
         "tapeError": book.tape_error,
+        "history": book.history[:60],
         "settings": {
-            "accountSize": book.account_size,
+            "tradingCapital": book.trading_capital,
+            "riskPct": book.risk_pct,
+            "balance": round(balance(book), 2),
+            "capitalUsed": round(book.account_size, 2),
             "rDollars": book.r_dollars,
             "maxShares": book.max_shares,
             "maxNotional": book.max_notional,

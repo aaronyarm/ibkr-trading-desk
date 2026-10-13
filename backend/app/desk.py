@@ -12,6 +12,7 @@ from collections import OrderedDict
 from app.bars import RANGE_DAYS, STEP_SECONDS
 from app.book import (
     SETTINGS,
+    apply_risk,
     FakeBroker,
     _primary_stop,
     describe_plan,
@@ -36,8 +37,8 @@ TRAIL_EVERY = 10
 ORH_ACTIONS = {"buy_orh_1", "buy_orh_5"}
 # Settings panel field, store key, check.
 SETTING_FIELDS = {
-    "accountSize": ("account_size", lambda value: value > 0),
-    "rDollars": ("r_dollars", lambda value: value > 0),
+    "tradingCapital": ("trading_capital", lambda value: value >= 0),
+    "riskPct": ("risk_pct", lambda value: 0 < value <= 10),
     "maxShares": ("max_shares", lambda value: value >= 1),
     "maxNotional": ("max_notional", lambda value: value > 0),
     "maxLossR": ("max_loss_r", lambda value: 0 <= value <= 100),
@@ -404,6 +405,7 @@ class Desk:
     def guard(self) -> dict:
         """Kill switch state for the page. Entries lock for the rest of the New York day."""
         book = self._active().book
+        apply_risk(book)
         account_r = 0.0
         if book.r_dollars:
             from app.book import _account

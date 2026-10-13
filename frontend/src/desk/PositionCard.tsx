@@ -170,10 +170,10 @@ export function PositionCard(props: Props) {
               <Group title="Entry">
                 <Key entry action="buy_orh_1" label="ORH 1m" sub={props.openingRange.m1 ? px(props.openingRange.m1) : "not set"} keys="F8" kind="orh" />
                 <Key entry action="buy_orh_5" label="ORH 5m" sub={props.openingRange.m5 ? px(props.openingRange.m5) : "not set"} keys="F9" kind="orh" />
-                <Key entry action="buy_100_lod" label="$100 low" keys="Ctrl+2" kind="buy" />
-                <Key entry action="buy_50_lod" label="$50 low" keys="Ctrl+3" kind="buy" />
-                <Key entry action="buy_100_mid" label="$100 mid" keys="Ctrl+Y" kind="buy" />
-                <Key entry action="buy_50_mid" label="$50 mid" keys="F11" kind="buy" />
+                <Key entry action="buy_100_lod" label="1R · low" keys="Ctrl+2" kind="buy" title={`Risk ${money(props.rDollars)}, stop under the low of day`} />
+                <Key entry action="buy_50_lod" label="½R · low" keys="Ctrl+3" kind="buy" title={`Risk ${money(props.rDollars / 2)}, stop under the low of day`} />
+                <Key entry action="buy_100_mid" label="1R · mid" keys="Ctrl+Y" kind="buy" title={`Risk ${money(props.rDollars)}, stop under the day's midpoint`} />
+                <Key entry action="buy_50_mid" label="½R · mid" keys="F11" kind="buy" title={`Risk ${money(props.rDollars / 2)}, stop under the day's midpoint`} />
               </Group>
               <Group title="Stop">
                 <Key action="stop_lod" label="Low" keys="Ctrl+7" kind="stop" disabled={flat} />

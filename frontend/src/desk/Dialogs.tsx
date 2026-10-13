@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { money } from "./format";
 import type { Settings } from "./types";
 
 function Dialog(props: { open: boolean; title: string; onClose: () => void; children: ReactNode; foot?: ReactNode }) {
@@ -34,7 +35,13 @@ export function SettingsDialog(props: {
     if (props.open) setDraft(toDraft(props.settings));
   }, [props.open]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const field = (key: keyof Omit<Settings, "confirmOrders">, label: string, hint: string) => (
+  const typed = Number(draft.tradingCapital) || 0;
+  const live = props.settings.balance;
+  const capital = typed > 0 ? (live > 0 ? Math.min(typed, live) : typed) : live;
+  const pct = Number(draft.riskPct);
+  const rValue = Number.isFinite(pct) ? (capital * pct) / 100 : 0;
+
+  const field = (key: Exclude<keyof typeof draft, "confirmOrders">, label: string, hint: string) => (
     <label className="field">
       <span>{label}</span>
       <input
@@ -61,8 +68,9 @@ export function SettingsDialog(props: {
             className="btn primary"
             onClick={() =>
               props.onSave({
-                accountSize: Number(draft.accountSize),
-                rDollars: Number(draft.rDollars),
+                ...props.settings,
+                tradingCapital: Number(draft.tradingCapital) || 0,
+                riskPct: Number(draft.riskPct),
                 maxShares: Number(draft.maxShares),
                 maxNotional: Number(draft.maxNotional),
                 maxLossR: Number(draft.maxLossR),
@@ -76,11 +84,33 @@ export function SettingsDialog(props: {
         </>
       }
     >
-      <div className="grid-2">
-        {field("rDollars", "1R in dollars", "Risk per ORH entry and the R columns")}
-        {field("accountSize", "Account size", "Risk buys stay under a quarter of it")}
-        {field("maxShares", "Max shares", "Per buy order")}
-        {field("maxNotional", "Max order value", "Per buy order, in dollars")}
+      <div className="dialog-section first">
+        <span className="label">Risk per trade</span>
+        <div className="balance-row">
+          <span>Account balance</span>
+          <b className="num">{money(props.settings.balance)}</b>
+          <small className="faint">{props.settings.balance ? "net liquidation, live" : ""}</small>
+        </div>
+        <div className="grid-2">
+          {field("tradingCapital", "Trading capital ($)", "0 = the whole balance")}
+          {field("riskPct", "Risk per trade (%)", "Of trading capital")}
+        </div>
+        <div className="r-preview">
+          <span>
+            {money(capital)} × {Number.isFinite(pct) ? pct : 0}% =
+          </span>
+          <b className="num">1R = {money(rValue)}</b>
+          <small className="faint">
+            Risk keys use 1R or ½R. A risk buy never holds more than a quarter of capital ({money(capital / 4)}).
+          </small>
+        </div>
+      </div>
+      <div className="dialog-section">
+        <span className="label">Size caps</span>
+        <div className="grid-2">
+          {field("maxShares", "Max shares", "Per buy order")}
+          {field("maxNotional", "Max order value", "Per buy order, in dollars")}
+        </div>
       </div>
       <div className="dialog-section">
         <span className="label">Kill switch</span>
@@ -107,8 +137,8 @@ export function SettingsDialog(props: {
 
 function toDraft(settings: Settings) {
   return {
-    accountSize: String(settings.accountSize),
-    rDollars: String(settings.rDollars),
+    tradingCapital: String(settings.tradingCapital ?? 0),
+    riskPct: String(settings.riskPct ?? 0.25),
     maxShares: String(settings.maxShares),
     maxNotional: String(settings.maxNotional),
     maxLossR: String(settings.maxLossR ?? 0),
