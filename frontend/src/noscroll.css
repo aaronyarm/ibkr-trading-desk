@@ -370,3 +370,12 @@ dialog.wide { width: min(1240px, calc(100vw - 32px)); }
 /* Wide tables slide sideways inside their panel on a phone. */
 .desk.phone .tab-body { overflow: auto; -webkit-overflow-scrolling: touch; min-height: 0; flex: 1 1 auto; }
 .desk.phone .key.basis select { font-size: 16px; letter-spacing: -0.02em; text-overflow: ellipsis; }
+
+/* Phone chart header: the News and timeframe menus drop out of it, so it must not clip. */
+.desk.phone .pane-head { overflow: visible; position: relative; z-index: 20; }
+.desk.phone .pane-head .legend { display: none; }
+.desk.phone .pane-head .menu { width: min(260px, calc(100vw - 24px)); }
+.desk.phone .pane-head .menu button { padding: 12px 10px; font-size: 14px; }
+.desk.phone .pane-head .tf-menu { width: min(300px, calc(100vw - 24px)); }
+.desk.phone .pane-head .tf-presets button { padding: 10px 4px; }
+.desk.phone .chip-toggle { min-height: 30px; padding: 0 12px; }
