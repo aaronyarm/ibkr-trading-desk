@@ -64,6 +64,20 @@ export function saveLayout(layout: Layout): void {
   }
 }
 
+// A phone held either way: narrow portrait, or short landscape.
+export const PHONE_QUERY = "(max-width: 800px), (max-height: 500px) and (max-width: 1000px)";
+
+export function usePhone(): boolean {
+  const [phone, setPhone] = useState(() => window.matchMedia(PHONE_QUERY).matches);
+  useEffect(() => {
+    const media = window.matchMedia(PHONE_QUERY);
+    const onChange = () => setPhone(media.matches);
+    media.addEventListener("change", onChange);
+    return () => media.removeEventListener("change", onChange);
+  }, []);
+  return phone;
+}
+
 export function useNarrow(width = 1000): boolean {
   const query = `(max-width: ${width}px)`;
   const [narrow, setNarrow] = useState(() => window.matchMedia(query).matches);

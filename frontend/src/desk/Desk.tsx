@@ -2,7 +2,7 @@ import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { applyBook, applyTick } from "./apply";
 import { BottomDock, type DockTab } from "./BottomDock";
 import { ChartPane, type Goto } from "./ChartPane";
-import { DEFAULT_LAYOUT, LIMITS, clamp, loadLayout, saveLayout, useNarrow, type Layout } from "./layout";
+import { DEFAULT_LAYOUT, LIMITS, clamp, loadLayout, saveLayout, useNarrow, usePhone, type Layout } from "./layout";
 import { NewsPanel, type NewsFocus } from "./NewsPanel";
 import { LogPanel } from "./LogPanel";
 import { Splitter } from "./Splitter";
@@ -50,7 +50,12 @@ export function Desk(props: { popout?: string }) {
   const [goto, setGoto] = useState<Goto>(null);
   const [flash, setFlash] = useState<"up" | "down" | null>(null);
   const [audit, setAudit] = useState<AuditEntry[]>([]);
-  const narrow = useNarrow();
+  const phone = usePhone();
+  // A phone is always narrow, even held sideways.
+  const narrow = useNarrow() || phone;
+  // On a phone every panel lives behind a tab, so none can be closed away.
+  const railOpen = layout.railOpen || phone;
+  const dockOpen = layout.dockOpen || phone;
   const savedKeys = state?.settings.hotkeys;
   const savedKeysKey = JSON.stringify(savedKeys ?? {});
   const keyTable = useMemo(() => lookup(keymap(savedKeys)), [savedKeysKey]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -474,7 +479,7 @@ export function Desk(props: { popout?: string }) {
 
   return (
     <main
-      className={`desk ${layout.railOpen ? "" : "no-rail"} ${layout.dockOpen ? "" : "no-dock"}`}
+      className={`desk ${railOpen ? "" : "no-rail"} ${dockOpen ? "" : "no-dock"} ${phone ? "phone" : ""}`}
       data-tab={tab}
       style={style}
     >
@@ -636,7 +641,7 @@ export function Desk(props: { popout?: string }) {
             );
           })}
         </div>
-        {layout.railOpen ? (
+        {railOpen ? (
           <>
             <Splitter
               dir="x"
@@ -683,7 +688,7 @@ export function Desk(props: { popout?: string }) {
         ) : null}
       </div>
 
-      {layout.dockOpen ? (
+      {dockOpen ? (
         <>
           <Splitter
             dir="y"
