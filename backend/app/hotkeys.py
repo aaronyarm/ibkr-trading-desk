@@ -55,6 +55,19 @@ class View:
     positions: list[tuple[str, int]] = field(default_factory=list)
     max_shares: int = 10_000
     max_notional: float = 50_000
+    r_dollars: float = 50
+    max_position_pct: float = 25
+    # Lowest low of the last three sessions, today included. None until daily bars arrive.
+    low3: float | None = None
+    # Where an ORH entry puts its stop: "lod", "mid" (half the day's range) or "l3".
+    orh_stop: str = "lod"
+    or_high_1: float | None = None
+    or_high_5: float | None = None
+    ema10: float | None = None
+    ema20: float | None = None
+
+# Room above the trigger for an opening-range stop-limit: 0.5%, never less than 5 cents.
+ORH_SLIP = 0.005
 
 
 def fraction_qty(qty: int, frac: float) -> int:
@@ -65,15 +78,17 @@ def fraction_qty(qty: int, frac: float) -> int:
     return max(1, int(qty * frac))
 
 
-def size_for_risk(risk: float, ask: float, stop: float, last: float, account: float) -> int:
+def size_for_risk(risk: float, ask: float, stop: float, last: float, account: float, cap_pct: float = 25) -> int:
+    """Shares for the risk, held under cap_pct of trading capital in value (100 = no cap)."""
     distance = ask - stop
     if distance <= 1e-9:
         raise DeskError("Stop is not below the ask")
     want = risk / distance
-    if account / 4 <= want * last:
-        amount = round(account / 4 * 0.97 / last) - 1
+    cap = account * cap_pct / 100
+    if cap_pct < 100 and cap <= want * last:
+        amount = round(cap * 0.97 / last) - 1
         if amount < 1:
-            raise DeskError("Risk cap is under one share")
+            raise DeskError("The position cap is under one share")
         return int(amount)
     shares = int(want)
     if shares < 1:
@@ -102,16 +117,46 @@ def _require_long(qty_held: int, qty: int) -> None:
 
 def _resting_stop(last: float, raw: float) -> float:
     stop = round_px(raw)
+    if stop <= 0:
+        raise DeskError("Stop has to be above zero")
     if stop >= last:
         raise DeskError("Price is already through that stop")
     return stop
 
 
+def _bid(view: View) -> float:
+    if view.bid <= 0:
+        raise DeskError("No bid yet")
+    return view.bid
+
+
+def _ask(view: View) -> float:
+    if view.ask <= 0:
+        raise DeskError("No ask yet")
+    return view.ask
+
+
+def _day_range(view: View) -> tuple[float, float]:
+    if view.low <= 0 or view.high <= 0 or view.high < view.low:
+        raise DeskError("No day range yet")
+    return view.high, view.low
+
+
+def _bid_sell(view: View) -> float:
+    """DAS style: ten cents through the bid, never at or below zero."""
+    bid = _bid(view)
+    return round_px(max(bid - 0.10, 0.0001))
+
+
+def _ask_buy(view: View) -> float:
+    return round_px(_ask(view) + 0.10)
+
+
 def _risk_buy(view: View, risk: float, stop_raw: float) -> Plan:
     stop = _resting_stop(view.last, stop_raw)
-    if stop >= view.ask:
+    if stop >= _ask(view):
         raise DeskError("Stop is not below the ask")
-    qty = size_for_risk(risk, view.ask, stop, view.last, view.account_size)
+    qty = size_for_risk(risk, view.ask, stop, view.last, view.account_size, view.max_position_pct)
     buy = Intent(
         view.symbol,
         "BUY",
@@ -134,38 +179,86 @@ def _risk_buy(view: View, risk: float, stop_raw: float) -> Plan:
     return Plan(cancel="symbol", intents=[buy, guard])
 
 
+STOP_BASES = {"lod", "mid", "l3"}
+
+
+def stop_level(view: View, basis: str) -> float:
+    """The three stop levels: low of day, half the day's range, low of the last 3 days. One cent under."""
+    if basis == "l3":
+        if not view.low3 or view.low3 <= 0:
+            raise DeskError("No 3-day low yet")
+        return view.low3 - 0.01
+    high, low = _day_range(view)
+    if basis == "mid":
+        return (high + low) / 2 - 0.01
+    return low - 0.01
+
+
+def _orh_buy(view: View, minutes: int) -> Plan:
+    """Buy stop-limit one cent over the opening range high, stop under the low of day, sized to 1R."""
+    orh = view.or_high_1 if minutes == 1 else view.or_high_5
+    if not orh:
+        raise DeskError(f"The {minutes} min opening range is not set yet")
+    entry = round_px(orh + 0.01)
+    if entry <= view.last:
+        raise DeskError("Price is already over the opening range high")
+    stop = _resting_stop(view.last, stop_level(view, view.orh_stop if view.orh_stop in STOP_BASES else "lod"))
+    qty = size_for_risk(view.r_dollars, entry, stop, entry, view.account_size, view.max_position_pct)
+    limit = round_px(max(entry * (1 + ORH_SLIP), entry + 0.05))
+    buy = Intent(
+        view.symbol,
+        "BUY",
+        qty,
+        "STP LMT",
+        limit_price=limit,
+        stop_price=entry,
+        outside_rth=False,
+        label=f"orh {minutes}m",
+    )
+    _buy_cap(view, buy)
+    guard = Intent(
+        view.symbol,
+        "SELL",
+        view.qty + qty,
+        "STP",
+        stop_price=stop,
+        tif="GTC",
+        attach=True,
+        label="orh stop",
+    )
+    return Plan(intents=[buy, guard])
+
+
 def build_plan(view: View, action: str, price: float | None, shares: int | None) -> Plan:
     symbol = view.symbol
-    bid_sell = round_px(view.bid - 0.10)
-    ask_buy = round_px(view.ask + 0.10)
 
     if action == "buy":
-        intent = Intent(symbol, "BUY", _shares(shares), "LMT", limit_price=ask_buy, label="buy")
+        intent = Intent(symbol, "BUY", _shares(shares), "LMT", limit_price=_ask_buy(view), label="buy")
         _buy_cap(view, intent)
         return Plan(intents=[intent])
 
     if action == "pyramid":
         if view.qty <= 0:
             raise DeskError("No position to add to")
-        intent = Intent(symbol, "BUY", _shares(shares), "LMT", limit_price=ask_buy, label="pyramid")
+        intent = Intent(symbol, "BUY", _shares(shares), "LMT", limit_price=_ask_buy(view), label="pyramid")
         _buy_cap(view, intent)
         return Plan(intents=[intent])
 
     if action == "sell_50":
         qty = fraction_qty(view.qty, 0.50)
         _require_long(view.qty, qty)
-        return Plan(intents=[Intent(symbol, "SELL", qty, "LMT", limit_price=bid_sell, label="sell 50")])
+        return Plan(intents=[Intent(symbol, "SELL", qty, "LMT", limit_price=_bid_sell(view), label="sell 50")])
 
     if action == "sell_100":
         _require_long(view.qty, view.qty)
         return Plan(
-            intents=[Intent(symbol, "SELL", view.qty, "LMT", limit_price=bid_sell, label="sell 100")]
+            intents=[Intent(symbol, "SELL", view.qty, "LMT", limit_price=_bid_sell(view), label="sell 100")]
         )
 
     if action == "trim_20":
         qty = fraction_qty(view.qty, 0.20)
         _require_long(view.qty, qty)
-        return Plan(intents=[Intent(symbol, "SELL", qty, "LMT", limit_price=bid_sell, label="trim 20")])
+        return Plan(intents=[Intent(symbol, "SELL", qty, "LMT", limit_price=_bid_sell(view), label="trim 20")])
 
     if action == "sell_33":
         qty = fraction_qty(view.qty, 0.33)
@@ -190,7 +283,7 @@ def build_plan(view: View, action: str, price: float | None, shares: int | None)
     if action == "sell_70":
         qty = fraction_qty(view.qty, 0.70)
         rest = view.qty - qty
-        intents = [Intent(symbol, "SELL", qty, "LMT", limit_price=bid_sell, label="sell 70")]
+        intents = [Intent(symbol, "SELL", qty, "LMT", limit_price=_bid_sell(view), label="sell 70")]
         if rest > 0:
             intents.append(
                 Intent(
@@ -207,7 +300,8 @@ def build_plan(view: View, action: str, price: float | None, shares: int | None)
 
     if action == "stop_lod":
         _require_long(view.qty, view.qty)
-        stop = _resting_stop(view.last, view.low - 0.01)
+        _high, low = _day_range(view)
+        stop = _resting_stop(view.last, low - 0.01)
         return Plan(
             cancel="symbol",
             intents=[Intent(symbol, "SELL", view.qty, "STP", stop_price=stop, tif="GTC", label="stop at low")],
@@ -223,25 +317,30 @@ def build_plan(view: View, action: str, price: float | None, shares: int | None)
 
     if action == "stop_mid":
         _require_long(view.qty, view.qty)
-        stop = _resting_stop(view.last, (view.high + view.low) / 2 - 0.01)
+        high, low = _day_range(view)
+        stop = _resting_stop(view.last, (high + low) / 2 - 0.01)
         return Plan(
             cancel="symbol",
             intents=[Intent(symbol, "SELL", view.qty, "STP", stop_price=stop, tif="GTC", label="stop at mid")],
         )
 
-    if action == "buy_100_lod":
-        return _risk_buy(view, 100, view.low - 0.01)
-    if action == "buy_50_lod":
-        return _risk_buy(view, 50, view.low - 0.01)
-    if action == "buy_50_mid":
-        return _risk_buy(view, 50, (view.high + view.low) / 2 - 0.01)
-    if action == "buy_100_mid":
-        return _risk_buy(view, 100, (view.high + view.low) / 2 - 0.01)
+    if action in {"buy_100_lod", "buy_50_lod", "buy_50_mid", "buy_100_mid", "buy_100_l3", "buy_50_l3"}:
+        # The "100" keys risk 1R and the "50" keys half of it, R from Settings.
+        risk = view.r_dollars if action.startswith("buy_100") else view.r_dollars / 2
+        return _risk_buy(view, risk, stop_level(view, action.rsplit("_", 1)[1]))
+
+    if action == "stop_l3":
+        _require_long(view.qty, view.qty)
+        stop = _resting_stop(view.last, stop_level(view, "l3"))
+        return Plan(
+            cancel="symbol",
+            intents=[Intent(symbol, "SELL", view.qty, "STP", stop_price=stop, tif="GTC", label="stop at 3-day low")],
+        )
 
     if action == "buy_10":
-        limit = round_px(view.ask + 0.01)
+        limit = round_px(_ask(view) + 0.01)
         stop = _resting_stop(view.last, limit - 1)
-        qty = max(1, int(min(round(10 / 1), round(5000 / max(view.ask, 0.01)))))
+        qty = max(1, int(min(10, round(5000 / view.ask))))
         buy = Intent(symbol, "BUY", qty, "LMT", limit_price=limit, label="buy 10")
         _buy_cap(view, buy)
         guard = Intent(
@@ -263,7 +362,7 @@ def build_plan(view: View, action: str, price: float | None, shares: int | None)
             raise DeskError("Type a price first")
         if price > view.last:
             raise DeskError("That price would sell short. Type a price at or below the last.")
-        if view.ask <= price:
+        if _ask(view) <= price:
             raise DeskError("Add price has to be below the ask")
         amount = view.qty * (price - view.avg) / (view.ask - price)
         if amount < 1:
@@ -283,7 +382,7 @@ def build_plan(view: View, action: str, price: float | None, shares: int | None)
             "SELL",
             view.qty + qty,
             "STP",
-            stop_price=round_px(price),
+            stop_price=_resting_stop(view.last, price),
             attach=True,
             label="freeroll stop",
         )
@@ -292,7 +391,7 @@ def build_plan(view: View, action: str, price: float | None, shares: int | None)
     if action == "test_open":
         if price is None:
             raise DeskError("Type a stop price first")
-        distance = view.ask - price
+        distance = _ask(view) - price
         if distance <= 0:
             raise DeskError("Stop has to be below the ask")
         qty = int(20 / distance)
@@ -319,6 +418,23 @@ def build_plan(view: View, action: str, price: float | None, shares: int | None)
         _require_long(view.qty, qty)
         return Plan(
             intents=[Intent(symbol, "SELL", qty, "LMT", limit_price=round_px(price), label="trim at click")]
+        )
+
+    if action in {"buy_orh_1", "buy_orh_5"}:
+        return _orh_buy(view, 1 if action == "buy_orh_1" else 5)
+
+    if action in {"stop_ema10", "stop_ema20"}:
+        _require_long(view.qty, view.qty)
+        period = 10 if action == "stop_ema10" else 20
+        average = view.ema10 if period == 10 else view.ema20
+        if not average:
+            raise DeskError(f"No daily {period} EMA yet")
+        stop = _resting_stop(view.last, average - 0.01)
+        return Plan(
+            cancel="symbol",
+            intents=[
+                Intent(symbol, "SELL", view.qty, "STP", stop_price=stop, tif="GTC", label=f"stop at {period} ema")
+            ],
         )
 
     if action == "cancel":
@@ -351,6 +467,17 @@ def build_manual(view: View, side: str, qty: int, order_type: str, price: float 
         raise DeskError("Type a share size")
     if side == "SELL":
         _require_long(view.qty, qty)
+    if order_type == "STP" and side == "BUY":
+        if price is None:
+            raise DeskError("Type a trigger price")
+        trigger = round_px(price)
+        if trigger <= view.last:
+            raise DeskError("A buy stop has to be above the last")
+        intent = Intent(
+            view.symbol, "BUY", qty, "STP", stop_price=trigger, outside_rth=False, label="manual buy stop"
+        )
+        _buy_cap(view, intent)
+        return Plan(intents=[intent])
     if order_type == "MKT":
         intent = Intent(view.symbol, side, qty, "MKT", label="manual")
     elif order_type == "LMT":
@@ -358,8 +485,6 @@ def build_manual(view: View, side: str, qty: int, order_type: str, price: float 
             raise DeskError("Type a price")
         intent = Intent(view.symbol, side, qty, "LMT", limit_price=round_px(price), label="manual")
     elif order_type == "STP":
-        if side != "SELL":
-            raise DeskError("A stop here is a sell stop")
         if price is None:
             raise DeskError("Type a stop")
         intent = Intent(

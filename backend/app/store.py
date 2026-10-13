@@ -5,11 +5,23 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
+# Two charts: daily for the setup, 5 min for the entry.
 DEFAULT_PANES = (
     ("d", "1 day", "1Y"),
-    ("h", "4 hour", "6M"),
     ("m", "5 min", "5D"),
 )
+DEFAULT_SETTINGS = {
+    # Largest position a risk buy may build, as % of trading capital. 100 = no cap.
+    "max_position_pct": "25",
+    # Stop under an ORH entry: lod, mid (half the day's range) or l3 (3-day low).
+    "orh_stop": "lod",
+    "max_shares": "10000",
+    "max_notional": "50000",
+    "confirm_orders": "0",
+    # Kill switch. 0 turns a limit off.
+    "max_loss_r": "3",
+    "max_losers": "0",
+}
 DEFAULT_LISTS = {
     "Markets": ["SPY", "QQQ", "IWM"],
     "Main": ["RKLB", "TSLL", "NVDL", "AMDL", "SOUN"],
@@ -20,7 +32,11 @@ class Store:
     def __init__(self, path: str = ":memory:"):
         if path != ":memory:":
             Path(path).parent.mkdir(parents=True, exist_ok=True)
+        self.path = path
         self.conn = sqlite3.connect(path, check_same_thread=False)
+        if path != ":memory:":
+            self.conn.execute("pragma journal_mode=wal")
+            self.conn.execute("pragma synchronous=normal")
         self.conn.execute("create table if not exists settings (key text primary key, value text)")
         self.conn.execute(
             """create table if not exists symbols (
@@ -31,11 +47,30 @@ class Store:
         self.conn.execute(
             "create table if not exists panes (id text primary key, bar_size text, range_key text)"
         )
+        # Extended hours per pane. Added after the first release, so older files gain the column here.
+        columns = {row[1] for row in self.conn.execute("pragma table_info(panes)")}
+        if "ext" not in columns:
+            self.conn.execute("alter table panes add column ext integer default 0")
+        self.conn.execute(
+            """create table if not exists drawings (
+                id text primary key, symbol text, kind text, bar_size text,
+                t1 integer, p1 real, t2 integer, p2 real, created real
+            )"""
+        )
+        self.conn.execute(
+            """create table if not exists trails (
+                symbol text primary key, mode text, length integer, mult real, ma_kind text
+            )"""
+        )
         self._seed()
 
     def _seed(self) -> None:
-        if self.conn.execute("select count(*) from panes").fetchone()[0] == 0:
-            self.conn.executemany("insert into panes values (?, ?, ?)", DEFAULT_PANES)
+        # Older desks had a third pane. Keep the saved choices of the panes that remain.
+        ids = [pane_id for pane_id, _size, _range in DEFAULT_PANES]
+        self.conn.execute(
+            f"delete from panes where id not in ({','.join('?' * len(ids))})", ids
+        )
+        self.conn.executemany("insert or ignore into panes (id, bar_size, range_key) values (?, ?, ?)", DEFAULT_PANES)
         if self.conn.execute("select count(*) from symbols").fetchone()[0] == 0:
             rows = [
                 (name, symbol, index)
@@ -43,14 +78,15 @@ class Store:
                 for index, symbol in enumerate(symbols)
             ]
             self.conn.executemany("insert into symbols values (?, ?, ?)", rows)
-        if self.get_setting("account_size") is None:
-            self.set_setting("account_size", "30000")
-        if self.get_setting("r_dollars") is None:
-            self.set_setting("r_dollars", "50")
-        if self.get_setting("max_shares") is None:
-            self.set_setting("max_shares", "10000")
-        if self.get_setting("max_notional") is None:
-            self.set_setting("max_notional", "50000")
+        for key, value in DEFAULT_SETTINGS.items():
+            if self.get_setting(key) is None:
+                self.set_setting(key, value)
+        if self.get_setting("trading_capital") is None:
+            # Older desks kept a fixed account size and 1R. Carry them over so 1R stays the same.
+            capital = float(self.get_setting("account_size") or 30000)
+            r_dollars = float(self.get_setting("r_dollars") or 50)
+            self.set_setting("trading_capital", str(capital))
+            self.set_setting("risk_pct", str(round(r_dollars / capital * 100, 6) if capital else 0.25))
         self.conn.commit()
 
     def get_setting(self, key: str) -> str | None:
@@ -69,7 +105,7 @@ class Store:
 
     def save_pane(self, pane_id: str, bar_size: str, range_key: str) -> None:
         self.conn.execute(
-            """insert into panes values (?, ?, ?)
+            """insert into panes (id, bar_size, range_key) values (?, ?, ?)
                on conflict(id) do update set bar_size = excluded.bar_size, range_key = excluded.range_key""",
             (pane_id, bar_size, range_key),
         )
@@ -107,4 +143,65 @@ class Store:
         ).fetchone():
             return
         self.conn.execute("insert into symbols values (?, '', 0)", (list_name,))
+        self.conn.commit()
+
+    def trails(self) -> list[tuple[str, str, int, float, str]]:
+        return list(self.conn.execute("select symbol, mode, length, mult, ma_kind from trails order by symbol"))
+
+    def save_trail(self, symbol: str, mode: str, length: int, mult: float, ma_kind: str) -> None:
+        self.conn.execute(
+            """insert into trails values (?, ?, ?, ?, ?)
+               on conflict(symbol) do update set mode = excluded.mode, length = excluded.length,
+               mult = excluded.mult, ma_kind = excluded.ma_kind""",
+            (symbol, mode, length, mult, ma_kind),
+        )
+        self.conn.commit()
+
+    def delete_trail(self, symbol: str) -> None:
+        self.conn.execute("delete from trails where symbol = ?", (symbol,))
+        self.conn.commit()
+
+    def write_isolated(self, key: str, value: str) -> None:
+        """Write one setting on a short-lived connection, safe to call from a worker thread."""
+        if self.path == ":memory:":
+            self.set_setting(key, value)
+            return
+        conn = sqlite3.connect(self.path, timeout=5)
+        try:
+            conn.execute(
+                "insert into settings values (?, ?) on conflict(key) do update set value = excluded.value",
+                (key, value),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+    def pane_ext(self) -> dict[str, bool]:
+        return {pane_id: bool(ext) for pane_id, ext in self.conn.execute("select id, coalesce(ext, 0) from panes")}
+
+    def set_pane_ext(self, pane_id: str, ext: bool) -> None:
+        self.conn.execute("update panes set ext = ? where id = ?", (1 if ext else 0, pane_id))
+        self.conn.commit()
+
+    def drawings(self) -> list[dict]:
+        rows = self.conn.execute("select id, symbol, kind, bar_size, t1, p1, t2, p2 from drawings order by created")
+        return [
+            {"id": row[0], "symbol": row[1], "kind": row[2], "barSize": row[3], "t1": row[4], "p1": row[5], "t2": row[6], "p2": row[7]}
+            for row in rows
+        ]
+
+    def save_drawing(self, item: dict) -> None:
+        self.conn.execute(
+            """insert into drawings values (?, ?, ?, ?, ?, ?, ?, ?, strftime('%s','now'))
+               on conflict(id) do update set p1 = excluded.p1, p2 = excluded.p2, t1 = excluded.t1, t2 = excluded.t2""",
+            (item["id"], item["symbol"], item["kind"], item.get("barSize") or "", item.get("t1"), item["p1"], item.get("t2"), item.get("p2")),
+        )
+        self.conn.commit()
+
+    def delete_drawing(self, drawing_id: str) -> None:
+        self.conn.execute("delete from drawings where id = ?", (drawing_id,))
+        self.conn.commit()
+
+    def clear_drawings(self, symbol: str) -> None:
+        self.conn.execute("delete from drawings where symbol = ?", (symbol,))
         self.conn.commit()

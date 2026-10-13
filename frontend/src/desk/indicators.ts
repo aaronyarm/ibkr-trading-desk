@@ -27,3 +27,14 @@ export function vwap(bars: Bar[], resetDaily: boolean): { time: number; value: n
     return { time: bar.time, value: volume ? pv / volume : typical };
   });
 }
+
+export function sma(bars: Bar[], period: number): { time: number; value: number }[] {
+  const out: { time: number; value: number }[] = [];
+  let sum = 0;
+  bars.forEach((bar, index) => {
+    sum += bar.close;
+    if (index >= period) sum -= bars[index - period].close;
+    if (index >= period - 1) out.push({ time: bar.time, value: sum / period });
+  });
+  return out;
+}

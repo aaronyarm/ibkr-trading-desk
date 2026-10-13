@@ -1,0 +1,287 @@
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { money } from "./format";
+import { BINDINGS, BROWSER_KEYS, RESERVED, comboOf, keymap } from "./keys";
+import type { Settings } from "./types";
+
+function Dialog(props: { open: boolean; title: string; onClose: () => void; children: ReactNode; foot?: ReactNode; wide?: boolean }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const dialog = ref.current;
+    if (!dialog) return;
+    if (props.open && !dialog.open) dialog.showModal();
+    if (!props.open && dialog.open) dialog.close();
+  }, [props.open]);
+  return (
+    <dialog
+      ref={ref}
+      className={props.wide ? "wide" : ""}
+      onClose={props.onClose}
+      onCancel={(event) => {
+        event.preventDefault();
+        props.onClose();
+      }}
+    >
+      <div className="dialog-head">
+        <strong>{props.title}</strong>
+        <button className="icon-btn" aria-label="Close" onClick={props.onClose}>
+          ✕
+        </button>
+      </div>
+      <div className="dialog-body">{props.children}</div>
+      {props.foot ? <div className="dialog-foot">{props.foot}</div> : null}
+    </dialog>
+  );
+}
+
+export function SettingsDialog(props: {
+  open: boolean;
+  settings: Settings;
+  onClose: () => void;
+  onSave: (values: Settings) => void;
+}) {
+  const [draft, setDraft] = useState(() => toDraft(props.settings));
+  useEffect(() => {
+    if (props.open) setDraft(toDraft(props.settings));
+  }, [props.open]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const typed = Number(draft.tradingCapital) || 0;
+  const live = props.settings.balance;
+  const capital = typed > 0 ? (live > 0 ? Math.min(typed, live) : typed) : live;
+  const pct = Number(draft.riskPct);
+  const rValue = Number.isFinite(pct) ? (capital * pct) / 100 : 0;
+  const capPct = Number(draft.maxPositionPct);
+  const capValue = Number.isFinite(capPct) ? (capital * capPct) / 100 : 0;
+
+  const field = (key: Exclude<keyof typeof draft, "confirmOrders">, label: string, hint: string) => (
+    <label className="field">
+      <span>{label}</span>
+      <input
+        className="num"
+        inputMode="decimal"
+        value={draft[key]}
+        onChange={(event) => setDraft((current) => ({ ...current, [key]: event.target.value }))}
+      />
+      <small className="faint">{hint}</small>
+    </label>
+  );
+
+  return (
+    <Dialog
+      open={props.open}
+      title="Settings"
+      onClose={props.onClose}
+      foot={
+        <>
+          <button className="btn ghost" onClick={props.onClose}>
+            Cancel
+          </button>
+          <button
+            className="btn primary"
+            onClick={() =>
+              props.onSave({
+                ...props.settings,
+                tradingCapital: Number(draft.tradingCapital) || 0,
+                riskPct: Number(draft.riskPct),
+                maxPositionPct: Number(draft.maxPositionPct),
+                maxShares: Number(draft.maxShares),
+                maxNotional: Number(draft.maxNotional),
+                maxLossR: Number(draft.maxLossR),
+                maxLosers: Number(draft.maxLosers),
+                confirmOrders: draft.confirmOrders,
+              })
+            }
+          >
+            Save
+          </button>
+        </>
+      }
+    >
+      <div className="dialog-section first">
+        <span className="label">Risk per trade</span>
+        <div className="balance-row">
+          <span>Account balance</span>
+          <b className="num">{money(props.settings.balance)}</b>
+          <small className="faint">{props.settings.balance ? "net liquidation, live" : ""}</small>
+        </div>
+        <div className="grid-3 fields">
+          {field("tradingCapital", "Trading capital ($)", "0 = the whole balance")}
+          {field("riskPct", "Risk per trade (%)", "Of trading capital")}
+          {field("maxPositionPct", "Max position (%)", "Of capital. 100 = no cap")}
+        </div>
+        <div className="r-preview">
+          <span>
+            {money(capital)} × {Number.isFinite(pct) ? pct : 0}% =
+          </span>
+          <b className="num">1R = {money(rValue)}</b>
+          <small className="faint">
+            Risk keys use 1R or ½R.{" "}
+            {capPct >= 100
+              ? "No position cap: a tight stop can build a position as large as the size caps allow."
+              : `A risk buy holds at most ${Number.isFinite(capPct) ? capPct : 0}% of capital (${money(capValue)}), so a wide stop can risk less than 1R.`}
+          </small>
+        </div>
+      </div>
+      <div className="dialog-section">
+        <span className="label">Size caps</span>
+        <div className="grid-2">
+          {field("maxShares", "Max shares", "Per buy order")}
+          {field("maxNotional", "Max order value", "Per buy order, in dollars")}
+        </div>
+      </div>
+      <div className="dialog-section">
+        <span className="label">Kill switch</span>
+        <p className="quiet">Once a limit is hit, new entries stay off until tomorrow (New York time). Exits and stops always work.</p>
+        <div className="grid-2">
+          {field("maxLossR", "Max daily loss, in R", "0 turns it off")}
+          {field("maxLosers", "Max losing trades", "Per day. 0 turns it off")}
+        </div>
+      </div>
+      <label className="toggle">
+        <input
+          type="checkbox"
+          checked={draft.confirmOrders}
+          onChange={(event) => setDraft((current) => ({ ...current, confirmOrders: event.target.checked }))}
+        />
+        <span>
+          Confirm before sending
+          <small>Hotkeys and buttons show the plan first. Enter sends, Esc drops it. Flatten, panic and cancel never wait.</small>
+        </span>
+      </label>
+    </Dialog>
+  );
+}
+
+function toDraft(settings: Settings) {
+  return {
+    tradingCapital: String(settings.tradingCapital ?? 0),
+    riskPct: String(settings.riskPct ?? 0.25),
+    maxPositionPct: String(settings.maxPositionPct ?? 25),
+    maxShares: String(settings.maxShares),
+    maxNotional: String(settings.maxNotional),
+    maxLossR: String(settings.maxLossR ?? 0),
+    maxLosers: String(settings.maxLosers ?? 0),
+    confirmOrders: settings.confirmOrders,
+  };
+}
+
+export function KeysDialog(props: {
+  open: boolean;
+  saved: Record<string, string> | undefined;
+  onClose: () => void;
+  onSave: (map: Record<string, string>) => void;
+}) {
+  const [draft, setDraft] = useState<Record<string, string>>(() => keymap(props.saved));
+  const [listening, setListening] = useState<string | null>(null);
+  const [note, setNote] = useState("");
+
+  useEffect(() => {
+    if (props.open) {
+      setDraft(keymap(props.saved));
+      setListening(null);
+      setNote("");
+    }
+  }, [props.open]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // While a row listens, the next key press becomes its combo.
+  useEffect(() => {
+    if (!listening) return;
+    const onKey = (event: KeyboardEvent) => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.key === "Escape") {
+        setListening(null);
+        return;
+      }
+      if (event.key === "Backspace" || event.key === "Delete") {
+        setDraft((current) => ({ ...current, [listening]: "" }));
+        setListening(null);
+        return;
+      }
+      const combo = comboOf(event);
+      if (!combo) return;
+      if (RESERVED.has(combo)) {
+        setNote(`${combo} is kept by the desk (send, cancel a dialog, search).`);
+        return;
+      }
+      const clash = Object.entries(draft).find(([id, value]) => value === combo && id !== listening);
+      setDraft((current) => {
+        const next = { ...current, [listening]: combo };
+        if (clash) next[clash[0]] = "";
+        return next;
+      });
+      setNote(clash ? `${combo} moved here from "${BINDINGS.find((item) => item.id === clash[0])?.label}", which is now unassigned.` : "");
+      setListening(null);
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [listening, draft]);
+
+  const groups = [...new Set(BINDINGS.map((item) => item.group))];
+  const browserTaken = Object.values(draft).filter((combo) => BROWSER_KEYS.has(combo));
+
+  return (
+    <Dialog
+      open={props.open}
+      title="Hotkeys"
+      wide
+      onClose={() => (listening ? setListening(null) : props.onClose())}
+      foot={
+        <>
+          <button className="btn ghost" onClick={() => setDraft(keymap({}))} title="Back to the DAS layout">
+            Reset all
+          </button>
+          <span className="spacer" />
+          <button className="btn ghost" onClick={props.onClose}>
+            Cancel
+          </button>
+          <button className="btn primary" onClick={() => props.onSave(draft)}>
+            Save
+          </button>
+        </>
+      }
+    >
+      <p className="quiet" style={{ margin: 0 }}>
+        Click a key, then press the new combination. Backspace clears it, Esc keeps the old one. Enter, Esc and / stay with the desk.
+      </p>
+      {note ? <p className="key-note">{note}</p> : null}
+      <div className="key-grid">
+        {groups.map((group) => (
+          <section key={group}>
+            <span className="label">{group}</span>
+            {BINDINGS.filter((item) => item.group === group).map((item) => {
+              const combo = draft[item.id];
+              const taken = combo && BROWSER_KEYS.has(combo);
+              return (
+                <div key={item.id} className="key-row">
+                  <span className="key-name" title={item.label}>{item.label}</span>
+                  <button
+                    className={`key-capture ${listening === item.id ? "listening" : ""} ${combo ? "" : "empty"} ${taken ? "warn" : ""}`}
+                    onClick={() => setListening(listening === item.id ? null : item.id)}
+                    title={taken ? "Chrome keeps this key in a normal tab. It works in an app window." : "Click, then press keys"}
+                  >
+                    {listening === item.id ? "Press keys…" : combo || "—"}
+                  </button>
+                  <button
+                    className="key-reset"
+                    disabled={combo === item.defaultKey}
+                    onClick={() => setDraft((current) => ({ ...current, [item.id]: item.defaultKey }))}
+                    title={`Back to ${item.defaultKey}`}
+                    aria-label={`Reset ${item.label}`}
+                  >
+                    ↺
+                  </button>
+                </div>
+              );
+            })}
+          </section>
+        ))}
+      </div>
+      {browserTaken.length ? (
+        <p className="quiet">
+          Chrome may keep {browserTaken.join(", ")} for itself in a normal tab. Open the desk as an app window to free them:
+          <span className="mono"> chrome --app=http://127.0.0.1:5183</span>
+        </p>
+      ) : null}
+    </Dialog>
+  );
+}

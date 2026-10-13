@@ -17,6 +17,9 @@ export type Quote = {
   high: number;
   low: number;
   volume: number;
+  adr: number | null;
+  rvol: number | null;
+  fromHigh: number | null;
 };
 
 export type Position = {
@@ -33,6 +36,8 @@ export type Position = {
   riskPct: number | null;
   openR: number;
   riskR: number | null;
+  belowEma10: boolean | null;
+  belowEma20: boolean | null;
 };
 
 export type WorkingOrder = {
@@ -46,6 +51,7 @@ export type WorkingOrder = {
   status: string;
   tif: string;
   label: string;
+  active: boolean;
 };
 
 export type Fill = {
@@ -62,6 +68,7 @@ export type Pane = {
   range: string;
   bars: Bar[];
   error: string;
+  ext: boolean;
 };
 
 export type Account = {
@@ -77,7 +84,8 @@ export type Account = {
 };
 
 export type DepthLevel = { price: number; size: number };
-export type Print = { time: string; price: number; size: number; side: string };
+export type Print = { time: string; price: number; size: number; side: "buy" | "sell" | "mid" };
+export type LastBar = { paneId: string; bar: Bar };
 
 export type DeskState = {
   mode: "demo" | "paper" | "down";
@@ -98,6 +106,114 @@ export type DeskState = {
   depth: { bids: DepthLevel[]; asks: DepthLevel[] };
   depthError: string;
   tapeError: string;
+  settings: Settings;
+  openingRange: { m1: number | null; m5: number | null };
+  daily: Daily;
+  trails: Record<string, TrailState>;
+  sparks: Record<string, number[]>;
+  guard: Guard;
+  history: PastOrder[];
+  health: Health;
+  reconcile: Reconcile | null;
+  drawings: Drawing[];
+};
+
+export type Drawing = {
+  id: string;
+  symbol: string;
+  kind: "h" | "trend";
+  barSize: string;
+  t1: number | null;
+  p1: number;
+  t2: number | null;
+  p2: number | null;
+};
+
+export type Health = {
+  ok: boolean;
+  reason: string;
+  rttMs: number | null;
+  quoteAge: number | null;
+  ackMs: number | null;
+  ackMedianMs: number | null;
+};
+
+export type Reconcile = {
+  time: number;
+  when: string;
+  account: string;
+  items: { kind: string; symbol: string; ref: string; text: string }[];
+};
+
+export type PastOrder = WorkingOrder & { time: string; filled: number; fillPrice: number | null };
+
+export type Guard = { locked: boolean; reason: string; dayR: number; losers: number; maxLossR: number; maxLosers: number };
+
+export type AuditEntry = {
+  id: number;
+  ts: number;
+  mode: string;
+  kind: string;
+  symbol: string;
+  ref: string;
+  message: string;
+  data: Record<string, unknown>;
+};
+
+export type Sentiment = "positive" | "negative" | "neutral" | null;
+export type NewsBrief = { id: string; time: number; title: string; publisher: string; sentiment: Sentiment };
+export type NewsDetail = NewsBrief & { url: string; reason: string; tickers: string[] };
+export type Events = { symbol: string; status: string; news: NewsBrief[] };
+
+export type Settings = {
+  tradingCapital: number;
+  riskPct: number;
+  maxPositionPct: number;
+  orhStop: "lod" | "mid" | "l3";
+  balance: number;
+  capitalUsed: number;
+  rDollars: number;
+  maxShares: number;
+  maxNotional: number;
+  confirmOrders: boolean;
+  maxLossR: number;
+  maxLosers: number;
+  hotkeys?: Record<string, string>;
+};
+
+export type Daily = {
+  adr: number | null;
+  ema10: number | null;
+  ema20: number | null;
+  sma50: number | null;
+  high52w: number | null;
+  atr: number | null;
+  low3: number | null;
+};
+
+export type TrailMode = "chandelier" | "atr" | "ma";
+export type TrailState = {
+  symbol: string;
+  mode: TrailMode;
+  length: number;
+  mult: number;
+  maKind: "ema" | "sma";
+  level: number | null;
+};
+
+export type Preview = {
+  type: "preview";
+  key: string;
+  action: string;
+  ok: boolean;
+  message: string;
+  lines?: string[];
+  shares?: number | null;
+  notional?: number | null;
+  pctAccount?: number | null;
+  risk?: number | null;
+  riskR?: number | null;
+  stopAdr?: number | null;
 };
 
 export type Tick = {
@@ -105,10 +221,16 @@ export type Tick = {
   quotes: Quote[];
   positions: Position[];
   account: Account;
-  bars: { paneId: string; bar: Bar }[];
+  bars: LastBar[];
   tape: Print[];
   depth: { bids: DepthLevel[]; asks: DepthLevel[] };
 };
+
+export type BookMessage = Omit<DeskState, "panes"> & { type: "book"; bars: LastBar[] };
+
+export type Ack = { type: "ack"; id: string; ok: boolean; message: string };
+
+export type Pending = { id: string; label: string };
 
 export const BAR_SIZES = [
   "1 min",

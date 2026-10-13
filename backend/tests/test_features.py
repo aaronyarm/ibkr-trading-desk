@@ -1,0 +1,341 @@
+import asyncio
+from datetime import date, datetime
+
+import pytest
+
+from app.bars import NY, Bar, atr, daily_stats, opening_range
+from app.book import plan_modify
+from app.desk import Desk
+from app.errors import DeskError
+from app.hotkeys import View, build_manual, build_plan
+from app.store import Store
+from app.trail import Trail, make_trail, next_stop, trail_level
+
+
+def _run(coro):
+    return asyncio.run(coro)
+
+
+def _minute_bars(day: date, count: int, highs=None) -> list[Bar]:
+    start = int(datetime(day.year, day.month, day.day, 9, 30, tzinfo=NY).timestamp())
+    highs = highs or [10 + i * 0.01 for i in range(count)]
+    return [Bar(start + 60 * i, 10, highs[i], 9.9, 10, 100) for i in range(count)]
+
+
+def _daily(count=60, start=10.0, step=0.1) -> list[Bar]:
+    bars = []
+    for i in range(count):
+        close = start + step * i
+        bars.append(Bar(86400 * i, close - 0.05, close + 0.2, close - 0.2, close, 1000 + i))
+    return bars
+
+
+def test_store_keeps_two_panes_and_drops_the_old_third():
+    store = Store()
+    store.conn.execute("insert into panes (id, bar_size, range_key) values ('h', '4 hour', '6M')")
+    store.conn.execute("update panes set bar_size = '1 min' where id = 'm'")
+    store._seed()
+    assert store.panes() == [("d", "1 day", "1Y"), ("m", "1 min", "5D")]
+
+
+def test_opening_range_waits_for_the_range_to_close():
+    day = date(2026, 10, 13)
+    assert opening_range(_minute_bars(day, 5), 5, day) is None
+    bars = _minute_bars(day, 6, [10.1, 10.5, 10.2, 10.3, 10.4, 11])
+    assert opening_range(bars, 1, day) == 10.1
+    assert opening_range(bars, 5, day) == 10.5
+    assert opening_range(bars, 5, date(2026, 10, 14)) is None
+
+
+def test_daily_stats_and_atr():
+    bars = _daily()
+    stats = daily_stats(bars)
+    assert stats.ema10 > stats.ema20 > stats.sma50
+    assert round(atr(bars), 2) == 0.4
+    assert stats.adr is not None and stats.high_52w == bars[-1].high
+
+
+def _view(**extra):
+    base = dict(symbol="X", qty=0, avg=0, bid=10.0, ask=10.02, last=10.01, high=10.5, low=9.5,
+                account_size=30_000, r_dollars=50, or_high_1=10.2, or_high_5=10.4)
+    base.update(extra)
+    return View(**base)
+
+
+def test_orh_is_a_buy_stop_limit_bracket_sized_to_one_r():
+    plan = build_plan(_view(), "buy_orh_5", None, None)
+    buy, stop = plan.intents
+    assert buy.order_type == "STP LMT" and buy.stop_price == 10.41 and buy.limit_price == 10.46
+    assert buy.outside_rth is False
+    assert stop.attach and stop.stop_price == 9.49
+    assert buy.qty == int(50 / (10.41 - 9.49))
+    with pytest.raises(DeskError, match="already over"):
+        build_plan(_view(last=10.5), "buy_orh_1", None, None)
+    with pytest.raises(DeskError, match="not set yet"):
+        build_plan(_view(or_high_5=None), "buy_orh_5", None, None)
+
+
+def test_ema_stops_and_manual_buy_stop():
+    plan = build_plan(_view(qty=100, ema10=9.8, ema20=9.6), "stop_ema20", None, None)
+    assert plan.intents[0].stop_price == 9.59 and plan.cancel == "symbol"
+    with pytest.raises(DeskError, match="20 EMA"):
+        build_plan(_view(qty=100), "stop_ema20", None, None)
+    buy = build_manual(_view(), "BUY", 10, "STP", 10.5).intents[0]
+    assert buy.side == "BUY" and buy.stop_price == 10.5
+    with pytest.raises(DeskError, match="above the last"):
+        build_manual(_view(), "BUY", 10, "STP", 10.0)
+
+
+def test_stop_limit_drag_keeps_its_gap_and_buy_stop_stays_above():
+    async def go():
+        desk = Desk()
+        await desk._set_symbol("SOUN")
+        await desk.submit({"type": "order", "id": "o", "action": "buy_orh_5"})
+        book = desk.fake.book
+        entry = next(o for o in book.orders if o.order_type == "STP LMT")
+        gap = round(entry.limit_price - entry.stop_price, 4)
+        change = plan_modify(book, entry.id, entry.stop_price + 0.1)
+        assert round(change.limit_price - change.stop_price, 4) == gap
+        with pytest.raises(DeskError, match="above the last"):
+            plan_modify(book, entry.id, book.quotes["SOUN"].last - 0.1)
+
+    _run(go())
+
+
+def test_demo_orh_child_stop_waits_then_protects():
+    async def go():
+        desk = Desk()
+        await desk._set_symbol("SOUN")
+        await desk.submit({"type": "order", "id": "o", "action": "buy_orh_1"})
+        book = desk.fake.book
+        entry = next(o for o in book.orders if o.order_type == "STP LMT")
+        child = next(o for o in book.orders if o.parent == entry.id)
+        qty = entry.qty
+        state = desk.state()
+        assert next(o for o in state["orders"] if o["id"] == child.id)["active"] is False
+        assert "SOUN" not in book.positions
+        quote = book.quotes["SOUN"]
+        quote.last = quote.ask = entry.stop_price
+        quote.bid = round(entry.stop_price - 0.01, 2)
+        desk.fake._work_resting()
+        assert book.positions["SOUN"].qty == qty
+        assert child.qty == qty and child.status == "Submitted"
+
+    _run(go())
+
+
+def test_cancelling_an_entry_cancels_its_stop():
+    async def go():
+        desk = Desk()
+        await desk._set_symbol("SOUN")
+        await desk.submit({"type": "order", "id": "o", "action": "buy_orh_1"})
+        entry = next(o for o in desk.fake.book.orders if o.order_type == "STP LMT")
+        await desk.submit({"type": "cancel", "id": "c", "orderId": entry.id})
+        assert not [o for o in desk.fake.book.orders if o.symbol == "SOUN"]
+
+    _run(go())
+
+
+def test_preview_describes_risk_and_changes_nothing():
+    async def go():
+        desk = Desk()
+        await desk._set_symbol("SOUN")
+        before = len(desk.fake.book.orders)
+        reply = await desk.preview({"type": "preview", "kind": "order", "action": "buy_50_lod", "key": "k"})
+        assert reply["ok"] and reply["key"] == "k"
+        assert reply["shares"] > 0 and 0 < reply["riskR"] <= 1.05
+        assert reply["stopAdr"] is not None and reply["lines"]
+        assert len(desk.fake.book.orders) == before and "SOUN" not in desk.fake.book.positions
+        bad = await desk.preview({"type": "preview", "kind": "order", "action": "flatten"})
+        assert bad["ok"] is False
+
+    _run(go())
+
+
+def test_settings_validate_and_persist():
+    async def go():
+        desk = Desk()
+        await desk.control({"type": "settings", "values": {"tradingCapital": 10_000, "riskPct": 1, "confirmOrders": True}})
+        book = desk.fake.book
+        assert book.r_dollars == 100 and book.account_size == 10_000 and book.confirm_orders is True
+        assert desk.store.get_setting("risk_pct") == "1.0"
+        settings = desk.state()["settings"]
+        assert settings["rDollars"] == 100 and settings["capitalUsed"] == 10_000 and settings["balance"] > 10_000
+        with pytest.raises(DeskError):
+            await desk.control({"type": "settings", "values": {"riskPct": 0}})
+        with pytest.raises(DeskError):
+            await desk.control({"type": "settings", "values": {"tradingCapital": -5}})
+
+    _run(go())
+
+
+def test_capital_zero_means_whole_balance_and_never_exceeds_it():
+    async def go():
+        desk = Desk()
+        balance = desk.state()["settings"]["balance"]
+        await desk.control({"type": "settings", "values": {"tradingCapital": 0, "riskPct": 0.5}})
+        assert desk.fake.book.r_dollars == round(balance * 0.005, 2)
+        await desk.control({"type": "settings", "values": {"tradingCapital": 10_000_000, "riskPct": 1}})
+        assert desk.fake.book.account_size == pytest.approx(balance, rel=0.01)
+
+    _run(go())
+
+
+def test_risk_keys_risk_one_r_and_half_r():
+    async def go():
+        desk = Desk()
+        await desk.control({"type": "settings", "values": {"tradingCapital": 10_000, "riskPct": 1}})
+        await desk._set_symbol("SOUN")
+        full = await desk.preview({"kind": "order", "action": "buy_100_lod", "key": "a"})
+        half = await desk.preview({"kind": "order", "action": "buy_50_lod", "key": "b"})
+        # A risk buy never holds more than a quarter of capital, so 1R can come out smaller.
+        assert half["riskR"] == pytest.approx(0.5, abs=0.05)
+        assert half["riskR"] < full["riskR"] <= 1.0 and full["risk"] <= 100
+        assert full["notional"] <= 10_000 / 4
+
+    _run(go())
+
+
+def test_old_fixed_r_carries_over(tmp_path):
+    path = str(tmp_path / "old.sqlite")
+    old = Store(path)
+    old.conn.execute("delete from settings where key in ('trading_capital', 'risk_pct')")
+    old.set_setting("account_size", "40000")
+    old.set_setting("r_dollars", "80")
+    old.conn.close()
+    store = Store(path)
+    assert float(store.get_setting("trading_capital")) == 40000
+    assert float(store.get_setting("risk_pct")) == pytest.approx(0.2)
+
+
+def test_orders_tab_keeps_cancelled_and_filled_orders():
+    async def go():
+        desk = Desk()
+        quote = desk.fake.book.quotes["RKLB"]
+        await desk.submit({"type": "manual", "id": "l1", "side": "BUY", "qty": 5, "orderType": "LMT", "price": round(quote.bid - 1, 2)})
+        resting = next(o for o in desk.fake.book.orders if o.side == "BUY")
+        await desk.submit({"type": "cancel", "id": "c1", "orderId": resting.id})
+        await desk.submit({"type": "manual", "id": "m1", "side": "BUY", "qty": 3, "orderType": "MKT"})
+        history = desk.state()["history"]
+        assert history[0]["status"] == "Filled" and history[0]["filled"] == 3
+        assert history[1]["id"] == resting.id and history[1]["status"] == "Cancelled"
+
+    _run(go())
+
+
+def test_trail_levels():
+    daily = _daily()
+    width = atr(daily)
+    chandelier = trail_level(Trail("X", "chandelier", 22, 3), daily, 15.9, 16.5)
+    assert chandelier == round(16.5 - 3 * width - 0.01, 2)
+    by_atr = trail_level(Trail("X", "atr", 22, 2), daily, 15.9, 16.0)
+    assert by_atr == round(15.9 - 2 * width - 0.01, 2)
+    by_ma = trail_level(Trail("X", "ma", 10, 0, "sma"), daily, 15.9, 16.0)
+    closes = [bar.close for bar in daily[:-1]] + [15.9]
+    assert by_ma == round(sum(closes[-10:]) / 10 - 0.01, 2)
+    assert next_stop(12.0, 12.5, 15) is None
+    assert next_stop(16.0, 12.5, 15) is None
+    assert next_stop(13.0, 12.5, 15) == 13.0
+    with pytest.raises(DeskError):
+        make_trail("X", "atr", 22, 0)
+
+
+def test_trail_raises_the_demo_stop_and_never_lowers_it():
+    async def go():
+        desk = Desk()
+        stop = next(o for o in desk.fake.book.orders if o.id == "s1")
+        await desk.control({"type": "trail", "symbol": "RKLB", "mode": "atr", "length": 22, "mult": 0.5})
+        raised = stop.stop_price
+        assert 16.40 < raised < desk.fake.book.quotes["RKLB"].last
+        await desk.control({"type": "trail", "symbol": "RKLB", "mode": "atr", "length": 22, "mult": 5})
+        assert stop.stop_price == raised
+        assert desk.state()["trails"]["RKLB"]["mode"] == "atr"
+        await desk.control({"type": "trail", "symbol": "RKLB", "mode": "off"})
+        assert "RKLB" not in desk.state()["trails"]
+
+    _run(go())
+
+
+def test_trail_places_a_stop_when_the_long_has_none():
+    async def go():
+        desk = Desk()
+        await desk.control({"type": "trail", "symbol": "NVDL", "mode": "atr", "length": 22, "mult": 3})
+        stops = [o for o in desk.fake.book.orders if o.symbol == "NVDL" and o.order_type == "STP"]
+        assert len(stops) == 1 and stops[0].qty == 80
+
+    _run(go())
+
+
+def test_paper_orh_sends_a_stop_limit_parent_with_attached_stop():
+    from tests.test_review_fixes import _paper_broker
+    from app.book import fit_sells, make_view
+
+    async def go():
+        broker = _paper_broker()
+        broker.book.or_high = {1: 18.6, 5: 18.8}
+        plan = build_plan(make_view(broker.book), "buy_orh_1", None, None)
+        fit_sells(broker.book, plan)
+        await broker.send(plan)
+        entry, stop = broker.ib.placed
+        assert entry.orderType == "STP LMT" and entry.auxPrice == 18.61 and entry.outsideRth is False
+        assert stop.parentId == entry.orderId and stop.orderType == "STP"
+        row = next(o for o in broker.book.orders if o.id == str(stop.orderId))
+        assert row.parent == str(entry.orderId)
+
+    _run(go())
+
+
+def test_position_cap_is_a_setting():
+    from app.hotkeys import size_for_risk
+
+    # $50 risk, 1 cent stop wants 5,000 shares ($500k). The cap decides.
+    assert size_for_risk(50, 100, 99.99, 100, 30_000, 25) == 72
+    assert size_for_risk(50, 100, 99.99, 100, 30_000, 50) == 145
+    assert size_for_risk(50, 100, 99.99, 100, 30_000, 100) == 4_999  # rounds down, never over 1R
+
+    async def go():
+        desk = Desk()
+        await desk.control({"type": "settings", "values": {"tradingCapital": 10_000, "riskPct": 1, "maxPositionPct": 10}})
+        await desk._set_symbol("SOUN")
+        capped = await desk.preview({"kind": "order", "action": "buy_100_lod", "key": "a"})
+        assert capped["notional"] <= 1_000
+        await desk.control({"type": "settings", "values": {"maxPositionPct": 100}})
+        free = await desk.preview({"kind": "order", "action": "buy_100_lod", "key": "b"})
+        assert free["riskR"] == pytest.approx(1, abs=0.05) and free["notional"] > capped["notional"]
+        assert desk.state()["settings"]["maxPositionPct"] == 100
+        with pytest.raises(DeskError):
+            await desk.control({"type": "settings", "values": {"maxPositionPct": 0}})
+
+    _run(go())
+
+
+def test_three_stop_levels_and_orh_stop_choice():
+    from app.hotkeys import stop_level
+
+    view = _view(qty=100, low3=9.2)
+    assert stop_level(view, "lod") == pytest.approx(9.49)
+    assert stop_level(view, "mid") == pytest.approx(9.99)
+    assert stop_level(view, "l3") == pytest.approx(9.19)
+    with pytest.raises(DeskError, match="3-day low"):
+        stop_level(_view(), "l3")
+    plan = build_plan(view, "stop_l3", None, None)
+    assert plan.intents[0].stop_price == 9.19 and plan.intents[0].qty == 100
+    buy = build_plan(view, "buy_100_l3", None, None)
+    assert buy.intents[1].stop_price == 9.19
+    orh = build_plan(_view(low3=9.2, orh_stop="mid"), "buy_orh_5", None, None)
+    assert orh.intents[1].stop_price == 9.99
+
+
+def test_three_day_low_reaches_the_page_and_orh_stop_saves():
+    async def go():
+        desk = Desk()
+        daily = desk.state()["daily"]
+        bars = desk.fake.book.daily["RKLB"][-3:]
+        expected = min([bar.low for bar in bars] + [desk.fake.book.quotes["RKLB"].low])
+        assert daily["low3"] == pytest.approx(expected, abs=0.01)
+        await desk.control({"type": "settings", "values": {"orhStop": "l3"}})
+        assert desk.state()["settings"]["orhStop"] == "l3"
+        with pytest.raises(DeskError):
+            await desk.control({"type": "settings", "values": {"orhStop": "ema"}})
+
+    _run(go())
