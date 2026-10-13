@@ -31,7 +31,7 @@ export const BINDINGS: Binding[] = [
   { id: "chart:5", label: "Chart weekly · 4 years", group: "Chart", defaultKey: "F5" },
   { id: "chart:6", label: "Chart monthly · 5 years", group: "Chart", defaultKey: "F6" },
   { id: "chart:7", label: "Chart 12 hour · 6 months", group: "Chart", defaultKey: "F7" },
-  { id: "fit", label: "Fit the chart", group: "Chart", defaultKey: "Insert" },
+  { id: "fit", label: "Reset the chart view", group: "Chart", defaultKey: "Insert" },
   { id: "zoom_in", label: "Zoom in", group: "Chart", defaultKey: "Num+" },
   { id: "zoom_out", label: "Zoom out", group: "Chart", defaultKey: "Num-" },
   { id: "hline", label: "Line at the crosshair", group: "Chart", defaultKey: "PageDown" },

@@ -503,7 +503,7 @@ export function ChartPane(props: Props) {
   useEffect(() => {
     const chart = chartRef.current;
     if (!chart || !props.command) return;
-    if (props.command.type === "fit") chart.timeScale().fitContent();
+    if (props.command.type === "fit") resetView(chart);
     if (props.command.type === "in" || props.command.type === "out") {
       const range = chart.timeScale().getVisibleLogicalRange();
       if (!range) return;
@@ -683,6 +683,16 @@ export function ChartPane(props: Props) {
         {props.error ? <span className="pane-error" title={props.error}>{props.error}</span> : null}
         <NewsMenu mode={props.newsMode} count={newsCount} total={props.news.length} onMode={props.onNewsMode} />
         <button
+          className="icon-btn sm"
+          onClick={() => chartRef.current && resetView(chartRef.current)}
+          title="Reset the view: every bar in range, price scale back on auto (Insert)"
+          aria-label="Reset chart view"
+        >
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5" />
+          </svg>
+        </button>
+        <button
           className={`icon-btn sm ${props.armed === "trend" && props.focused ? "on" : ""}`}
           onClick={props.onArmTrend}
           title="Draw a trendline: click two points (T). Double-click a line to delete it."
@@ -844,6 +854,14 @@ function NewsMenu(props: { mode: NewsMode; count: number; total: number; onMode:
       ) : null}
     </div>
   );
+}
+
+/** Back to the view a fresh chart opens with: all bars in range, price scale on auto. */
+function resetView(chart: IChartApi): void {
+  chart.priceScale("right").applyOptions({ autoScale: true });
+  chart.priceScale("vol").applyOptions({ autoScale: true });
+  chart.timeScale().applyOptions({ rightOffset: 4 });
+  chart.timeScale().fitContent();
 }
 
 const SESSION = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", hour: "numeric", minute: "numeric", hourCycle: "h23" });
