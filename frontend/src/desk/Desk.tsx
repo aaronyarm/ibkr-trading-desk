@@ -2,6 +2,7 @@ import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { applyBook, applyTick } from "./apply";
 import { BottomDock, type DockTab } from "./BottomDock";
 import { ChartPane, type Goto } from "./ChartPane";
+import { ChartGuard } from "./ChartGuard";
 import { DEFAULT_LAYOUT, LIMITS, clamp, loadLayout, saveLayout, useNarrow, usePhone, type Layout } from "./layout";
 import { NewsPanel, type NewsFocus } from "./NewsPanel";
 import { LogPanel } from "./LogPanel";
@@ -395,6 +396,7 @@ export function Desk(props: { popout?: string }) {
   function chartView(pane: Pane, fitKey: string, maximized: boolean) {
     if (!state) return null;
     return (
+      <ChartGuard name={pane.id} key={pane.id}>
       <ChartPane
         paneId={pane.id}
         symbol={state.symbol}
@@ -448,6 +450,7 @@ export function Desk(props: { popout?: string }) {
         onNewsHover={requestDetails}
         onNewsOpen={(bucket, label) => openNews({ label, ids: bucket.items.map((item) => item.id) })}
       />
+      </ChartGuard>
     );
   }
 

@@ -145,6 +145,8 @@ export function ChartPane(props: Props) {
   const trendSeries = useRef<Map<string, ISeriesApi<"Line">>>(new Map());
   const draftTrend = useRef<ISeriesApi<"Line"> | null>(null);
   const trendStart = useRef<{ time: number; price: number } | null>(null);
+  const drafting = useRef(false);
+  const draftKey = useRef("");
   const drawingsRef = useRef(props.drawings);
   drawingsRef.current = props.drawings;
   const cross = useRef<number | null>(null);
@@ -234,6 +236,9 @@ export function ChartPane(props: Props) {
       priceLineVisible: false,
       lastValueVisible: false,
       crosshairMarkerVisible: false,
+      // A line being drawn must not move the price scale, or the price under the mouse moves,
+      // the line follows it, the scale moves again, and the page locks up.
+      autoscaleInfoProvider: () => null,
     });
     draftTrend.current = draft;
     chart.subscribeCrosshairMove((param) => {
@@ -251,11 +256,23 @@ export function ChartPane(props: Props) {
       }
       const start = trendStart.current;
       if (start && time != null && cross.current != null && time !== start.time) {
-        const points = [
-          { time: start.time as UTCTimestamp, value: start.price },
-          { time: time as UTCTimestamp, value: cross.current },
-        ].sort((a, b) => (a.time as number) - (b.time as number));
-        draft.setData(points);
+        // setData fires another crosshair move on this chart. Redraw only when the end point
+        // really moved, and never from inside our own redraw, or the two call each other forever.
+        const key = `${start.time}|${start.price}|${time}|${cross.current}`;
+        if (!drafting.current && key !== draftKey.current) {
+          draftKey.current = key;
+          drafting.current = true;
+          try {
+            draft.setData(
+              [
+                { time: start.time as UTCTimestamp, value: start.price },
+                { time: time as UTCTimestamp, value: cross.current },
+              ].sort((a, b) => (a.time as number) - (b.time as number)),
+            );
+          } finally {
+            drafting.current = false;
+          }
+        }
       }
       if (!param.point || !bar) {
         setHover(null);
@@ -464,7 +481,10 @@ export function ChartPane(props: Props) {
     for (const [id, item] of wanted) {
       let series = trendSeries.current.get(id);
       if (!series) {
-        series = chart.addLineSeries({ color: C.accent, lineWidth: 2, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
+        series = chart.addLineSeries({
+          color: C.accent, lineWidth: 2, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false,
+          autoscaleInfoProvider: () => null,
+        });
         trendSeries.current.set(id, series);
       }
       series.setData([

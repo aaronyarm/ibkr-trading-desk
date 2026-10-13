@@ -379,3 +379,5 @@ dialog.wide { width: min(1240px, calc(100vw - 32px)); }
 .desk.phone .pane-head .tf-menu { width: min(300px, calc(100vw - 24px)); }
 .desk.phone .pane-head .tf-presets button { padding: 10px 4px; }
 .desk.phone .chip-toggle { min-height: 30px; padding: 0 12px; }
+.chart-failed .plot-empty { display: grid; place-content: center; gap: 8px; text-align: center; padding: 16px; height: 100%; }
+.chart-failed p { margin: 0; max-width: 360px; }
