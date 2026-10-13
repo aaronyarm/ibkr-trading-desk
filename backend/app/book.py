@@ -763,8 +763,9 @@ def _daily_dict(stats: DailyStats | None) -> dict:
 
 
 def _quote_dict(book: Book, symbol: str, quote: Quote) -> dict:
-    change = quote.last - quote.prev
-    pct = (change / quote.prev * 100) if quote.prev else 0
+    # No previous close yet: show no change rather than the whole price as the move.
+    change = quote.last - quote.prev if quote.prev > 0 and quote.last > 0 else 0.0
+    pct = (change / quote.prev * 100) if quote.prev > 0 and quote.last > 0 else 0
     stats = book.stats.get(symbol)
     rvol = None
     from_high = None

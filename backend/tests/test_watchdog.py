@@ -250,3 +250,27 @@ def test_pnl_arrives_on_the_ib_event():
     assert broker.book.day_override != 999.0
     broker._on_pnl(SimpleNamespace(account="DU1", dailyPnL=12.5, unrealizedPnL=1.0, realizedPnL=11.5))
     assert broker.book.day_override == 12.5 and broker.book.realized == 11.5
+
+
+def test_missing_prev_close_and_range_come_from_daily_bars():
+    """IB sends prev close, high and low once. If missed, the header must not show the whole price as the move."""
+    from datetime import timezone as tz
+
+    from app.bars import Bar, ny_today
+    from app.book import Quote, public_state
+
+    broker = _paper_broker()
+    today = ny_today()
+    stamp = lambda days: int(datetime(today.year, today.month, today.day, tzinfo=tz.utc).timestamp()) - days * 86400
+    broker.book.daily["SPY"] = [Bar(stamp(1), 770, 780, 765, 778.10, 1), Bar(stamp(0), 778, 778.75, 775.95, 777.9, 1)]
+    broker.book.quotes["SPY"] = Quote(777.8, 777.9, 777.91, 0, 0, 0, 100)
+    state = public_state(broker.book, "paper", True, "")
+    spy = next(q for q in state["quotes"] if q["symbol"] == "SPY")
+    assert spy["change"] == 0 and spy["changePct"] == 0
+    nan = float("nan")
+    broker._on_ticker("SPY", SimpleNamespace(last=777.91, bid=777.8, ask=777.9, close=nan, high=nan, low=nan, volume=nan, marketPrice=lambda: 777.91, marketDataType=1))
+    quote = broker.book.quotes["SPY"]
+    assert quote.prev == 778.10 and quote.high == 778.75 and quote.low == 775.95
+    state = public_state(broker.book, "paper", True, "")
+    spy = next(q for q in state["quotes"] if q["symbol"] == "SPY")
+    assert spy["changePct"] == round((777.91 / 778.10 - 1) * 100, 2)

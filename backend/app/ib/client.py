@@ -262,6 +262,7 @@ class IbBroker:
                 self.book.daily[symbol] = bars
                 self.book.stats[symbol] = daily_stats(bars)
                 self._daily_day[symbol] = today
+                self._backfill(symbol)
                 self.on_change()
             except Exception as exc:
                 log.warning("daily bars for %s failed: %s", symbol, exc)
@@ -811,10 +812,33 @@ class IbBroker:
         volume = _num(ticker.volume)
         if volume:
             quote.volume = int(volume)
+        if quote.prev <= 0 or quote.high <= 0 or quote.low <= 0:
+            self._backfill(symbol)
         if symbol == self._depth_symbol:
             self._take_depth(ticker)
             self._take_tape(ticker, quote)
         self.on_change()
+
+    def _backfill(self, symbol: str) -> None:
+        """Fill a quote's previous close and day range from the daily bars when IB has not sent them.
+
+        IB sends those three only once, when a stream opens. If one is missed the header would
+        show the whole price as the day's change and the low-of-day stop would have no level.
+        """
+        quote = self.book.quotes.get(symbol)
+        bars = self.book.daily.get(symbol)
+        if quote is None or not bars:
+            return
+        today = ny_today()
+        before = [bar for bar in bars if datetime.fromtimestamp(bar.time, timezone.utc).date() < today]
+        if quote.prev <= 0 and before:
+            quote.prev = before[-1].close
+        last = bars[-1]
+        if datetime.fromtimestamp(last.time, timezone.utc).date() == today:
+            if quote.high <= 0 and last.high > 0:
+                quote.high = max(last.high, quote.last)
+            if quote.low <= 0 and last.low > 0:
+                quote.low = min(last.low, quote.last) if quote.last > 0 else last.low
 
     def _take_depth(self, ticker) -> None:
         bids = getattr(ticker, "domBids", None) or []
