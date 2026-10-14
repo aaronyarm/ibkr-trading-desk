@@ -923,7 +923,14 @@ def describe_plan(book: Book, plan: Plan) -> dict:
     elif plan.cancel == "symbol":
         lines.append(f"Cancel working {symbol} orders")
     for change in plan.modifies:
-        lines.append(f"Cut stop {change.order_id} to {change.qty} sh" if change.qty else f"Cancel stop {change.order_id}")
+        if change.qty == 0:
+            lines.append(f"Cancel stop {change.order_id}")
+        elif change.qty is not None:
+            lines.append(f"Cut stop {change.order_id} to {change.qty} sh")
+        if change.stop_price is not None:
+            lines.append(f"Move {change.order_id} stop to {change.stop_price}")
+        if change.limit_price is not None:
+            lines.append(f"Move {change.order_id} limit to {change.limit_price}")
     intents = [intent for intent in plan.intents if intent.qty >= 1]
     for intent in intents:
         price = ""

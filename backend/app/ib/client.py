@@ -203,6 +203,8 @@ class IbBroker:
         self.ib.orderStatusEvent += self._on_status
         self.ib.execDetailsEvent += self._on_exec
         self.ib.newOrderEvent += self._on_open
+        # A price-only modify keeps its status, so IB sends no orderStatus for it. Its open-order echo is the only word back.
+        self.ib.openOrderEvent += self._on_status
         self.ib.positionEvent += self._on_position
         self.ib.pnlEvent += self._on_pnl
         self.ib.commissionReportEvent += self._on_commission
