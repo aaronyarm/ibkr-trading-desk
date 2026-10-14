@@ -38,6 +38,7 @@ const C = {
   line: "#b4c2d6",
 };
 const DAILY = ["1 day", "1 week", "1 month"];
+const HOLD_MS = 2500;
 // Daily bars are stamped at midnight UTC of their session date.
 const DAY_LABEL = new Intl.DateTimeFormat("en-US", { timeZone: "UTC", month: "short", day: "numeric" });
 // Intraday bars carry real UTC instants; the axis and crosshair show them in New York time.
@@ -117,7 +118,7 @@ type Props = {
   goto: Goto;
   onFocus: () => void;
   onRange: (barSize: string, range: string, ext?: boolean) => void;
-  onModify: (orderId: string, price: number) => void;
+  onModify: (orderId: string, price: number, onRefused: () => void) => void;
   onTrimClick: (price: number) => void;
   onDisarm: () => void;
   onNewsMode: (mode: NewsMode) => void;
@@ -152,6 +153,9 @@ export function ChartPane(props: Props) {
   drawingsRef.current = props.drawings;
   const cross = useRef<number | null>(null);
   const drag = useRef<{ id: string; origin: number; price: number } | null>(null);
+  // A dropped line stays where it was dropped until the book confirms it, so it does not flick back.
+  const held = useRef(new Map<string, { price: number; until: number }>());
+  const [heldTick, setHeldTick] = useState(0);
   const signature = useRef("");
   const shown = useRef(0);
   const settledRef = useRef<Bar | undefined>(undefined);
@@ -447,8 +451,12 @@ export function ChartPane(props: Props) {
     if (!candles || drag.current) return;
     for (const line of lines.current.values()) candles.removePriceLine(line);
     lines.current.clear();
-    const add = (key: string, price: number, color: string, title: string, style = LineStyle.Solid, width: 1 | 2 = 1) =>
+    const add = (key: string, price: number, color: string, title: string, style = LineStyle.Solid, width: 1 | 2 = 1) => {
+      const hold = held.current.get(key);
+      if (hold && (Math.abs(hold.price - price) < 0.005 || Date.now() >= hold.until)) held.current.delete(key);
+      else if (hold) price = hold.price;
       lines.current.set(key, candles.createPriceLine({ price, color, title, lineStyle: style, lineWidth: width }));
+    };
     if (props.avgCost) add("avg", props.avgCost, C.avg, "Avg", LineStyle.Dashed);
     if (orh1) add("orh1", orh1, C.orh, "ORH 1", LineStyle.Dotted);
     if (orh5 && orh5 !== orh1) add("orh5", orh5, C.orh, "ORH 5", LineStyle.Dotted);
@@ -462,7 +470,7 @@ export function ChartPane(props: Props) {
     for (const drawing of drawingsRef.current) {
       if (drawing.kind === "h") add(`d:${drawing.id}`, drawing.p1, C.line, "", LineStyle.Dashed, 1);
     }
-  }, [orderKey, props.avgCost, props.barSize, orh1, orh5, props.trailLevel, drawingKey]);
+  }, [orderKey, props.avgCost, props.barSize, orh1, orh5, props.trailLevel, drawingKey, heldTick]);
 
   // Trendlines live on the bar size they were drawn on.
   useEffect(() => {
@@ -556,7 +564,8 @@ export function ChartPane(props: Props) {
       ...props.drawings.filter((item) => item.kind === "h").map((item) => ({ id: `d:${item.id}`, price: item.p1 })),
     ];
     for (const order of targets) {
-      const price = order.price;
+      // Hit where the line is drawn, which differs from the book while a drop is held.
+      const price = lines.current.get(order.id)?.options().price ?? order.price;
       if (price == null) continue;
       const lineY = candles.priceToCoordinate(price);
       if (lineY == null) continue;
@@ -644,16 +653,24 @@ export function ChartPane(props: Props) {
     const current = drag.current;
     drag.current = null;
     if (!current) return;
-    lines.current.get(current.id)?.applyOptions({ price: current.origin });
     if (Math.abs(current.price - current.origin) < 0.005) {
+      lines.current.get(current.id)?.applyOptions({ price: current.origin });
       props.onDisarm();
       return;
     }
+    // Hold the drop. A refused or lost move falls back to the book's price after the wait.
+    const price = roundPx(current.price);
+    held.current.set(current.id, { price, until: Date.now() + HOLD_MS });
+    lines.current.get(current.id)?.applyOptions({ price });
+    window.setTimeout(() => setHeldTick((tick) => tick + 1), HOLD_MS);
     if (current.id.startsWith("d:")) {
       props.onDrawing({ op: "move", id: current.id.slice(2), price: roundPx(current.price) });
       return;
     }
-    props.onModify(current.id, roundPx(current.price));
+    props.onModify(current.id, price, () => {
+      held.current.delete(current.id);
+      setHeldTick((tick) => tick + 1);
+    });
   }
 
   const shownBar = hover?.bar ?? props.bars[props.bars.length - 1];

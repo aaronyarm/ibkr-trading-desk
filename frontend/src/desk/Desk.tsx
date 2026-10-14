@@ -75,6 +75,8 @@ export function Desk(props: { popout?: string }) {
   const socket = useRef<WebSocket | null>(null);
   const shownSymbol = useRef("");
   const pendingRef = useRef<Pending[]>([]);
+  // Called when the desk refuses a send, keyed by message id.
+  const refused = useRef(new Map<string, () => void>());
   const previewKey = useRef("");
   const entryKey = useRef("");
   const toastId = useRef(0);
@@ -160,6 +162,9 @@ export function Desk(props: { popout?: string }) {
           } else if (key === previewKey.current) setPreview(message as Preview);
         } else if (message.type === "ack") {
           setPending((items) => items.filter((item) => item.id !== message.id));
+          const onRefused = refused.current.get(message.id);
+          refused.current.delete(message.id);
+          if (!message.ok) onRefused?.();
           if (!message.ok && message.message) notify(message.message, "error");
           else if (message.ok && message.message) {
             const took = typeof message.latencyUs === "number" ? ` · ${(message.latencyUs / 1000).toFixed(2)} ms` : "";
@@ -199,17 +204,20 @@ export function Desk(props: { popout?: string }) {
     return true;
   }
 
-  function send(payload: Record<string, unknown>, label = "Sending") {
+  function send(payload: Record<string, unknown>, label = "Sending", onRefused?: () => void) {
     const ws = socket.current;
     if (!ws || ws.readyState !== WebSocket.OPEN) {
       notify("Desk socket is down. Nothing was sent.", "error");
+      onRefused?.();
       return;
     }
     if (!state?.ready) {
       notify("Orders are off until the book syncs", "error");
+      onRefused?.();
       return;
     }
     const id = crypto.randomUUID();
+    if (onRefused) refused.current.set(id, onRefused);
     setPending((items) => [...items, { id, label }]);
     ws.send(JSON.stringify({ ...payload, id }));
   }
@@ -480,9 +488,9 @@ export function Desk(props: { popout?: string }) {
         ranges={RANGES}
         onFocus={() => setFocused(pane.id)}
         onRange={(barSize, nextRange, ext) => control({ type: "pane", paneId: pane.id, barSize, range: nextRange, ...(ext === undefined ? {} : { ext }) })}
-        onModify={(orderId, next) => {
+        onModify={(orderId, next, onRefused) => {
           setArmed(null);
-          send({ type: "modify", orderId, price: next });
+          send({ type: "modify", orderId, price: next }, "Sending", onRefused);
         }}
         onDisarm={() => setArmed(null)}
         onTrimClick={(next) => {
