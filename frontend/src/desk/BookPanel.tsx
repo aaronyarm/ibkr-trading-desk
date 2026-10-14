@@ -1,0 +1,425 @@
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { FitList } from "./fit";
+import { Shield } from "./TradePanel";
+import type { Account, DeskState, Fill, PastOrder, Position, WorkingOrder } from "./types";
+import { compact, money, num, orderPrice, pct, px, signed, tone } from "./format";
+
+export type DockTab = "positions" | "orders" | "fills" | "tape" | "news" | "log" | "account";
+
+const HOLD_MS = 700;
+const ROW = 26;
+const HEAD = 26;
+
+type Props = {
+  state: DeskState;
+  onSymbol: (symbol: string) => void;
+  onFlatten: () => void;
+  onPanic: () => void;
+  ready: boolean;
+  tab: DockTab;
+  setTab: (tab: DockTab) => void;
+  news: ReactNode;
+  newsCount: number;
+  log: ReactNode;
+  keys: Record<string, string>;
+  onCancel: (id: string) => void;
+  onCancelAll: () => void;
+};
+
+const TABS: [DockTab, string][] = [
+  ["positions", "Positions"],
+  ["orders", "Orders"],
+  ["fills", "Fills"],
+  ["tape", "Tape"],
+  ["news", "News"],
+  ["log", "Log"],
+  ["account", "Account"],
+];
+
+/** Under the charts: everything the account holds, with the exits always in reach. */
+export function BookPanel(props: Props) {
+  const { tab, setTab } = props;
+  const openBySymbol = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const order of props.state.orders) map.set(order.symbol, (map.get(order.symbol) ?? 0) + 1);
+    return map;
+  }, [props.state.orders]);
+
+  const counts: Partial<Record<DockTab, number>> = {
+    news: props.newsCount,
+    positions: props.state.positions.length,
+    orders: props.state.orders.length,
+    fills: props.state.fills.length,
+  };
+  const positions = props.state.positions;
+  const naked = positions.filter((row) => row.stop == null);
+  const unrealized = positions.reduce((total, row) => total + row.openPnl, 0);
+
+  return (
+    <section className="book" aria-label="Account activity">
+      <div className="book-bar">
+        <div className="book-tabs" role="tablist" aria-label="Account activity">
+          {TABS.map(([item, label]) => (
+            <button key={item} role="tab" aria-selected={tab === item} className={tab === item ? "on" : ""} onClick={() => setTab(item)}>
+              {label}
+              {counts[item] ? <span className="count">{counts[item]}</span> : null}
+            </button>
+          ))}
+        </div>
+        {positions.length ? (
+          <span className="book-summary">
+            Unrealized <b className={`num ${tone(unrealized)}`}>{money(unrealized)}</b>
+          </span>
+        ) : null}
+      </div>
+      <div className="tab-body">
+        {tab === "news" ? props.news : null}
+        {tab === "log" ? props.log : null}
+        {tab === "positions" ? <Positions rows={positions} active={props.state.symbol} open={openBySymbol} onSymbol={props.onSymbol} /> : null}
+        {tab === "orders" ? (
+          <Orders
+            rows={props.state.orders}
+            history={props.state.history ?? []}
+            ready={props.ready}
+            onSymbol={props.onSymbol}
+            onCancel={props.onCancel}
+            onCancelAll={props.onCancelAll}
+          />
+        ) : null}
+        {tab === "fills" ? <Fills rows={props.state.fills} /> : null}
+        {tab === "tape" ? <Tape state={props.state} /> : null}
+        {tab === "account" ? <AccountPanel account={props.state.account} /> : null}
+      </div>
+      <div className="book-foot">
+        {positions.length === 0 ? (
+          <span className="faint">No open positions</span>
+        ) : naked.length ? (
+          <span className="unprotected">
+            {naked.length === 1 ? `${naked[0].symbol} has no protective stop` : `${naked.length} positions have no protective stop`}
+          </span>
+        ) : (
+          <span className="protected">
+            <Shield /> {positions.length === 1 ? "The position has" : `All ${positions.length} positions have`} a protective stop
+          </span>
+        )}
+        <span className="spacer" />
+        <Exits
+          symbol={props.state.symbol}
+          held={positions.some((row) => row.symbol === props.state.symbol)}
+          any={positions.length > 0}
+          ready={props.ready}
+          keys={props.keys}
+          onFlatten={props.onFlatten}
+          onPanic={props.onPanic}
+        />
+      </div>
+    </section>
+  );
+}
+
+function OpenMark(props: { count: number | undefined }) {
+  if (!props.count) return null;
+  return (
+    <span className="open-mark" title={`${props.count} open ${props.count === 1 ? "order" : "orders"}`}>
+      {props.count}
+    </span>
+  );
+}
+
+function Positions(props: { rows: Position[]; active: string; open: Map<string, number>; onSymbol: (symbol: string) => void }) {
+  return (
+    <FitList items={props.rows} rowHeight={ROW} reserve={HEAD} empty={<p className="empty">No open positions.</p>}>
+      {(visible) => (
+        <table>
+          <thead>
+            <tr>
+              <th>Symbol</th>
+              <th>Qty</th>
+              <th>Avg</th>
+              <th>Last</th>
+              <th>Open</th>
+              <th>R</th>
+              <th title="Share of the account">Acct</th>
+              <th>Stop</th>
+              <th title="Risk to the stop, in R">Risk</th>
+              <th>Trend</th>
+            </tr>
+          </thead>
+          <tbody>
+            {visible.map((row) => (
+              <tr key={row.symbol} className={row.symbol === props.active ? "active" : ""} onClick={() => props.onSymbol(row.symbol)}>
+                <td>
+                  {row.symbol}
+                  <OpenMark count={props.open.get(row.symbol)} />
+                </td>
+                <td>{row.qty.toLocaleString("en-US")}</td>
+                <td>{px(row.avgCost)}</td>
+                <td>{px(row.last)}</td>
+                <td className={tone(row.openPnl)} title={pct(row.openPnlPct)}>
+                  {money(row.openPnl)}
+                </td>
+                <td className={tone(row.openR)}>{signed(row.openR)}</td>
+                <td>{num(row.pctAccount, 0, "%")}</td>
+                <td className={row.stop == null ? "down" : ""}>{row.stop == null ? "none" : px(row.stop)}</td>
+                <td>{row.riskR == null ? "—" : num(row.riskR, 2)}</td>
+                <td className={row.belowEma20 ? "down" : row.belowEma10 ? "flat" : "up"}>
+                  {row.belowEma20 ? "< 20E" : row.belowEma10 ? "< 10E" : row.belowEma10 == null ? "—" : "above"}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </FitList>
+  );
+}
+
+function Orders(props: {
+  rows: WorkingOrder[];
+  history: PastOrder[];
+  ready: boolean;
+  onSymbol: (symbol: string) => void;
+  onCancel: (id: string) => void;
+  onCancelAll: () => void;
+}) {
+  const [view, setView] = useState<"open" | "today">("open");
+  const open = view === "open";
+  const items: (WorkingOrder | PastOrder)[] = open ? props.rows : props.history;
+  return (
+    <div className="orders-panel">
+      <div className="panel-bar">
+        <div className="seg">
+          <button className={open ? "on" : ""} onClick={() => setView("open")}>
+            Open <span className="faint">{props.rows.length}</span>
+          </button>
+          <button className={!open ? "on" : ""} onClick={() => setView("today")}>
+            Done today <span className="faint">{props.history.length}</span>
+          </button>
+        </div>
+        <span className="spacer" />
+        {open && props.rows.length ? (
+          <button className="btn sell slim" disabled={!props.ready} onClick={props.onCancelAll} title="Cancel every open order. Positions stay as they are.">
+            Cancel all {props.rows.length}
+          </button>
+        ) : null}
+      </div>
+      <FitList
+        items={items}
+        rowHeight={ROW}
+        reserve={HEAD}
+        resetKey={view}
+        empty={<p className="empty">{open ? "No open orders." : "No finished orders yet today."}</p>}
+      >
+        {(visible) => (
+          <table>
+            <thead>
+              <tr>
+                <th>Status</th>
+                <th>Symbol</th>
+                <th>Side</th>
+                <th>Qty</th>
+                <th>Type</th>
+                <th>Price</th>
+                <th>TIF</th>
+                <th>{open ? "Label" : "Time"}</th>
+                <th aria-label="Actions" />
+              </tr>
+            </thead>
+            <tbody>
+              {visible.map((row) => {
+                const done = "time" in row;
+                const status = done ? row.status : row.active ? (row.status === "PendingCancel" ? "Cancelling" : "Open") : "Waits";
+                return (
+                  <tr key={`${row.id}-${done ? row.time : ""}`} className={done ? "done" : ""} onClick={() => props.onSymbol(row.symbol)}>
+                    <td>
+                      <span className={`state ${status.toLowerCase()}`} title={done ? row.status : row.active ? row.status : "Waits for its entry to fill"}>
+                        {status}
+                      </span>
+                    </td>
+                    <td>{row.symbol}</td>
+                    <td className={row.side === "BUY" ? "up" : "down"}>{row.side}</td>
+                    <td>{done && row.filled && row.filled !== row.qty ? `${row.filled}/${row.qty}` : row.qty}</td>
+                    <td>{row.type}</td>
+                    <td>{done && row.fillPrice ? px(row.fillPrice) : px(orderPrice(row))}</td>
+                    <td>{row.tif}</td>
+                    <td className="flat">{done ? row.time : row.label}</td>
+                    <td>
+                      {!done ? (
+                        <button
+                          className="cancel-x"
+                          disabled={!props.ready}
+                          title="Cancel this order"
+                          aria-label={`Cancel ${row.side} ${row.qty} ${row.symbol}`}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            props.onCancel(row.id);
+                          }}
+                        >
+                          Cancel
+                        </button>
+                      ) : null}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        )}
+      </FitList>
+    </div>
+  );
+}
+
+function Fills(props: { rows: Fill[] }) {
+  return (
+    <FitList items={props.rows} rowHeight={ROW} reserve={HEAD} empty={<p className="empty">No fills yet.</p>}>
+      {(visible) => (
+        <table>
+          <thead>
+            <tr>
+              <th>Time</th>
+              <th>Symbol</th>
+              <th>Side</th>
+              <th>Qty</th>
+              <th>Price</th>
+            </tr>
+          </thead>
+          <tbody>
+            {visible.map((row, index) => (
+              <tr key={`${row.time}-${row.symbol}-${index}`}>
+                <td className="mono">{row.time}</td>
+                <td>{row.symbol}</td>
+                <td className={row.side === "BUY" ? "up" : "down"}>{row.side}</td>
+                <td>{row.qty}</td>
+                <td>{px(row.price)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </FitList>
+  );
+}
+
+function Tape(props: { state: DeskState }) {
+  const { bids, asks } = props.state.depth;
+  const biggest = Math.max(1, ...bids.map((level) => level.size), ...asks.map((level) => level.size));
+  const error = props.state.depthError || props.state.tapeError;
+  const depth = [
+    ...asks.slice(0, 6).reverse().map((level) => ({ ...level, side: "ask" as const })),
+    ...bids.slice(0, 6).map((level) => ({ ...level, side: "bid" as const })),
+  ];
+  return (
+    <div className="tape">
+      <div className="tape-col">
+        <h2>Depth{error ? <span className="faint"> · {error}</span> : null}</h2>
+        <ul>
+          {depth.map((level) => (
+            <li key={`${level.side}${level.price}`} className={level.side === "ask" ? "down" : "up"}>
+              <span className="bar" style={{ width: `${(level.size / biggest) * 100}%`, background: level.side === "ask" ? "var(--down)" : "var(--up)" }} />
+              <span>{px(level.price)}</span>
+              <span>{compact(level.size)}</span>
+            </li>
+          ))}
+        </ul>
+      </div>
+      <div className="tape-col">
+        <h2>Time & sales</h2>
+        <FitList items={props.state.tape} rowHeight={18}>
+          {(visible) => (
+            <ul>
+              {visible.map((print, index) => (
+                <li key={`${print.time}-${index}`} className={print.side === "buy" ? "up" : print.side === "sell" ? "down" : "flat"}>
+                  <span>{print.time}</span>
+                  <span>{px(print.price)}</span>
+                  <span>{compact(print.size)}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </FitList>
+      </div>
+    </div>
+  );
+}
+
+function AccountPanel(props: { account: Account }) {
+  const a = props.account;
+  return (
+    <dl className="account-grid wide">
+      <Row label="Day P&L" value={`${money(a.dayPnl)} · ${signed(a.dayR)}R`} tone={tone(a.dayPnl)} />
+      <Row label="Unrealized" value={money(a.unrealized)} tone={tone(a.unrealized)} />
+      <Row label="Realized" value={money(a.realized)} tone={tone(a.realized)} />
+      <Row label="Net liquidation" value={money(a.netLiq)} />
+      <Row label="Cash" value={money(a.cash)} />
+      <Row label="Buying power" value={money(a.buyingPower)} />
+      <Row label="Excess liquidity" value={money(a.excessLiquidity)} />
+      <Row label="1R" value={money(a.rDollars)} />
+    </dl>
+  );
+}
+
+/** Flatten and close-all stay one click away. On touch screens close-all needs a deliberate hold. */
+function Exits(props: {
+  symbol: string;
+  held: boolean;
+  any: boolean;
+  ready: boolean;
+  keys: Record<string, string>;
+  onFlatten: () => void;
+  onPanic: () => void;
+}) {
+  const [holding, setHolding] = useState(false);
+  const [armed, setArmed] = useState(false);
+  const timer = useRef<number | undefined>(undefined);
+  const coarse = () => window.matchMedia("(pointer: coarse)").matches;
+
+  function reset() {
+    window.clearTimeout(timer.current);
+    setHolding(false);
+    setArmed(false);
+  }
+
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+
+  return (
+    <div className="exits">
+      <button className="btn sell slim" disabled={!props.ready || !props.held} onClick={props.onFlatten} title={`Sell all ${props.symbol} and cancel its orders`}>
+        Flatten {props.symbol} {props.keys.flatten ? <kbd>{props.keys.flatten}</kbd> : null}
+      </button>
+      <button
+        className={`btn panic slim ${holding ? "holding" : ""}`}
+        disabled={!props.ready || !props.any}
+        title="Close every position and cancel every order"
+        onClick={() => {
+          if (!coarse()) props.onPanic();
+        }}
+        onPointerDown={() => {
+          if (!coarse()) return;
+          setHolding(true);
+          timer.current = window.setTimeout(() => setArmed(true), HOLD_MS);
+        }}
+        onPointerUp={() => {
+          if (armed) props.onPanic();
+          reset();
+        }}
+        onPointerLeave={reset}
+        onPointerCancel={reset}
+        onContextMenu={(event) => event.preventDefault()}
+      >
+        <span className="fill" />
+        <span>{armed ? "Release" : holding ? "Hold…" : "Close all"}</span>
+        {props.keys.panic ? <kbd>{props.keys.panic}</kbd> : null}
+      </button>
+    </div>
+  );
+}
+
+function Row(props: { label: string; value: string; tone?: string }) {
+  return (
+    <div>
+      <dt>{props.label}</dt>
+      <dd className={props.tone}>{props.value}</dd>
+    </div>
+  );
+}

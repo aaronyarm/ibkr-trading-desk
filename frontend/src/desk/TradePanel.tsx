@@ -1,0 +1,648 @@
+import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import { FitList } from "./fit";
+import type { Daily, Position, Preview, Quote, TrailMode, TrailState, WorkingOrder } from "./types";
+import { money, num, orderPrice, pct, px, signed, tone } from "./format";
+
+export type TrailConfig = { mode: TrailMode | "off"; length: number; mult: number; maKind: "ema" | "sma" };
+export type StopBasis = "lod" | "mid" | "l3";
+export type Entry = { kind: "market" | "orh1" | "orh5"; risk: "full" | "half"; basis: StopBasis };
+export type TradeTab = "entry" | "manage" | "trail" | "ticket";
+
+const ENTRY_KEY = "desk.entry.v1";
+const TAB_KEY = "desk.tradeTab.v1";
+export const DEFAULT_ENTRY: Entry = { kind: "market", risk: "full", basis: "lod" };
+
+const TRAIL_DEFAULTS: Record<TrailMode, { length: number; mult: number }> = {
+  chandelier: { length: 22, mult: 3 },
+  atr: { length: 14, mult: 2 },
+  ma: { length: 20, mult: 0 },
+};
+
+const BASIS_LABEL: Record<StopBasis, string> = {
+  lod: "Low of day − 1¢",
+  mid: "Half the day's range − 1¢",
+  l3: "3-day low − 1¢",
+};
+
+/** The hotkey action an entry setup stands for. ORH entries always size to 1R. */
+export function entryAction(entry: Entry): string {
+  if (entry.kind === "orh1") return "buy_orh_1";
+  if (entry.kind === "orh5") return "buy_orh_5";
+  return `buy_${entry.risk === "half" ? "50" : "100"}_${entry.basis}`;
+}
+
+export function loadEntry(): Entry {
+  try {
+    const saved = JSON.parse(window.localStorage.getItem(ENTRY_KEY) ?? "null");
+    if (!saved) return DEFAULT_ENTRY;
+    const kind = ["market", "orh1", "orh5"].includes(saved.kind) ? saved.kind : "market";
+    const risk = saved.risk === "half" ? "half" : "full";
+    const basis = ["lod", "mid", "l3"].includes(saved.basis) ? saved.basis : "lod";
+    return { kind, risk, basis };
+  } catch {
+    return DEFAULT_ENTRY;
+  }
+}
+
+export function saveEntry(entry: Entry): void {
+  try {
+    window.localStorage.setItem(ENTRY_KEY, JSON.stringify(entry));
+  } catch {
+    // A remembered setup is a convenience only.
+  }
+}
+
+function loadTab(): TradeTab {
+  try {
+    const saved = window.localStorage.getItem(TAB_KEY);
+    return saved === "manage" || saved === "trail" || saved === "ticket" ? saved : "entry";
+  } catch {
+    return "entry";
+  }
+}
+
+type Props = {
+  symbol: string;
+  quote: Quote | undefined;
+  position: Position | undefined;
+  orders: WorkingOrder[];
+  daily: Daily;
+  openingRange: { m1: number | null; m5: number | null };
+  trail: TrailState | undefined;
+  rDollars: number;
+  orhStop: StopBasis;
+  confirmOrders: boolean;
+  keys: Record<string, string>;
+  entry: Entry;
+  setEntry: (entry: Entry) => void;
+  entryPreview: Preview | null;
+  onEntry: () => void;
+  shares: string;
+  price: string;
+  side: "BUY" | "SELL";
+  orderType: "MKT" | "LMT" | "STP";
+  setShares: (value: string) => void;
+  setPrice: (value: string) => void;
+  setSide: (value: "BUY" | "SELL") => void;
+  setOrderType: (value: "MKT" | "LMT" | "STP") => void;
+  onAction: (action: string) => void;
+  onHover: (action: string | null) => void;
+  onManual: () => void;
+  onCancel: (id: string) => void;
+  onTrail: (config: TrailConfig) => void;
+  onOrhStop: (basis: StopBasis) => void;
+  preview: ReactNode;
+  ready: boolean;
+  locked: string;
+};
+
+const KeyContext = createContext<{
+  off: boolean;
+  locked: string;
+  keys: Record<string, string>;
+  onAction: (action: string) => void;
+  onHover: (action: string | null) => void;
+}>({ off: true, locked: "", keys: {}, onAction: () => {}, onHover: () => {} });
+
+type KeyProps = {
+  action: string;
+  // Entries stay off while the kill switch is on. Exits never do.
+  entry?: boolean;
+  label: string;
+  sub?: string;
+  kind?: string;
+  disabled?: boolean;
+  title?: string;
+};
+
+function Key(key: KeyProps) {
+  const desk = useContext(KeyContext);
+  const combo = desk.keys[key.action];
+  return (
+    <button
+      className={`key ${key.kind ?? ""}`}
+      title={key.entry && desk.locked ? desk.locked : key.title}
+      disabled={desk.off || key.disabled || (key.entry && Boolean(desk.locked))}
+      onClick={() => desk.onAction(key.action)}
+      onMouseEnter={() => desk.onHover(key.action)}
+      onMouseLeave={() => desk.onHover(null)}
+      onFocus={() => desk.onHover(key.action)}
+      onBlur={() => desk.onHover(null)}
+    >
+      <span className="key-label">{key.label}</span>
+      <span className="key-meta">
+        {key.sub ? <span className="key-sub">{key.sub}</span> : null}
+        {combo ? <kbd>{combo}</kbd> : null}
+      </span>
+    </button>
+  );
+}
+
+export function TradePanel(props: Props) {
+  const position = props.position;
+  const flat = !position;
+  const off = !props.ready;
+  const [tab, setTabState] = useState<TradeTab>(loadTab);
+  const setTab = (next: TradeTab) => {
+    setTabState(next);
+    try {
+      window.localStorage.setItem(TAB_KEY, next);
+    } catch {
+      // A remembered tab is a convenience only.
+    }
+  };
+
+  const quote = props.quote;
+  const stops: Record<StopBasis, number | null> = {
+    lod: quote && quote.low > 0 ? quote.low - 0.01 : null,
+    mid: quote && quote.low > 0 && quote.high > 0 ? (quote.high + quote.low) / 2 - 0.01 : null,
+    l3: props.daily.low3 ? props.daily.low3 - 0.01 : null,
+  };
+  const flags: ReactNode[] = [];
+  if (position?.belowEma10) flags.push(<span key="10" className="pill warn">&lt; 10 EMA</span>);
+  if (position?.belowEma20) flags.push(<span key="20" className="pill warn">&lt; 20 EMA</span>);
+  if (props.trail) flags.push(<span key="tr" className="pill orh" title={trailName(props.trail)}>Trailing</span>);
+
+  return (
+    <KeyContext.Provider value={{ off, locked: props.locked, keys: props.keys, onAction: props.onAction, onHover: props.onHover }}>
+      <aside className="trade" id="position-card" tabIndex={-1} aria-label="Trade">
+        <div className="preview-dock">{props.preview}</div>
+
+        <section className="pos-summary" aria-label={`${props.symbol} position`}>
+          <div className="pos-title">
+            <strong>{props.symbol}</strong>
+            <span className={flat ? "pill" : "pill long"}>{flat ? "Flat" : `Long ${position.qty.toLocaleString("en-US")}`}</span>
+            {flags}
+            {position ? (
+              position.stop == null ? (
+                <span className="pill bad" title="No protective stop is working for this position">No stop</span>
+              ) : (
+                <span className="protected" title={`Protective stop at ${px(position.stop)}`}>
+                  <Shield /> Protected
+                </span>
+              )
+            ) : null}
+          </div>
+          {position ? (
+            <>
+              <div className="pos-pnl">
+                <strong className={`num ${tone(position.openPnl)}`}>{signedMoney(position.openPnl)}</strong>
+                <span className={`num ${tone(position.openR)}`}>{signed(position.openR)}R</span>
+              </div>
+              <dl className="pos-grid">
+                <Fact label="Avg cost" value={px(position.avgCost)} />
+                <Fact label="Stop" value={px(position.stop)} tone="stopc" />
+                <Fact label="Open %" value={pct(position.openPnlPct)} tone={tone(position.openPnlPct)} />
+                <Fact label="Account" value={num(position.pctAccount, 1, "%")} />
+                <Fact label="Risk" value={position.riskR == null ? "—" : `${num(position.riskR, 2)}R`} title={money(position.riskDollars)} />
+              </dl>
+            </>
+          ) : (
+            <p className="pos-flat">No position. Plan an entry below.</p>
+          )}
+          <div className="context">
+            <span>ADR <b>{num(props.daily.adr, 1, "%")}</b></span>
+            <span>ATR <b>{px(props.daily.atr)}</b></span>
+            <span>RVOL <b>{num(quote?.rvol, 2, "×")}</b></span>
+            <span>Sprd <b>{quote ? px(quote.ask - quote.bid) : "—"}</b></span>
+            <span>3D low <b>{px(props.daily.low3)}</b></span>
+          </div>
+          {props.locked ? <div className="lock-note">Entries locked today. {props.locked}. Exits and stops still work.</div> : null}
+        </section>
+
+        <div className="trade-tabs" role="tablist" aria-label="Trade action">
+          {(
+            [
+              ["entry", "Entry"],
+              ["manage", "Manage"],
+              ["trail", "Trail"],
+              ["ticket", "Ticket"],
+            ] as [TradeTab, string][]
+          ).map(([item, label]) => (
+            <button key={item} role="tab" aria-selected={tab === item} className={tab === item ? "on" : ""} onClick={() => setTab(item)}>
+              {label}
+              {item === "manage" && props.orders.length ? <span className="count">{props.orders.length}</span> : null}
+              {item === "trail" && props.trail ? <span className="count on-dot" /> : null}
+            </button>
+          ))}
+        </div>
+
+        <div className="trade-body">
+          {tab === "entry" ? (
+            <EntryPanel
+              symbol={props.symbol}
+              entry={props.entry}
+              setEntry={props.setEntry}
+              preview={props.entryPreview}
+              rDollars={props.rDollars}
+              orhStop={props.orhStop}
+              onOrhStop={props.onOrhStop}
+              openingRange={props.openingRange}
+              stops={stops}
+              keys={props.keys}
+              confirmOrders={props.confirmOrders}
+              disabled={off || Boolean(props.locked)}
+              disabledWhy={off ? "Orders are off until the book syncs" : props.locked}
+              onEntry={props.onEntry}
+            />
+          ) : null}
+
+          {tab === "manage" ? (
+            <>
+              <Group
+                title="Move the stop"
+                aside={
+                  <button className="link" disabled={off || flat || !position?.stopOrderId} onClick={() => props.onAction("arm_move")}>
+                    Drag on chart
+                  </button>
+                }
+              >
+                <Key action="stop_lod" label="Low of day" sub={px(stops.lod)} kind="stop" disabled={flat} />
+                <Key action="stop_mid" label="Half range" sub={px(stops.mid)} kind="stop" disabled={flat} title="Half the day's range, one cent under" />
+                <Key action="stop_l3" label="3-day low" sub={px(stops.l3)} kind="stop" disabled={flat} title="Lowest low of the last three sessions, today included" />
+              </Group>
+              <Group title="Scale out">
+                <Key action="trim_20" label="20%" kind="sell" disabled={flat} />
+                <Key action="sell_33" label="33%" kind="sell" disabled={flat} />
+                <Key action="sell_50_last" label="50%" kind="sell" disabled={flat} />
+                <Key action="sell_70" label="70% + BE" kind="sell" disabled={flat} title="Sell 70%, stop the rest at cost" />
+                <Key action="sell_100" label="All" sub="bid" kind="sell" disabled={flat} />
+                <Key action="arm_trim" label="At click" sub="33%" disabled={flat} />
+              </Group>
+              <div className="working">
+                <div className="section-head">
+                  <span className="label">Working {props.symbol}</span>
+                  {props.orders.length ? (
+                    <button className="link" disabled={off} onClick={() => props.onAction("cancel")}>
+                      Cancel all {props.keys.cancel ? <kbd>{props.keys.cancel}</kbd> : null}
+                    </button>
+                  ) : null}
+                </div>
+                <FitList items={props.orders} rowHeight={30} empty={<p className="quiet">No working orders.</p>}>
+                  {(visible) => (
+                    <ul className="orders">
+                      {visible.map((order) => (
+                        <li key={order.id} className={order.active ? "" : "waiting"} title={order.active ? order.status : "Waits for its entry to fill"}>
+                          <span className={`side ${order.side === "BUY" ? "up" : "down"}`}>{order.side}</span>
+                          <span className="grow">
+                            <span className="num">{order.qty}</span> {order.type} <span className="num">{px(orderPrice(order))}</span>
+                            <span className="faint"> · {order.label || order.tif}</span>
+                          </span>
+                          <button className="x" onClick={() => props.onCancel(order.id)} disabled={off} aria-label={`Cancel ${order.side} ${order.qty} ${order.type}`}>
+                            ✕
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </FitList>
+              </div>
+            </>
+          ) : null}
+
+          {tab === "trail" ? <TrailPanel trail={props.trail} daily={props.daily} disabled={off || flat} onTrail={props.onTrail} /> : null}
+
+          {tab === "ticket" ? (
+            <>
+              <form
+                className="ticket"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  props.onManual();
+                }}
+              >
+                <select aria-label="Side" value={props.side} onChange={(event) => props.setSide(event.target.value as "BUY" | "SELL")}>
+                  <option>BUY</option>
+                  <option>SELL</option>
+                </select>
+                <input className="num" aria-label="Shares" inputMode="numeric" placeholder="Shares" value={props.shares} onChange={(event) => props.setShares(event.target.value)} />
+                <select aria-label="Order type" value={props.orderType} onChange={(event) => props.setOrderType(event.target.value as "MKT" | "LMT" | "STP")}>
+                  <option>LMT</option>
+                  <option>MKT</option>
+                  <option>STP</option>
+                </select>
+                <input
+                  className="num"
+                  aria-label="Price"
+                  inputMode="decimal"
+                  placeholder={props.orderType === "STP" ? "Trigger" : "Price"}
+                  disabled={props.orderType === "MKT"}
+                  value={props.price}
+                  onChange={(event) => props.setPrice(event.target.value)}
+                />
+                <button
+                  className={`btn ${props.side === "BUY" ? "buy" : "sell"}`}
+                  type="submit"
+                  disabled={off || (props.side === "BUY" && Boolean(props.locked))}
+                  title={props.side === "BUY" && props.locked ? props.locked : undefined}
+                >
+                  {props.side === "BUY" ? "Buy" : "Sell"} {props.shares || 0} {props.symbol} {props.orderType === "STP" ? "stop" : props.orderType.toLowerCase()}
+                </button>
+              </form>
+              <Group title="More keys">
+                <Key entry action="buy" label="Buy" sub="ask" kind="buy" />
+                <Key entry action="pyramid" label="Add" sub="ask" kind="buy" disabled={flat} />
+                <Key entry action="buy_10" label="$10" sub="$1 stop" kind="buy" />
+                <Key entry action="freeroll" label="Freeroll" kind="buy" disabled={flat} />
+                <Key entry action="test_open" label="Test open" />
+                <Key action="sell_50" label="50%" sub="bid" kind="sell" disabled={flat} />
+              </Group>
+            </>
+          ) : null}
+        </div>
+      </aside>
+    </KeyContext.Provider>
+  );
+}
+
+function EntryPanel(props: {
+  symbol: string;
+  entry: Entry;
+  setEntry: (entry: Entry) => void;
+  preview: Preview | null;
+  rDollars: number;
+  orhStop: StopBasis;
+  onOrhStop: (basis: StopBasis) => void;
+  openingRange: { m1: number | null; m5: number | null };
+  stops: Record<StopBasis, number | null>;
+  keys: Record<string, string>;
+  confirmOrders: boolean;
+  disabled: boolean;
+  disabledWhy: string;
+  onEntry: () => void;
+}) {
+  const { entry, setEntry } = props;
+  const orh = entry.kind !== "market";
+  const risk = orh ? "full" : entry.risk;
+  const basis = orh ? props.orhStop : entry.basis;
+  const action = entryAction(entry);
+  const combo = props.keys[action];
+  const p = props.preview;
+  const failed = p != null && !p.ok;
+  const budget = risk === "half" ? props.rDollars / 2 : props.rDollars;
+  const budgetR = risk === "half" ? 0.5 : 1;
+  const stop = p?.ok && p.stop != null ? p.stop : props.stops[basis];
+  const fill = p?.ok && p.riskR != null ? Math.min(100, Math.max(0, (p.riskR / budgetR) * 100)) : 0;
+  const orhLevel = entry.kind === "orh1" ? props.openingRange.m1 : entry.kind === "orh5" ? props.openingRange.m5 : null;
+
+  return (
+    <div className="entry">
+      <div className="entry-head">
+        <h2>Entry setup</h2>
+        <span className="faint">1R = {money(props.rDollars).replace(".00", "")}</span>
+      </div>
+
+      <label className="field-label" htmlFor="entry-kind">
+        Entry
+      </label>
+      <select id="entry-kind" value={entry.kind} onChange={(event) => setEntry({ ...entry, kind: event.target.value as Entry["kind"] })}>
+        <option value="market">Buy now at the ask</option>
+        <option value="orh1">Breakout over the 1-min opening range{props.openingRange.m1 ? ` (${px(props.openingRange.m1)})` : ""}</option>
+        <option value="orh5">Breakout over the 5-min opening range{props.openingRange.m5 ? ` (${px(props.openingRange.m5)})` : ""}</option>
+      </select>
+
+      <div className="field-line">
+        <span className="field-label">Risk</span>
+        <b className="num">{money(budget)}</b>
+      </div>
+      <div className="risk-toggle" role="group" aria-label="Risk budget">
+        {(["half", "full"] as const).map((item) => (
+          <button
+            key={item}
+            aria-pressed={risk === item}
+            className={risk === item ? "on" : ""}
+            disabled={orh && item === "half"}
+            title={orh && item === "half" ? "Opening range breakouts always size to 1R" : undefined}
+            onClick={() => setEntry({ ...entry, risk: item })}
+          >
+            {item === "half" ? "½R" : "1R"} <span className="num">{money(item === "half" ? props.rDollars / 2 : props.rDollars).replace(".00", "")}</span>
+          </button>
+        ))}
+      </div>
+
+      <label className="field-label" htmlFor="entry-stop">
+        Protective stop{orh ? " (saved for breakouts)" : ""}
+      </label>
+      <select
+        id="entry-stop"
+        value={basis}
+        onChange={(event) => {
+          const next = event.target.value as StopBasis;
+          if (orh) props.onOrhStop(next);
+          else setEntry({ ...entry, basis: next });
+        }}
+      >
+        {(["lod", "mid", "l3"] as StopBasis[]).map((item) => (
+          <option key={item} value={item}>
+            {BASIS_LABEL[item]}
+            {props.stops[item] != null ? `  ·  ${px(props.stops[item])}` : ""}
+          </option>
+        ))}
+      </select>
+
+      <div className="order-preview" aria-live="polite">
+        <div className="entry-head">
+          <h3>Order preview</h3>
+          <span className="faint">{orh ? `Buy stop over ${px(orhLevel)}` : "Buy limit at the ask"}</span>
+        </div>
+        {failed ? (
+          <p className="preview-error">{p.message}</p>
+        ) : (
+          <>
+            <div className="quantity">
+              <strong className="num">{p?.ok && p.shares != null ? p.shares.toLocaleString("en-US") : "—"}</strong>
+              <span>
+                shares of <b>{props.symbol}</b>
+              </span>
+            </div>
+            <dl className="preview-grid">
+              <div>
+                <dt>{orh ? "Trigger" : "Entry"}</dt>
+                <dd className="num">{px(p?.ok ? p.entry : null)}</dd>
+              </div>
+              <div>
+                <dt>Stop</dt>
+                <dd className="num stopc">{px(stop)}</dd>
+              </div>
+              <div>
+                <dt>Position value</dt>
+                <dd className="num">
+                  {money(p?.ok ? p.notional : null)}
+                  {p?.ok && p.pctAccount != null ? <span className="faint"> · {num(p.pctAccount, 1, "%")}</span> : null}
+                </dd>
+              </div>
+              <div>
+                <dt>Risk to stop</dt>
+                <dd className="num">
+                  {money(p?.ok ? p.risk : null)} <span className="r-chip">{num(p?.ok ? p.riskR : null, 2, "R")}</span>
+                </dd>
+              </div>
+              <div>
+                <dt title="Stop distance as a share of the average daily range">Stop / ADR</dt>
+                <dd className={`num ${p?.ok && p.stopAdr != null && p.stopAdr > 1 ? "down" : ""}`}>{num(p?.ok ? p.stopAdr : null, 2, "×")}</dd>
+              </div>
+            </dl>
+            <div className="risk-meter" title="Risk to the stop against the budget">
+              <span style={{ width: `${fill}%` }} />
+            </div>
+            {p?.ok && p.riskR != null && p.riskR < budgetR * 0.9 ? (
+              <p className="cap-note">Size capped by your position limits, so risk is under budget.</p>
+            ) : null}
+          </>
+        )}
+      </div>
+
+      {/* Pinned to the bottom of the panel, so the send button never scrolls out of reach. */}
+      <div className="entry-actions">
+      <button
+        className="btn buy entry-go"
+        disabled={props.disabled || failed}
+        title={props.disabled ? props.disabledWhy : failed ? p.message : undefined}
+        onClick={props.onEntry}
+      >
+        <span>
+          Buy {p?.ok && p.shares != null ? p.shares.toLocaleString("en-US") : ""} {props.symbol}
+        </span>
+        {combo ? <kbd>{combo}</kbd> : null}
+      </button>
+      <p className="entry-note">
+        {props.confirmOrders ? "Shows a confirm first. Turn that off in Settings." : "Sends on click. Size and stop come from the desk, as previewed."}
+      </p>
+      </div>
+    </div>
+  );
+}
+
+function Group(props: { title: string; children: ReactNode; aside?: ReactNode }) {
+  return (
+    <div className="key-group">
+      <div className="section-head" style={{ margin: 0 }}>
+        <span className="label">{props.title}</span>
+        {props.aside}
+      </div>
+      <div className="keys">{props.children}</div>
+    </div>
+  );
+}
+
+function Fact(props: { label: string; value: string; tone?: string; title?: string }) {
+  return (
+    <div title={props.title}>
+      <dt>{props.label}</dt>
+      <dd className={`num ${props.tone ?? ""}`}>{props.value}</dd>
+    </div>
+  );
+}
+
+function signedMoney(value: number): string {
+  return value > 0 ? `+${money(value)}` : money(value);
+}
+
+export function Shield() {
+  return (
+    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M12 3 5 6v6c0 4.4 3 7.6 7 9 4-1.4 7-4.6 7-9V6z" />
+      <path d="m9 12 2 2 4-4" />
+    </svg>
+  );
+}
+
+function trailName(trail: TrailState): string {
+  if (trail.mode === "chandelier") return `Chandelier ${trail.length}d · ${trail.mult}× ATR`;
+  if (trail.mode === "atr") return `${trail.mult}× ATR`;
+  return `${trail.length} ${trail.maKind.toUpperCase()}${trail.mult ? ` − ${trail.mult}× ATR` : ""}`;
+}
+
+function TrailPanel(props: { trail: TrailState | undefined; daily: Daily; disabled: boolean; onTrail: (config: TrailConfig) => void }) {
+  const [mode, setMode] = useState<TrailMode>(props.trail?.mode ?? "chandelier");
+  const [length, setLength] = useState(String(props.trail?.length ?? 22));
+  const [mult, setMult] = useState(String(props.trail?.mult ?? 3));
+  const [maKind, setMaKind] = useState<"ema" | "sma">(props.trail?.maKind ?? "ema");
+  const trailKey = props.trail ? `${props.trail.symbol}|${props.trail.mode}|${props.trail.length}|${props.trail.mult}|${props.trail.maKind}` : "";
+
+  // Follow the saved trail when the symbol or the saved settings change.
+  useEffect(() => {
+    if (!props.trail) return;
+    setMode(props.trail.mode);
+    setLength(String(props.trail.length));
+    setMult(String(props.trail.mult));
+    setMaKind(props.trail.maKind);
+  }, [trailKey]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  function pick(next: TrailMode) {
+    setMode(next);
+    setLength(String(TRAIL_DEFAULTS[next].length));
+    setMult(String(TRAIL_DEFAULTS[next].mult));
+  }
+
+  const level = props.trail?.level;
+  const explain =
+    mode === "chandelier"
+      ? "Highest high of the last N days, minus k × ATR."
+      : mode === "atr"
+        ? "Last price minus k × ATR."
+        : "A daily moving average, minus an optional ATR cushion.";
+  return (
+    <div className="trail">
+      <div className="seg wide" role="tablist" aria-label="Trail type">
+        {(["chandelier", "atr", "ma"] as TrailMode[]).map((item) => (
+          <button key={item} className={mode === item ? "on" : ""} onClick={() => pick(item)}>
+            {item === "chandelier" ? "Chandelier" : item === "atr" ? "ATR" : "Moving avg"}
+          </button>
+        ))}
+      </div>
+      <p className="quiet">{explain}</p>
+      <div className="trail-row">
+        {mode !== "atr" ? (
+          <label className="field">
+            <span>{mode === "ma" ? "Period" : "High of (days)"}</span>
+            <input className="num" inputMode="numeric" value={length} onChange={(event) => setLength(event.target.value)} />
+          </label>
+        ) : null}
+        <label className="field">
+          <span>{mode === "ma" ? "ATR cushion" : "ATR ×"}</span>
+          <input className="num" inputMode="decimal" value={mult} onChange={(event) => setMult(event.target.value)} />
+        </label>
+        {mode === "ma" ? (
+          <label className="field">
+            <span>Average</span>
+            <select value={maKind} onChange={(event) => setMaKind(event.target.value as "ema" | "sma")}>
+              <option value="ema">EMA</option>
+              <option value="sma">SMA</option>
+            </select>
+          </label>
+        ) : (
+          <div className="field">
+            <span>ATR 14</span>
+            <span className="num field-value">{px(props.daily.atr)}</span>
+          </div>
+        )}
+      </div>
+      <div className="trail-status">
+        {props.trail ? (
+          <span>
+            {trailName(props.trail)} · level <b>{px(level)}</b>
+            {level == null ? " · waiting on daily bars" : ""}
+          </span>
+        ) : (
+          <span>Raises the stop only. Never lowers it.</span>
+        )}
+      </div>
+      <div className="trail-actions">
+        {props.trail ? (
+          <button className="btn ghost" disabled={props.disabled} onClick={() => props.onTrail({ mode: "off", length: 0, mult: 0, maKind })}>
+            Turn off
+          </button>
+        ) : null}
+        <button
+          className="btn stop"
+          disabled={props.disabled}
+          onClick={() => props.onTrail({ mode, length: Number(length) || TRAIL_DEFAULTS[mode].length, mult: Number(mult), maKind })}
+        >
+          {props.trail ? "Update trail" : "Start trail"}
+        </button>
+      </div>
+      {props.disabled ? <p className="quiet">Needs an open position.</p> : null}
+    </div>
+  );
+}

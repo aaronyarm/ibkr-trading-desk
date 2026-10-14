@@ -215,6 +215,8 @@ export type Preview = {
   risk?: number | null;
   riskR?: number | null;
   stopAdr?: number | null;
+  entry?: number | null;
+  stop?: number | null;
 };
 
 export type Tick = {

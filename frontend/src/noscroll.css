@@ -1,8 +1,6 @@
 /* ===== No-scroll layout =====
    Every region fits its box. Lists page instead of scrolling (see desk/fit.tsx). */
-@media (min-width: 1001px) {
-  html, body, #root { height: 100%; overflow: hidden; }
-}
+html, body, #root { height: 100%; overflow: hidden; overscroll-behavior: none; }
 .rail, .lists, .table-wrap, .account { overflow: hidden; }
 .bottom > * { overflow: hidden; }
 
@@ -139,11 +137,6 @@ a.news-open:hover { color: var(--accent); }
 .account .exit .btn { min-height: 32px; justify-content: center; font-size: 12px; padding: 4px 6px; }
 .account .exit kbd { font-size: 9px; }
 
-/* Phones scroll; there is no room otherwise. */
-@media (max-width: 1000px) {
-  html, body, #root { overflow: auto; height: auto; }
-  .rail, .rail-body, .bottom > * { overflow: auto; }
-}
 
 /* Charts shrink with their box. Without min-width: 0 the canvas keeps the old width
    and slides under the order panel. */
@@ -267,117 +260,11 @@ dialog.wide { width: min(1240px, calc(100vw - 32px)); }
 .key-row { grid-template-columns: minmax(0, 1fr) 84px 18px; }
 .key-name { font-size: 11.5px; }
 
-/* ------------------------------------------------------------------ */
-/* Phone (portrait under 800px, or landscape under 500px tall).        */
-/* One screen, no page scroll: a slim top bar, the active tab filling  */
-/* the rest, and the tab bar at the bottom clear of the home bar.      */
-/* Last in the file so it wins over every rule above.                  */
-/* ------------------------------------------------------------------ */
-@media (max-width: 800px), (max-height: 500px) and (max-width: 1000px) {
-  html, body, #root { height: 100%; overflow: hidden; overscroll-behavior: none; }
-}
-.desk.phone {
-  height: 100dvh;
-  overflow: hidden;
-  grid-template-rows: auto auto minmax(0, 1fr) auto !important;
-  padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
-}
-.desk.phone .splitter, .desk.phone .layout-tools, .desk.phone .brand, .desk.phone .quote-strip .cell,
-.desk.phone .search-kbd, .desk.phone .status .ack-chip, .desk.phone .top > .icon-btn[aria-label="Keyboard shortcuts"] { display: none !important; }
-
-/* Top bar: mode, symbol, price, change, status dot, connect, settings. */
-.desk.phone .top {
-  flex-wrap: wrap; row-gap: 6px; column-gap: 8px; padding: 6px 10px; min-height: 0; height: auto;
-}
-.desk.phone .top > .spacer { display: none; }
-.desk.phone .symbol-search { flex: 1 1 110px; min-width: 96px; max-width: 160px; }
-.desk.phone .symbol-search input { font-size: 16px; height: 34px; }
-.desk.phone .quote-strip { display: flex; align-items: baseline; gap: 6px; flex: 0 1 auto; min-width: 0; }
-.desk.phone .quote-strip .last { font-size: 18px; }
-.desk.phone .quote-strip .chg { font-size: 12px; }
-.desk.phone .status { display: inline-flex !important; margin-left: auto; font-size: 0; gap: 0; }
-.desk.phone .status .dot { width: 9px; height: 9px; }
-.desk.phone .feed-pill { order: 10; flex-basis: 100%; max-width: none; font-size: 11px; }
-.desk.phone .lock-pill { order: 11; }
-.desk.phone .connect { order: 12; flex-basis: 100%; display: flex; gap: 8px; }
-.desk.phone .connect input { width: 72px; font-size: 16px; height: 36px; }
-.desk.phone .connect .btn { flex: 1; height: 36px; }
-.desk.phone .top > .btn.ghost { height: 30px; padding: 0 10px; font-size: 12px; }
-.desk.phone .top > .icon-btn { width: 34px; height: 34px; }
-.desk.phone input, .desk.phone select, .desk.phone textarea { font-size: 16px; }
-
-/* Timeframe chips, chart tab only. */
-.desk.phone .chips { display: none; gap: 6px; padding: 6px 10px; overflow-x: auto; }
-.desk.phone[data-tab="chart"] .chips { display: flex; }
-.desk.phone .chips button { padding: 5px 14px; font-size: 13px; }
-
-/* The middle row is whatever the tab shows, full height. */
-.desk.phone .main, .desk.phone .bottom {
-  grid-row: 3; display: none; min-height: 0; height: auto; overflow: hidden;
-}
-.desk.phone[data-tab="chart"] .main, .desk.phone[data-tab="position"] .main { display: grid; grid-template-columns: minmax(0, 1fr); }
-.desk.phone[data-tab="book"] .bottom, .desk.phone[data-tab="account"] .bottom { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
-
-/* Chart tab: one chart fills it. */
-.desk.phone[data-tab="chart"] .rail { display: none; }
-.desk.phone[data-tab="chart"] .charts { display: flex; height: 100%; }
-.desk.phone .pane-slot { flex: 1 1 auto !important; min-height: 0; min-width: 0; }
-.desk.phone .pane-head { flex-wrap: nowrap; overflow: hidden; gap: 6px; padding: 4px 8px; }
-.desk.phone .pane-head .legend { overflow: hidden; white-space: nowrap; min-width: 0; flex: 1 1 auto; font-size: 11px; }
-.desk.phone .pane-head [aria-label="Pop out chart"], .desk.phone .pane-head [aria-label="Maximize chart"] { display: none; }
-
-/* Order tab: the order panel fills it and scrolls inside. */
-.desk.phone[data-tab="position"] .charts { display: none; }
-.desk.phone[data-tab="position"] .rail { display: flex; flex-direction: column; min-height: 0; height: 100%; border-left: 0; overflow: hidden; }
-.desk.phone .rail-body { overflow-y: auto; -webkit-overflow-scrolling: touch; min-height: 0; flex: 1 1 auto; }
-.desk.phone .key { min-height: 44px; }
-
-/* Book tab: positions, orders, fills, tape, log. Account tab: the account panel. */
-.desk.phone .bottom > * { overflow: auto; -webkit-overflow-scrolling: touch; min-height: 0; }
-.desk.phone[data-tab="book"] .bottom > .lists, .desk.phone[data-tab="book"] .bottom > .account { display: none; }
-.desk.phone[data-tab="book"] .bottom > .table-wrap { display: flex; flex-direction: column; border-right: 0; }
-.desk.phone[data-tab="book"] .tabs { overflow-x: auto; flex: none; }
-.desk.phone[data-tab="account"] .bottom { grid-template-rows: minmax(0, 1fr) auto; }
-.desk.phone[data-tab="account"] .bottom > .table-wrap { display: none; }
-.desk.phone[data-tab="account"] .bottom > .lists { display: flex; flex-direction: column; }
-.desk.phone[data-tab="account"] .bottom > .account { border-top: 1px solid var(--line); }
-
-/* Tab bar, clear of the home indicator. */
-.desk.phone .tabbar {
-  display: grid; grid-row: 4; grid-template-columns: repeat(4, 1fr);
-  padding-bottom: env(safe-area-inset-bottom); border-top: 1px solid var(--line); background: var(--surface);
-}
-.desk.phone .tabbar button { padding: 10px 0 12px; font-size: 13px; font-weight: 500; }
-
 /* Dialogs fit the screen. */
-.desk.phone ~ dialog, dialog { max-height: calc(100dvh - 24px); }
+dialog { max-height: calc(100dvh - 24px); }
 @media (max-width: 800px) {
   dialog, dialog.wide { width: calc(100vw - 16px); max-width: none; margin: auto; }
   .key-grid { grid-template-columns: 1fr; }
 }
-.desk.phone .tabbar button { border: 0; background: transparent; color: var(--muted); text-transform: capitalize; border-radius: 0; }
-.desk.phone .tabbar button.on { color: var(--accent); box-shadow: inset 0 2px 0 var(--accent); }
-
-/* Landscape phone: every pixel of height goes to the chart. */
-@media (max-height: 500px) and (max-width: 1000px) {
-  .desk.phone .top { flex-wrap: nowrap; padding: 4px 10px; }
-  .desk.phone .connect { order: 0; flex-basis: auto; }
-  .desk.phone .connect .btn { flex: none; padding: 0 14px; }
-  .desk.phone .chips { padding: 4px 10px; }
-  .desk.phone .chips button { padding: 3px 12px; }
-  .desk.phone .tabbar button { padding: 7px 0 8px; }
-}
-/* Wide tables slide sideways inside their panel on a phone. */
-.desk.phone .tab-body { overflow: auto; -webkit-overflow-scrolling: touch; min-height: 0; flex: 1 1 auto; }
-.desk.phone .key.basis select { font-size: 16px; letter-spacing: -0.02em; text-overflow: ellipsis; }
-
-/* Phone chart header: the News and timeframe menus drop out of it, so it must not clip. */
-.desk.phone .pane-head { overflow: visible; position: relative; z-index: 20; }
-.desk.phone .pane-head .legend { display: none; }
-.desk.phone .pane-head .menu { width: min(260px, calc(100vw - 24px)); }
-.desk.phone .pane-head .menu button { padding: 12px 10px; font-size: 14px; }
-.desk.phone .pane-head .tf-menu { width: min(300px, calc(100vw - 24px)); }
-.desk.phone .pane-head .tf-presets button { padding: 10px 4px; }
-.desk.phone .chip-toggle { min-height: 30px; padding: 0 12px; }
 .chart-failed .plot-empty { display: grid; place-content: center; gap: 8px; text-align: center; padding: 16px; height: 100%; }
 .chart-failed p { margin: 0; max-width: 360px; }

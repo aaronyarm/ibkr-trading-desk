@@ -206,3 +206,19 @@ def test_news_redacts_a_key_that_slips_into_any_error():
     news = NewsService(sqlite3.connect(":memory:"), key=KEY)
     text = news._redact(f"boom https://x/?apiKey={KEY}&a=1 and {KEY}")
     assert KEY not in text and "apiKey=***" in text
+
+
+def test_entry_preview_carries_the_entry_and_stop_prices():
+    async def go():
+        from app.desk import Desk
+
+        desk = Desk()
+        await desk._set_symbol("SOUN")
+        reply = await desk.preview({"type": "preview", "kind": "order", "action": "buy_100_lod", "key": "entry:x"})
+        assert reply["ok"], reply
+        quote = desk.fake.book.quotes["SOUN"]
+        assert reply["entry"] == pytest.approx(quote.ask)
+        assert reply["stop"] == pytest.approx(round(quote.low - 0.01, 2))
+        assert reply["shares"] >= 1
+
+    _run(go())

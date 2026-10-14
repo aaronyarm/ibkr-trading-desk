@@ -10,10 +10,10 @@ export type Layout = {
   single: string;
   rail: number;
   dock: number;
-  lists: number;
-  account: number;
+  watch: number;
   railOpen: boolean;
   dockOpen: boolean;
+  watchOpen: boolean;
   // News markers per chart pane id. A pane missing here shows all.
   newsMode: Record<string, NewsMode>;
 };
@@ -23,24 +23,24 @@ export const DEFAULT_LAYOUT: Layout = {
   dir: "row",
   split: 0.44,
   single: "m",
-  rail: 356,
-  dock: 236,
-  lists: 470,
-  account: 270,
+  rail: 320,
+  dock: 232,
+  watch: 228,
   railOpen: true,
   dockOpen: true,
+  watchOpen: true,
   newsMode: {},
 };
 
 export const LIMITS = {
   split: [0.15, 0.85],
-  rail: [280, 620],
+  rail: [288, 560],
   dock: [120, 560],
-  lists: [280, 700],
-  account: [200, 560],
+  watch: [180, 420],
 } as const;
 
-const KEY = "desk.layout.v1";
+// v2: the workspace layout (watchlist column, trade panel, book under the charts).
+const KEY = "desk.layout.v2";
 
 export function clamp(value: number, [low, high]: readonly [number, number]): number {
   return Math.min(high, Math.max(low, value));

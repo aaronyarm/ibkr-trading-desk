@@ -939,12 +939,14 @@ def describe_plan(book: Book, plan: Plan) -> dict:
     quote = book.quotes.get(symbol)
     stats = book.stats.get(symbol)
     summary: dict = {"lines": lines, "shares": None, "notional": None, "pctAccount": None,
-                     "risk": None, "riskR": None, "stopAdr": None}
+                     "risk": None, "riskR": None, "stopAdr": None, "entry": None, "stop": None}
     buy = next((intent for intent in intents if intent.side == "BUY"), None)
     guard = next((intent for intent in intents if intent.side == "SELL" and intent.attach), None)
     if buy is not None:
         entry = buy.stop_price or buy.limit_price or (quote.ask if quote else 0)
         summary["shares"] = buy.qty
+        summary["entry"] = round(entry, 4) if entry else None
+        summary["stop"] = guard.stop_price if guard is not None else None
         summary["notional"] = round(buy.qty * entry, 2)
         summary["pctAccount"] = round(buy.qty * entry / net * 100, 2)
         if guard is not None and guard.stop_price is not None and entry > guard.stop_price:

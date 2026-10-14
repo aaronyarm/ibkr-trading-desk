@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { Desk } from "./desk/Desk";
 import "./styles.css";
 import "./noscroll.css";
+import "./workspace.css";
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

@@ -24,17 +24,18 @@ type Overlay = { key: string; label: string; color: string; calc: (bars: Bar[]) 
 export type Goto = { id: number; time: number } | null;
 
 const C = {
-  bg: "#0f131a",
-  text: "#8592a6",
-  grid: "rgba(31,38,50,0.7)",
-  border: "#1f2632",
-  up: "#2ebd85",
-  down: "#f0616d",
-  stop: "#e8b04a",
-  accent: "#6e9bff",
-  orh: "#a78bfa",
-  avg: "#8592a6",
-  line: "#a7b3c5",
+  // Matches the tokens in styles.css.
+  bg: "#141c28",
+  text: "#98a9bf",
+  grid: "rgba(36,49,68,0.6)",
+  border: "#243144",
+  up: "#4fc49d",
+  down: "#ef7f8c",
+  stop: "#e7bb73",
+  accent: "#8ab4ff",
+  orh: "#b39dff",
+  avg: "#98a9bf",
+  line: "#b4c2d6",
 };
 const DAILY = ["1 day", "1 week", "1 month"];
 // Daily bars are stamped at midnight UTC of their session date.
@@ -209,8 +210,8 @@ export function ChartPane(props: Props) {
       localization: { timeFormatter: (time: Time) => crossLabel(time, DAILY.includes(live.current.barSize)) },
       crosshair: {
         mode: CrosshairMode.Normal,
-        vertLine: { color: "#566174", labelBackgroundColor: "#2b3442" },
-        horzLine: { color: "#566174", labelBackgroundColor: "#2b3442" },
+        vertLine: { color: "#67788f", labelBackgroundColor: "#324257" },
+        horzLine: { color: "#67788f", labelBackgroundColor: "#324257" },
       },
     });
     const candles = chart.addCandlestickSeries({
@@ -337,7 +338,7 @@ export function ChartPane(props: Props) {
   const candle = (bar: Bar) => {
     const base = { time: bar.time as UTCTimestamp, open: bar.open, high: bar.high, low: bar.low, close: bar.close };
     if (!intraday || inSession(bar.time)) return base;
-    const tint = bar.close >= bar.open ? "rgba(46,189,133,0.32)" : "rgba(240,97,109,0.32)";
+    const tint = bar.close >= bar.open ? "rgba(79,196,157,0.32)" : "rgba(239,127,140,0.32)";
     return { ...base, color: tint, borderColor: tint, wickColor: tint };
   };
 
@@ -356,7 +357,7 @@ export function ChartPane(props: Props) {
       return;
     }
     const nextSig = `${props.symbol}|${props.barSize}|${props.range}|${props.bars[0]?.time}`;
-    const volumeColor = (bar: Bar) => (bar.close >= bar.open ? "rgba(46,189,133,0.35)" : "rgba(240,97,109,0.35)");
+    const volumeColor = (bar: Bar) => (bar.close >= bar.open ? "rgba(79,196,157,0.35)" : "rgba(239,127,140,0.35)");
     const grew = props.bars.length - shown.current;
     // The bar before the newest must be the one already drawn; if not, this is different data.
     const settled = props.bars[props.bars.length - 1 - Math.max(grew, 0) - 1];
