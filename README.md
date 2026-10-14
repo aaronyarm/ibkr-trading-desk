@@ -78,7 +78,7 @@ Logging never waits on the disk: an entry is appended in memory and a writer thr
 
 ## Speed
 
-Run `.\.venv\Scripts\python -m tools.bench_orders` from `backend` to time the order path. On this machine, with a file-backed store: p50 0.08 ms, p99 0.17 ms from request to the book change. The only deliberate wait is on a sell that replaces a resting stop: the desk waits for IB to confirm the old stop is cancelled (it stops waiting as soon as IB confirms, at most 0.4 s), so the old stop and the new sell can never both fill into a short.
+Run `.\.venv\Scripts\python -m tools.bench_orders` from `backend` to time the order path. On this machine, with a file-backed store: p50 0.08 ms, p99 0.17 ms from request to the book change. The only deliberate wait is on a sell that replaces a resting stop: the desk waits for IB to confirm the old stop is cancelled (it stops waiting as soon as IB confirms, at most 2 s). If IB has not confirmed by then, or the old stop filled while it was being cancelled, the sell is refused rather than sent, so the old stop and the new sell can never both fill into a short.
 
 ## Paper smoke test
 
