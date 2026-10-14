@@ -1,0 +1,208 @@
+"""Reconnect stays paper-only, replacement sells wait for confirmed cancels, news never leaks the key."""
+
+import asyncio
+from types import SimpleNamespace
+
+import httpx
+import pytest
+
+from app.book import Position, Quote
+from app.errors import DeskError
+from app.hotkeys import Intent, Plan
+from app.ib import client as ib_client
+from app.ib.client import IbBroker
+from app.news import NewsService
+from app.store import Store
+
+
+def _run(coro):
+    return asyncio.run(coro)
+
+
+class _Event:
+    def __init__(self):
+        self.handlers = []
+
+    def __iadd__(self, handler):
+        self.handlers.append(handler)
+        return self
+
+    def __isub__(self, handler):
+        self.handlers.remove(handler)
+        return self
+
+    def fire(self, *args):
+        for handler in list(self.handlers):
+            handler(*args)
+
+
+class _ReconnectIB:
+    def __init__(self, accounts):
+        self.accounts = accounts
+        self.connected = False
+
+    async def connectAsync(self, *args, **kwargs):
+        self.connected = True
+
+    def isConnected(self):
+        return self.connected
+
+    def disconnect(self):
+        self.connected = False
+
+    def managedAccounts(self):
+        return list(self.accounts)
+
+
+def _dropped_broker(accounts):
+    broker = IbBroker(Store(), lambda: None)
+    broker.ib = _ReconnectIB(accounts)
+    broker.want = True
+    broker._endpoint = ("127.0.0.1", 7497, 1)
+    return broker
+
+
+@pytest.mark.parametrize("accounts", [["U1234567"], ["DU1", "U1234567"], []])
+def test_reconnect_refuses_a_login_that_is_not_paper(monkeypatch, accounts):
+    monkeypatch.setattr(ib_client, "reconnect_delay", lambda attempt: 0)
+    broker = _dropped_broker(accounts)
+    _run(broker._reconnect())
+    assert broker.ready is False
+    assert broker.want is False
+    assert broker.ib.isConnected() is False
+    assert "not a paper account" in broker.book.note
+
+
+class _CancelIB:
+    """One resting 100-share stop. on_cancel decides what IB does with the cancel."""
+
+    def __init__(self, on_cancel):
+        self.orderStatusEvent = _Event()
+        self.placed = []
+        self.next_id = 500
+        self.on_cancel = on_cancel
+        self.stop = SimpleNamespace(
+            order=SimpleNamespace(orderId=7, action="SELL", orderType="STP"),
+            contract=SimpleNamespace(symbol="RKLB", secType="STK"),
+            orderStatus=SimpleNamespace(status="Submitted", filled=0),
+        )
+
+    def isConnected(self):
+        return True
+
+    def openTrades(self):
+        return [self.stop]
+
+    def cancelOrder(self, order):
+        self.stop.orderStatus.status = "PendingCancel"
+        self.on_cancel(self)
+
+    def placeOrder(self, contract, order):
+        self.next_id += 1
+        order.orderId = self.next_id
+        self.placed.append(order)
+        return SimpleNamespace(order=order, contract=contract, orderStatus=SimpleNamespace(status="PreSubmitted"))
+
+
+def _later(ib, status, filled=0):
+    def finish():
+        ib.stop.orderStatus.status = status
+        ib.stop.orderStatus.filled = filled
+        ib.orderStatusEvent.fire(ib.stop)
+
+    asyncio.get_running_loop().call_later(0.01, finish)
+
+
+def _sell_broker(on_cancel):
+    broker = IbBroker(Store(), lambda: None)
+    broker.ib = _CancelIB(on_cancel)
+    broker.ready = True
+    broker.book.symbol = "RKLB"
+    broker.book.quotes["RKLB"] = Quote(18.41, 18.43, 18.42, 18.3, 19, 17, 1000)
+    broker.book.positions["RKLB"] = Position("RKLB", 100, 17.8)
+    return broker
+
+
+def _sell_50():
+    return Plan(cancel="symbol", intents=[Intent("RKLB", "SELL", 50, "LMT", limit_price=18.41)])
+
+
+def test_unconfirmed_cancel_refuses_the_replacement_sell(monkeypatch):
+    monkeypatch.setattr(ib_client, "CANCEL_WAIT_SECONDS", 0.05)
+
+    async def go():
+        broker = _sell_broker(lambda ib: None)  # stays PendingCancel
+        with pytest.raises(DeskError, match="not confirmed"):
+            await broker.send(_sell_50())
+        assert broker.ib.placed == []
+
+    _run(go())
+
+
+def test_stop_that_fills_while_cancelling_blocks_the_sell():
+    async def go():
+        broker = _sell_broker(lambda ib: _later(ib, "Cancelled", filled=100))
+        with pytest.raises(DeskError, match="filled while it was being cancelled"):
+            await broker.send(_sell_50())
+        assert broker.ib.placed == []
+
+    _run(go())
+
+
+def test_sell_is_rechecked_against_the_long_after_the_wait():
+    async def go():
+        broker = _sell_broker(lambda ib: _later(ib, "Cancelled"))
+        broker.book.positions["RKLB"] = Position("RKLB", 30, 17.8)
+        with pytest.raises(DeskError, match="long is now 30"):
+            await broker.send(_sell_50())
+        assert broker.ib.placed == []
+
+    _run(go())
+
+
+def test_confirmed_cancel_sends_the_sell():
+    async def go():
+        broker = _sell_broker(lambda ib: _later(ib, "Cancelled"))
+        await broker.send(_sell_50())
+        assert [(o.action, o.totalQuantity) for o in broker.ib.placed] == [("SELL", 50)]
+
+    _run(go())
+
+
+KEY = "sk_live_SECRET123"
+
+
+@pytest.mark.parametrize("status", [429, 500])
+def test_news_errors_never_carry_the_key(status, caplog, tmp_path):
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        return httpx.Response(status, request=request)
+
+    async def go():
+        import sqlite3
+
+        news = NewsService(sqlite3.connect(tmp_path / "news.db"), key=KEY)
+        news._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        await news.refresh("NVDA", force=True)
+        await news.close()
+        return news
+
+    with caplog.at_level("DEBUG"):
+        news = _run(go())
+    assert news.error.startswith("News did not load.")
+    assert str(status) in news.error
+    assert KEY not in news.error
+    assert KEY not in news.payload("NVDA")["status"]
+    assert KEY not in caplog.text
+    assert KEY not in str(seen[0].url)
+    assert seen[0].headers["authorization"] == f"Bearer {KEY}"
+
+
+def test_news_redacts_a_key_that_slips_into_any_error():
+    import sqlite3
+
+    news = NewsService(sqlite3.connect(":memory:"), key=KEY)
+    text = news._redact(f"boom https://x/?apiKey={KEY}&a=1 and {KEY}")
+    assert KEY not in text and "apiKey=***" in text

@@ -11,6 +11,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import sqlite3
 import threading
 import time
@@ -174,15 +175,19 @@ class NewsService:
 
         if self._client is None:
             self._client = httpx.AsyncClient(timeout=20)
-        if params is None:
-            # next_url carries Massive's cursor in its query string. httpx would replace that
-            # query if params were passed, so the key is appended instead.
-            response = await self._client.get(f"{url}{'&' if '?' in url else '?'}apiKey={self.key}")
-        else:
-            response = await self._client.get(url, params={**params, "apiKey": self.key})
+        # The key goes in a header, never the URL, so no error, log line or status message
+        # can carry it. next_url keeps Massive's cursor in its query string, so it is sent as is.
+        headers = {"Authorization": f"Bearer {self.key}"}
+        try:
+            response = await self._client.get(url, params=params, headers=headers)
+        except httpx.HTTPError as exc:
+            raise RuntimeError(f"Massive could not be reached ({type(exc).__name__})") from None
         if response.status_code in {401, 403}:
             raise RuntimeError("Massive refused the key for news")
-        response.raise_for_status()
+        if response.status_code == 429:
+            raise RuntimeError("Massive is rate limiting news requests (HTTP 429)")
+        if response.status_code >= 400:
+            raise RuntimeError(f"Massive returned HTTP {response.status_code}")
         return response.json()
 
     async def _pull(self, symbol: str, after: int | None, before: int | None) -> tuple[list[Article], bool]:
@@ -233,9 +238,15 @@ class NewsService:
                 self.error = ""
                 return bool(fresh)
             except Exception as exc:
-                self.error = f"News did not load. {exc}"
-                log.warning("news for %s failed: %s", symbol, exc)
+                reason = self._redact(str(exc))
+                self.error = f"News did not load. {reason}"
+                log.warning("news for %s failed: %s", symbol, reason)
                 return False
+
+    def _redact(self, text: str) -> str:
+        """Belt and braces: strip the key from any text bound for a log or the page."""
+        text = re.sub(r"(?i)(apiKey=)[^&\s'\"]+", r"\1***", text)
+        return text.replace(self.key, "***") if self.key else text
 
     def payload(self, symbol: str) -> dict:
         since = int((datetime.now(timezone.utc) - timedelta(days=BACKFILL_DAYS)).timestamp())

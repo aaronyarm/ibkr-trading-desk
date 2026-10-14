@@ -28,6 +28,9 @@ DELAYED_CODES = {354, 10089, 10167}
 NO_DATA_CODES = {354, 10089, 10167, 10168, 10186}
 # A dead quote stream is reopened after this long without a price, during the regular session.
 REVIVE_SECONDS = 30
+# How long a replacement sell waits for IB to confirm the old orders are cancelled.
+# Usually far less; past this the sell is refused, never sent on hope.
+CANCEL_WAIT_SECONDS = 2.0
 
 
 def _num(value, fallback=None):
@@ -117,11 +120,11 @@ class IbBroker:
             self.ib.connectAsync(host, port, clientId=client_id, timeout=8, readonly=False),
             timeout=10,
         )
-        accounts = list(self.ib.managedAccounts())
-        live = [account for account in accounts if not is_paper_account(account)]
-        if not accounts or live:
+        try:
+            self._check_accounts()
+        except DeskError:
             self.ib.disconnect()
-            raise DeskError("That Gateway login is not a paper account. The desk only trades paper.")
+            raise
         self.want = True
         self._bind()
         await self.sync()
@@ -206,7 +209,17 @@ class IbBroker:
         self.ib.accountValueEvent += self._on_account_value
         self.ib.accountSummaryEvent += self._on_account_value
 
+    def _check_accounts(self) -> None:
+        """Every connection, first or reconnect, must be a paper login and nothing else."""
+        accounts = list(self.ib.managedAccounts())
+        live = [account for account in accounts if not is_paper_account(account)]
+        if not accounts or live:
+            self.ready = False
+            raise DeskError("That Gateway login is not a paper account. The desk only trades paper.")
+
     async def sync(self) -> None:
+        # Checked here too, so a reconnect or a restored link can never come back on a live login.
+        self._check_accounts()
         accounts = self.ib.managedAccounts()
         self.book.account_id = accounts[0] if accounts else ""
         self.book.positions.clear()
@@ -475,16 +488,16 @@ class IbBroker:
             self.ready = False
             raise DeskError("Orders are off until the book syncs")
         sells = any(intent.side == "SELL" and intent.order_type != "STP" for intent in plan.intents)
-        if plan.cancel == "all":
-            ids = self._cancel_working(None)
-            if plan.wait_cancel:
-                await self._wait_cancelled(ids, 0.4)
-        elif plan.cancel == "symbol":
-            symbol = plan.intents[0].symbol if plan.intents else self.book.symbol
-            ids = self._cancel_working(symbol)
+        if plan.cancel in {"all", "symbol"}:
+            symbol = None
+            if plan.cancel == "symbol":
+                symbol = plan.intents[0].symbol if plan.intents else self.book.symbol
+            trades = self._cancel_working(symbol)
             # An old stop must be gone before a new sell, or both can fill and leave a short.
-            if sells:
-                await self._wait_cancelled(ids, 0.4)
+            if sells or plan.wait_cancel:
+                await self._confirm_cancelled(trades, sells)
+                if sells:
+                    self._check_held(plan)
         for change in plan.modifies:
             self._modify(change)
         parent = 0
@@ -559,39 +572,72 @@ class IbBroker:
         self._take_trade(trade)
         return int(trade.order.orderId)
 
-    def _cancel_working(self, symbol: str | None) -> list[int]:
-        ids = []
+    def _cancel_working(self, symbol: str | None) -> list:
+        """Cancel every working order (for one symbol, or all). Returns the trades still on
+        their way out, including any already PendingCancel, so the caller can wait on them."""
+        trades = []
         for trade in list(self.ib.openTrades()):
             if symbol and trade.contract.symbol != symbol:
                 continue
-            if trade.orderStatus.status in DONE or trade.orderStatus.status == "PendingCancel":
+            status = trade.orderStatus.status
+            if status in DONE:
                 continue
-            self.ib.cancelOrder(trade.order)
-            ids.append(int(trade.order.orderId))
-        return ids
+            if status != "PendingCancel":
+                self.ib.cancelOrder(trade.order)
+            trades.append(trade)
+        return trades
 
-    async def _wait_cancelled(self, ids: list[int], timeout: float) -> None:
-        if not ids:
+    async def _confirm_cancelled(self, trades: list, sells: bool) -> None:
+        """Refuse the replacement unless IB confirmed every cancel and no old sell filled meanwhile."""
+        before = {id(trade): _filled(trade) for trade in trades}
+        if not await self._wait_cancelled(trades, CANCEL_WAIT_SECONDS):
+            raise DeskError(
+                "IB has not confirmed the old orders are cancelled, so nothing new was sent. "
+                "The old stop may already be gone: check the position is protected."
+            )
+        if not sells:
             return
-        pending = set(ids)
+        sold = [t for t in trades if t.order.action == "SELL" and _filled(t) > before[id(t)]]
+        if sold:
+            raise DeskError(
+                f"{sold[0].contract.symbol}: an old sell filled while it was being cancelled, "
+                "so the new sell was not sent. Check the position and try again."
+            )
+
+    def _check_held(self, plan: Plan) -> None:
+        """After the wait, the long may have changed. Sells must still fit inside it."""
+        selling: dict[str, int] = {}
+        for intent in plan.intents:
+            if intent.side == "SELL" and intent.order_type != "STP" and intent.qty >= 1:
+                selling[intent.symbol] = selling.get(intent.symbol, 0) + intent.qty
+        for symbol, qty in selling.items():
+            position = self.book.positions.get(symbol)
+            held = position.qty if position else 0
+            if qty > held:
+                raise DeskError(
+                    f"{symbol}: the long is now {held} shares, so the {qty}-share sell was not sent."
+                )
+
+    async def _wait_cancelled(self, trades: list, timeout: float) -> bool:
+        """True once every trade is done. IB updates each trade's status in place."""
+        if not trades:
+            return True
         loop = asyncio.get_running_loop()
         finished = loop.create_future()
 
         def check(_trade=None):
-            for order_id in list(pending):
-                trade = self._trades.get(order_id)
-                status = getattr(getattr(trade, "orderStatus", None), "status", "")
-                if status in DONE:
-                    pending.discard(order_id)
-            if not pending and not finished.done():
+            if all(t.orderStatus.status in DONE for t in trades) and not finished.done():
                 finished.set_result(True)
 
         self.ib.orderStatusEvent += check
         check()
         try:
             await asyncio.wait_for(finished, timeout)
+            return True
         except asyncio.TimeoutError:
+            pending = [int(t.order.orderId) for t in trades if t.orderStatus.status not in DONE]
             log.warning("cancel not confirmed for %s", sorted(pending))
+            return False
         finally:
             self.ib.orderStatusEvent -= check
 
@@ -956,12 +1002,27 @@ class IbBroker:
                     self._attempt = 0
                     self.on_change()
                     return
+                except DeskError as exc:
+                    # Not paper: stop for good instead of retrying into a live account.
+                    log.error("reconnect refused: %s", exc)
+                    self.want = False
+                    self.ready = False
+                    self.book.note = f"{exc} Reconnect stopped."
+                    self._emit("disconnect", "", "", status=str(exc))
+                    if self.ib.isConnected():
+                        self.ib.disconnect()
+                    self.on_change()
+                    return
                 except Exception as exc:
                     log.warning("reconnect attempt %s failed: %s", self._attempt, exc)
                     if self.ib.isConnected():
                         self.ib.disconnect()
         finally:
             self._reconnecting = False
+
+
+def _filled(trade) -> float:
+    return float(getattr(trade.orderStatus, "filled", 0) or 0)
 
 
 def _ib_bar(bar) -> Bar:
