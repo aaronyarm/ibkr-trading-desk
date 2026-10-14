@@ -18,6 +18,15 @@ import { BAR_SIZES, RANGES, type AuditEntry, type DeskState, type Pane, type Eve
 
 // The page and the API share a host. On this PC that is 127.0.0.1. Over Tailscale it is this PC's 100.x address.
 const DESK = import.meta.env.VITE_DESK ?? `${location.hostname}:8787`;
+
+// crypto.randomUUID exists only on https or localhost. The phone opens the desk over plain http on the tailnet.
+function messageId(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
 const NO_BARS: Pane["bars"] = [];
 const TOAST_MS = 4000;
 const ARM = new Set(["arm_trim", "arm_move"]);
@@ -216,7 +225,7 @@ export function Desk(props: { popout?: string }) {
       onRefused?.();
       return;
     }
-    const id = crypto.randomUUID();
+    const id = messageId();
     if (onRefused) refused.current.set(id, onRefused);
     setPending((items) => [...items, { id, label }]);
     ws.send(JSON.stringify({ ...payload, id }));

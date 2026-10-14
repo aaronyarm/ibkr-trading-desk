@@ -160,6 +160,21 @@ async def desk_error(_request, exc: DeskError):
     return JSONResponse({"ok": False, "message": exc.message}, status_code=400)
 
 
+class _Page(StaticFiles):
+    """The page must never be cached, or a phone keeps one that names a bundle a rebuild deleted.
+
+    Bundles carry a content hash in their name, so they can be cached for good.
+    """
+
+    async def get_response(self, path, scope):
+        response = await super().get_response(path, scope)
+        if path.replace("\\", "/").startswith("assets/"):
+            response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        else:
+            response.headers["Cache-Control"] = "no-cache"
+        return response
+
+
 _PAGE = Path(__file__).resolve().parent.parent.parent / "frontend" / "dist"
 if _PAGE.is_dir():
-    app.mount("/", StaticFiles(directory=_PAGE, html=True), name="desk")
+    app.mount("/", _Page(directory=_PAGE, html=True), name="desk")
