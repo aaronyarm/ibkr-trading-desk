@@ -103,3 +103,18 @@ def test_pinned_panes_keep_their_symbol_when_the_desk_switches():
         assert desk.store.pane_links()["d"] == ""
 
     asyncio.run(go())
+
+
+def test_anchored_vwap_drawings():
+    import pytest
+    from app.errors import DeskError
+
+    async def go():
+        desk = Desk()
+        for index in range(5):
+            await desk.control({"type": "drawing", "op": "add", "kind": "avwap", "t1": 1700000000 + index, "p1": 10})
+        assert sum(1 for item in desk.state()["drawings"] if item["kind"] == "avwap") == 5
+        with pytest.raises(DeskError, match="At most 5"):
+            await desk.control({"type": "drawing", "op": "add", "kind": "avwap", "t1": 1700000100, "p1": 10})
+
+    asyncio.run(go())

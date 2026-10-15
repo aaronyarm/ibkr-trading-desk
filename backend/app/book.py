@@ -867,6 +867,8 @@ def levels(book: Book, symbol: str) -> dict:
         "pmHigh": pm[0] if pm else None,
         "pmLow": pm[1] if pm else None,
         "high52w": stats.high_52w if stats else None,
+        "dayHigh": quote.high if quote and quote.high > 0 else None,
+        "dayLow": quote.low if quote and quote.low > 0 else None,
     }
 
 

@@ -11,7 +11,7 @@ import {
   type Time,
   type UTCTimestamp,
 } from "lightweight-charts";
-import { ema, sma, volumeSma, vwap } from "./indicators";
+import { anchoredVwap, donchian, ema, keltner, sma, volumeSma, vwap } from "./indicators";
 import { LinkChip, OverlayMenu, RS_COLOR, rsLeads, rsLine, tradeMarkers, type OverlayKey } from "./chartExtras";
 import { SENTIMENT_COLOR, barDays, bucketNews, bucketTone, matchBar, newsTime, type Bucket } from "./news";
 import type { Bar, ChartMark, Drawing, Levels, NewsBrief, NewsDetail, PriceAlert, WorkingOrder } from "./types";
@@ -39,6 +39,9 @@ const C = {
   line: "#b4c2d6",
   volMa: "#f2d24b",
   alert: "#c792ea",
+  avwap: "#ff9f43",
+  channel: "rgba(152, 169, 191, 0.55)",
+  keltner: "rgba(90, 200, 190, 0.6)",
   level: "#7f91a8",
   high52: "#d7e0ec",
 };
@@ -116,7 +119,7 @@ type Props = {
   maximized: boolean;
   popout?: boolean;
   onPopOut?: () => void;
-  armed: "trim" | "move" | "trend" | "alert" | null;
+  armed: "trim" | "move" | "trend" | "alert" | "avwap" | null;
   drawings: Drawing[];
   onDrawing: (message: Record<string, unknown>) => void;
   onArmTrend: () => void;
@@ -144,6 +147,7 @@ type Props = {
   link: string;
   onLink: (link: string) => void;
   onArmAlert: () => void;
+  onArmAvwap: () => void;
   onAlertClick: (price: number) => void;
   onAlertDelete: (id: number) => void;
 };
@@ -165,6 +169,8 @@ export function ChartPane(props: Props) {
   const volumeRef = useRef<ISeriesApi<"Histogram"> | null>(null);
   const volMaRef = useRef<ISeriesApi<"Line"> | null>(null);
   const rsRef = useRef<ISeriesApi<"Line"> | null>(null);
+  const bandRef = useRef<Map<string, ISeriesApi<"Line">>>(new Map());
+  const avwapSeries = useRef<Map<string, ISeriesApi<"Line">>>(new Map());
   const [autoOff, setAutoOff] = useState(false);
   const [measure, setMeasure] = useState<{ a: MeasurePoint; b: MeasurePoint } | null>(null);
   const measuring = useRef(false);
@@ -273,6 +279,15 @@ export function ChartPane(props: Props) {
       crosshairMarkerVisible: false,
     });
     // A narrow band just above the volume, so the line reads as a trend without covering the candles.
+    const band = (key: string, color: string) =>
+      bandRef.current.set(
+        key,
+        chart.addLineSeries({ color, lineWidth: 1, lineStyle: LineStyle.Dashed, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false }),
+      );
+    band("dcU", C.channel);
+    band("dcL", C.channel);
+    band("kcU", C.keltner);
+    band("kcL", C.keltner);
     chart.priceScale("rs").applyOptions({ scaleMargins: { top: 0.7, bottom: 0.17 }, visible: false });
     overlayRef.current = new Map(
       overlays.map((overlay) => [
@@ -358,6 +373,12 @@ export function ChartPane(props: Props) {
         live.current.onDisarm();
         return;
       }
+      if (live.current.armed === "avwap" && typeof param.time === "number") {
+        const bar = param.seriesData.get(candles) as { close?: number } | undefined;
+        if (bar?.close) live.current.onDrawing({ op: "add", kind: "avwap", barSize: live.current.barSize, t1: param.time, p1: bar.close });
+        live.current.onDisarm();
+        return;
+      }
       if (live.current.armed || typeof param.time !== "number") return;
       const bucket = live.current.buckets.get(param.time);
       if (bucket) live.current.onNewsOpen(bucket, `${bucket.items.length} on ${live.current.barLabel(bucket.time)}`);
@@ -379,6 +400,8 @@ export function ChartPane(props: Props) {
       volumeRef.current = null;
       volMaRef.current = null;
       rsRef.current = null;
+      bandRef.current.clear();
+      avwapSeries.current.clear();
       overlayRef.current.clear();
       lines.current.clear();
     };
@@ -399,6 +422,45 @@ export function ChartPane(props: Props) {
     rs.setData(rsPoints.map((point) => ({ time: point.time as UTCTimestamp, value: point.value })));
     rs.setMarkers(rsDots.map((time) => ({ time: time as UTCTimestamp, position: "inBar" as const, shape: "circle" as const, color: RS_COLOR, size: 0.5 })));
   }, [rsPoints, rsDots, props.barSize]);
+
+  const showDonchian = props.overlays.includes("donchian");
+  const showKeltner = props.overlays.includes("keltner");
+  const channels = useMemo(
+    () => ({ dc: showDonchian ? donchian(props.bars, 20) : null, kc: showKeltner ? keltner(props.bars) : null }),
+    [props.bars, showDonchian, showKeltner],
+  );
+  useEffect(() => {
+    const put = (key: string, points: { time: number; value: number }[] | undefined) =>
+      bandRef.current.get(key)?.setData((points ?? []).map((point) => ({ time: point.time as UTCTimestamp, value: point.value })));
+    put("dcU", channels.dc?.upper);
+    put("dcL", channels.dc?.lower);
+    put("kcU", channels.kc?.upper);
+    put("kcL", channels.kc?.lower);
+  }, [channels, props.barSize]);
+
+  // Anchored VWAPs: one line per anchor, on every timeframe.
+  const anchors = props.drawings.filter((item) => item.kind === "avwap" && item.t1 != null);
+  const anchorKey = anchors.map((item) => `${item.id}:${item.t1}`).join("|");
+  useEffect(() => {
+    const chart = chartRef.current;
+    if (!chart) return;
+    const wanted = new Set(anchors.map((item) => item.id));
+    for (const [id, series] of avwapSeries.current) {
+      if (!wanted.has(id)) {
+        chart.removeSeries(series);
+        avwapSeries.current.delete(id);
+      }
+    }
+    for (const item of anchors) {
+      let series = avwapSeries.current.get(item.id);
+      if (!series) {
+        series = chart.addLineSeries({ color: C.avwap, lineWidth: 2, priceLineVisible: false, lastValueVisible: true, crosshairMarkerVisible: false, title: "AVWAP" });
+        avwapSeries.current.set(item.id, series);
+      }
+      // A daily anchor is stamped at midnight UTC, so an intraday chart starts at that day's first bar.
+      series.setData(anchoredVwap(props.bars, item.t1 as number).map((point) => ({ time: point.time as UTCTimestamp, value: point.value })));
+    }
+  }, [anchorKey, props.bars, props.barSize]); // eslint-disable-line react-hooks/exhaustive-deps
   const volAvgAt = useMemo(() => new Map(volAvg.map((point) => [point.time, point.value])), [volAvg]);
 
   // Pre- and post-market bars draw dimmed so the regular session stands out.
@@ -570,6 +632,7 @@ export function ChartPane(props: Props) {
         level("pml", lv.pmLow, "PML", C.stop);
       }
       if (on("h52")) level("h52", lv.high52w, "52w H", C.high52, LineStyle.LargeDashed);
+      if (intraday && on("mid") && lv.dayHigh && lv.dayLow) level("mid", (lv.dayHigh + lv.dayLow) / 2, "Mid", C.line, LineStyle.SparseDotted);
     }
   }, [orderKey, props.avgCost, props.barSize, orh1, orh5, props.trailLevel, drawingKey, heldTick, levelKey, props.overlays, alertKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -680,6 +743,23 @@ export function ChartPane(props: Props) {
     return best ? { id: best.id, price: best.price } : null;
   }
 
+  function hitAvwap(event: React.MouseEvent): string | null {
+    const plot = plotRef.current;
+    const chart = chartRef.current;
+    if (!plot || !chart) return null;
+    const box = plot.getBoundingClientRect();
+    const x = event.clientX - box.left;
+    const y = event.clientY - box.top;
+    const time = chart.timeScale().coordinateToTime(x);
+    if (time == null) return null;
+    for (const [id, series] of avwapSeries.current) {
+      const point = series.data().find((item) => item.time === time) as { value?: number } | undefined;
+      const lineY = point?.value != null ? series.priceToCoordinate(point.value) : null;
+      if (lineY != null && Math.abs(lineY - y) <= 6) return id;
+    }
+    return null;
+  }
+
   function hitTrend(event: React.MouseEvent): string | null {
     const plot = plotRef.current;
     const chart = chartRef.current;
@@ -716,7 +796,12 @@ export function ChartPane(props: Props) {
       return;
     }
     const trend = hitTrend(event);
-    if (trend) props.onDrawing({ op: "delete", id: trend });
+    if (trend) {
+      props.onDrawing({ op: "delete", id: trend });
+      return;
+    }
+    const anchor = hitAvwap(event);
+    if (anchor) props.onDrawing({ op: "delete", id: anchor });
   }
 
   function measurePoint(event: React.PointerEvent): MeasurePoint | null {
@@ -897,6 +982,16 @@ export function ChartPane(props: Props) {
         >
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             <path d="M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5" />
+          </svg>
+        </button>
+        <button
+          className={`icon-btn sm ${props.armed === "avwap" && props.focused ? "on" : ""}`}
+          onClick={props.onArmAvwap}
+          title="Anchored VWAP: click the bar to anchor it (e.g. the gap day). Double-click the line to remove it."
+          aria-label="Anchor a VWAP"
+        >
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M12 5a2 2 0 1 0 0-.01M12 7v14M5 12H3a9 9 0 0 0 18 0h-2" />
           </svg>
         </button>
         <button

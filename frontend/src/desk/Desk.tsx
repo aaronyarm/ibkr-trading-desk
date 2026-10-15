@@ -59,7 +59,7 @@ export function Desk(props: { popout?: string }) {
   const [drawer, setDrawer] = useState(false);
   const [entry, setEntryState] = useState<Entry>(loadEntry);
   const [entryPreview, setEntryPreview] = useState<Preview | null>(null);
-  const [armed, setArmed] = useState<"trim" | "move" | "trend" | "alert" | null>(null);
+  const [armed, setArmed] = useState<"trim" | "move" | "trend" | "alert" | "avwap" | null>(null);
   const [command, setCommand] = useState<Command | null>(null);
   const [shares, setShares] = useState("100");
   const [price, setPrice] = useState("");
@@ -521,6 +521,10 @@ export function Desk(props: { popout?: string }) {
         overlays={layout.overlays}
         onOverlays={(next) => setLayout((current) => ({ ...current, overlays: next }))}
         alerts={state.alerts ?? []}
+        onArmAvwap={() => {
+          setFocused(pane.id);
+          setArmed((current) => (current === "avwap" ? null : "avwap"));
+        }}
         onArmAlert={() => {
           setFocused(pane.id);
           setArmed((current) => (current === "alert" ? null : "alert"));

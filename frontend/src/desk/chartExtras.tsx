@@ -3,7 +3,7 @@ import type { SeriesMarker, Time, UTCTimestamp } from "lightweight-charts";
 import type { Bar, ChartMark } from "./types";
 
 // Chart extras the trader can switch on and off for every chart at once.
-export type OverlayKey = "prev" | "open" | "pm" | "h52" | "rs" | "trades";
+export type OverlayKey = "prev" | "open" | "pm" | "h52" | "rs" | "trades" | "mid" | "donchian" | "keltner";
 export const OVERLAYS: { key: OverlayKey; label: string; hint: string }[] = [
   { key: "trades", label: "My trades", hint: "Fill arrows and stop placements" },
   { key: "rs", label: "RS line vs SPY", hint: "Daily · dot = RS high before price" },
@@ -11,6 +11,9 @@ export const OVERLAYS: { key: OverlayKey; label: string; hint: string }[] = [
   { key: "open", label: "Today's open", hint: "Intraday" },
   { key: "pm", label: "Premarket H / L", hint: "Intraday" },
   { key: "h52", label: "52-week high", hint: "All charts" },
+  { key: "mid", label: "Day midpoint", hint: "Intraday · half the day's range" },
+  { key: "donchian", label: "Donchian 20", hint: "Highest high / lowest low, 20 bars" },
+  { key: "keltner", label: "Keltner bands", hint: "20 EMA ± 2 ATR(10)" },
 ];
 export const DEFAULT_OVERLAYS: OverlayKey[] = ["trades", "rs", "prev", "open", "pm", "h52"];
 

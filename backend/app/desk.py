@@ -692,6 +692,13 @@ class Desk:
                     "t1": t1, "p1": round_px(_positive(msg.get("p1"))), "t2": t2, "p2": round_px(_positive(msg.get("p2")))}
             if item["t1"] > item["t2"]:
                 item["t1"], item["t2"], item["p1"], item["p2"] = item["t2"], item["t1"], item["p2"], item["p1"]
+        elif kind == "avwap":
+            # Anchored VWAP from the bar at t1; p1 is that bar's close, for the label.
+            if sum(1 for entry in items if entry["kind"] == "avwap") >= 5:
+                raise DeskError("At most 5 anchored VWAPs per symbol")
+            item = {"id": _drawing_id(), "symbol": symbol, "kind": "avwap", "barSize": str(msg.get("barSize", "")),
+                    "t1": int(_number(msg.get("t1"), "Anchor time looks wrong")), "p1": round_px(_positive(msg.get("p1"))),
+                    "t2": None, "p2": None}
         else:
             raise DeskError("Unknown line")
         items.append(item)

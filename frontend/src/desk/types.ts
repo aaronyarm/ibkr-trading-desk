@@ -39,6 +39,8 @@ export type Levels = {
   pmHigh: number | null;
   pmLow: number | null;
   high52w: number | null;
+  dayHigh?: number | null;
+  dayLow?: number | null;
 };
 
 export type ChartMark = { t: number; kind: "fill" | "stop"; side?: string; qty?: number; price: number; label: string };
@@ -176,7 +178,7 @@ export type DeskState = {
 export type Drawing = {
   id: string;
   symbol: string;
-  kind: "h" | "trend";
+  kind: "h" | "trend" | "avwap";
   barSize: string;
   t1: number | null;
   p1: number;
