@@ -389,7 +389,8 @@ export function ChartPane(props: Props) {
     [overlays, props.bars],
   );
   const volAvg = useMemo(() => volumeSma(props.bars, VOL_MA), [props.bars]);
-  const showRs = props.barSize === "1 day" && props.overlays.includes("rs");
+  // RS of the benchmark against itself is a flat line.
+  const showRs = props.barSize === "1 day" && props.overlays.includes("rs") && props.symbol !== "SPY";
   const rsPoints = useMemo(() => (showRs ? rsLine(props.bars, props.benchmark) : []), [showRs, props.bars, props.benchmark]);
   const rsDots = useMemo(() => rsLeads(props.bars, rsPoints), [props.bars, rsPoints]);
   useEffect(() => {
