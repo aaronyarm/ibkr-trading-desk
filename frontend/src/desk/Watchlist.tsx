@@ -10,7 +10,10 @@ const NEW_LIST = "__new__";
 // Markets feeds the market strip; Main is where the desk lands. Both can be cleared, never deleted.
 const PROTECTED = new Set(["Markets", "Main"]);
 const ARM_MS = 3000;
-const ROW = 46;
+// Row height grows by one line for every 3 metrics after the first 3.
+const ROW_BASE = 46;
+const LINE = 14;
+const PER_LINE = 3;
 const BY_KEY = new Map(COLUMNS.map((column) => [column.key, column]));
 const HEATS: { key: HeatKey; label: string }[] = [
   { key: "change", label: "Today's change" },
@@ -35,6 +38,9 @@ export function Watchlist(props: Props) {
   const [prefs, setPrefs] = useState<WatchPrefs>(loadPrefs);
   useEffect(() => savePrefs(prefs), [prefs]);
   const metaCols = prefs.cols.filter((key) => key !== "changePct");
+  const metaLines: ColumnKey[][] = [];
+  for (let index = 0; index < metaCols.length; index += PER_LINE) metaLines.push(metaCols.slice(index, index + PER_LINE));
+  const rowHeight = ROW_BASE + Math.max(0, metaLines.length - 1) * LINE;
   const sorts: { key: SortKey; label: string; title: string }[] = [
     { key: "symbol", label: "A–Z", title: "Sort by symbol" },
     { key: "changePct", label: "Chg", title: "Sort by today's change" },
@@ -168,14 +174,14 @@ export function Watchlist(props: Props) {
           </button>
         ))}
       </div>
-      <FitList items={rows} rowHeight={ROW} resetKey={shownList} className="watch-rows" empty={<p className="empty">Empty list. Add a symbol above.</p>}>
+      <FitList items={rows} rowHeight={rowHeight} resetKey={shownList} className="watch-rows" empty={<p className="empty">Empty list. Add a symbol above.</p>}>
         {(visible) => (
           <ul className="watch-list">
             {visible.map(({ symbol, quote }) => {
               const live = quote && quote.last > 0;
               const orders = openBySymbol.get(symbol);
               return (
-                <li key={symbol} className={symbol === props.state.symbol ? "active" : ""} style={{ ["--heat" as string]: heatColor(quote, prefs.heat) }}>
+                <li key={symbol} className={symbol === props.state.symbol ? "active" : ""} style={{ ["--heat" as string]: heatColor(quote, prefs.heat), ["--row-h" as string]: `${rowHeight}px` }}>
                   <button className="watch-row" onClick={() => props.onSymbol(symbol)}>
                     <span className="watch-sym">
                       <b>{symbol}</b>
@@ -185,14 +191,16 @@ export function Watchlist(props: Props) {
                     </span>
                     <span className="num watch-last">{live ? px(quote.last) : "—"}</span>
                     <span className="watch-meta" title={metaCols.map((key) => `${BY_KEY.get(key)!.title}: ${BY_KEY.get(key)!.show(quote)}`).join("\n")}>
-                      {metaCols.length
-                        ? metaCols.map((key, index) => (
+                      {metaLines.map((line, lineIndex) => (
+                        <span key={lineIndex} className="watch-meta-line">
+                          {line.map((key, index) => (
                             <span key={key} className={key === "rvol" && quote?.rvol != null && quote.rvol >= 1.5 ? "hot" : ""}>
                               {index ? " · " : ""}
                               {BY_KEY.get(key)!.label} {BY_KEY.get(key)!.show(quote)}
                             </span>
-                          ))
-                        : null}
+                          ))}
+                        </span>
+                      ))}
                     </span>
                     <span className={`num watch-chg ${tone(quote?.changePct)}`}>{live ? pct(quote.changePct) : "—"}</span>
                   </button>

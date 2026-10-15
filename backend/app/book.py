@@ -881,7 +881,7 @@ def _positions(book: Book) -> list[dict]:
     rows = []
     for position in book.positions.values():
         quote = book.quotes.get(position.symbol)
-        last = quote.last if quote else position.avg
+        last = quote.last if quote and quote.last > 0 else position.avg
         stop = _primary_stop(book, position.symbol)
         rows.append(_position_dict(book, position, last, stop))
     return rows
@@ -926,7 +926,8 @@ def _account(book: Book) -> dict:
     unrealized = 0.0
     for position in book.positions.values():
         quote = book.quotes.get(position.symbol)
-        last = quote.last if quote else position.avg
+        # No price yet (just after a connect): count the position at cost, not at zero.
+        last = quote.last if quote and quote.last > 0 else position.avg
         gross += position.qty * last
         unrealized += (last - position.avg) * position.qty
     if book.unreal_override is not None:

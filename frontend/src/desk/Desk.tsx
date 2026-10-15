@@ -772,7 +772,14 @@ export function Desk(props: { popout?: string }) {
                 onApply={(saved) => {
                   setLayout({ ...DEFAULT_LAYOUT, ...saved.layout });
                   for (const pane of saved.panes) {
-                    control({ type: "pane", paneId: pane.id, barSize: pane.barSize, range: pane.range, ext: pane.ext });
+                    control({
+                      type: "pane",
+                      paneId: pane.id,
+                      barSize: pane.barSize,
+                      range: pane.range,
+                      ext: pane.ext,
+                      ...(pane.link === undefined ? {} : { link: pane.link }),
+                    });
                   }
                   notify(`Layout "${saved.name}" applied`, "ok");
                 }}

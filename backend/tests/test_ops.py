@@ -293,3 +293,41 @@ def test_ep_refresh_needs_the_feed(monkeypatch):
             Desk().start_ep_refresh()
 
     _run(go())
+
+
+def test_unpriced_position_counts_at_cost_not_zero():
+    from app.book import _account
+
+    book = Book(account_id="DU1", note="")
+    book.positions["SOXL"] = Position("SOXL", 42, 107.0)
+    book.quotes["SOXL"] = __import__("app.book", fromlist=["Quote"]).Quote(0, 0, 0, 0, 0, 0, 0)
+    assert _account(book)["unrealized"] == 0
+    assert _positions(book)[0]["openPnl"] == 0
+
+
+def test_kill_switch_waits_for_prices_and_alerts_once_per_day_across_restarts():
+    from app.book import Quote
+    from app.store import Store
+
+    store = Store()
+
+    def paper_desk(last):
+        desk = Desk(store)
+        book = Book(account_id="DU1", note="")
+        book.r_dollars = 100
+        book.max_loss_r = 3
+        book.positions["SOXL"] = Position("SOXL", 100, 107.0)
+        book.quotes["SOXL"] = Quote(0, 0, last, 107, 0, 0, 0)
+        desk.ib = SimpleNamespace(book=book, ready=True)
+        desk.mode = "paper"
+        desk._active = lambda: SimpleNamespace(book=book)
+        return desk
+
+    unpriced = paper_desk(0)
+    assert unpriced.guard()["locked"] is False and not unpriced.alerts.queue
+    first = paper_desk(100)  # -700 = -7R
+    assert first.guard()["locked"] is True
+    assert sum("Kill switch" in text for text in first.alerts.queue) == 1
+    restarted = paper_desk(100)
+    assert restarted.guard()["locked"] is True
+    assert not restarted.alerts.queue

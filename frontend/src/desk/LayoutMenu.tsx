@@ -5,7 +5,8 @@ import type { Pane } from "./types";
 export type SavedLayout = {
   name: string;
   layout: Layout;
-  panes: { id: string; barSize: string; range: string; ext: boolean }[];
+  // link is missing in layouts saved before charts could be pinned.
+  panes: { id: string; barSize: string; range: string; ext: boolean; link?: string }[];
 };
 
 const KEY = "desk.layouts.v1";
@@ -47,7 +48,7 @@ export function LayoutMenu(props: { current: Layout; panes: Pane[]; onApply: (sa
     const entry: SavedLayout = {
       name,
       layout: props.current,
-      panes: props.panes.map((pane) => ({ id: pane.id, barSize: pane.barSize, range: pane.range, ext: pane.ext })),
+      panes: props.panes.map((pane) => ({ id: pane.id, barSize: pane.barSize, range: pane.range, ext: pane.ext, link: pane.link })),
     };
     const next = [...items.filter((item) => item.name !== name), entry];
     setItems(next);
@@ -68,7 +69,7 @@ export function LayoutMenu(props: { current: Layout; panes: Pane[]; onApply: (sa
         </svg>
       </button>
       {open ? (
-        <div className="menu layouts" role="menu">
+        <div className="menu plain layouts" role="menu">
           {items.length === 0 ? <p className="quiet" style={{ margin: "4px 8px" }}>No saved layouts yet.</p> : null}
           {items.map((item) => (
             <div key={item.name} className="layout-item">
@@ -79,10 +80,7 @@ export function LayoutMenu(props: { current: Layout; panes: Pane[]; onApply: (sa
                 }}
               >
                 <span>{item.name}</span>
-                <small>
-                  {item.layout.charts === 1 ? "1 chart" : `2 charts ${item.layout.dir === "row" ? "side by side" : "stacked"}`} ·{" "}
-                  {item.panes.map((pane) => pane.barSize).join(" + ")}
-                </small>
+                <small>{describe(item)}</small>
               </button>
               <button className="x" onClick={() => remove(item.name)} aria-label={`Delete ${item.name}`} title="Delete">
                 ✕
@@ -96,4 +94,12 @@ export function LayoutMenu(props: { current: Layout; panes: Pane[]; onApply: (sa
       ) : null}
     </div>
   );
+}
+
+/** "2 charts side by side · 1 day + 5 min", naming a pinned chart's symbol. */
+function describe(item: SavedLayout): string {
+  const charts = item.layout.charts ?? 2;
+  const shape = charts === 1 ? "1 chart" : charts === 4 ? "4 charts" : `2 charts ${item.layout.dir === "row" ? "side by side" : "stacked"}`;
+  const shown = charts === 1 ? item.panes.filter((pane) => pane.id === item.layout.single) : item.panes.slice(0, charts);
+  return `${shape} · ${shown.map((pane) => (pane.link ? `${pane.link} ${pane.barSize}` : pane.barSize)).join(" + ")}`;
 }

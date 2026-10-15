@@ -50,6 +50,7 @@ ORH_ACTIONS = {"buy_orh_1", "buy_orh_5"}
 PROTECTED_LISTS = {"Markets", "Main"}
 BENCHMARK = "SPY"
 EP_ORH_KEY = "ep_orh_alerts"
+LOCK_DAY_KEY = "kill_switch_day"
 # "SELL 42 SOXL STP @ 95.22 GTC" and "Move 34 stop to 53.72" in a sent order's lines.
 STOP_SENT = re.compile(r"(?:SELL \d+ \S+ STP @ |Move \d+ stop to )([0-9]+(?:\.[0-9]+)?)")
 TRAIL_TO = re.compile(r"to ([0-9]+(?:\.[0-9]+)?)")
@@ -621,8 +622,15 @@ class Desk:
             reason = f"Day is {account_r:.2f}R, past the {book.max_loss_r:g}R loss limit"
         elif book.max_losers and losers >= book.max_losers:
             reason = f"{losers} losing {'trade' if losers == 1 else 'trades'} today, the limit is {book.max_losers}"
-        if reason and self._locked_day != ny_day():
-            self._locked_day = ny_day()
+        # Only a settled book can trip the switch: right after a connect, P&L is not real yet.
+        settled = self.mode != "paper" or (self.ib is not None and self.ib.ready and _priced(book))
+        if reason and not settled:
+            reason = ""
+        lock_key = f"{self.mode}:{ny_day()}"
+        if reason and self._locked_day != lock_key and self.store.get_setting(LOCK_DAY_KEY) != lock_key:
+            # Remembered in the store, so a restart does not log or alert the same lock again.
+            self._locked_day = lock_key
+            self.store.set_setting(LOCK_DAY_KEY, lock_key)
             self.audit.log("lock", self.mode, book.symbol, message=f"New entries locked. {reason}")
             if self.mode == "paper":
                 self.alerts.notify(f"Kill switch: new entries locked for today. {reason}")
@@ -1403,3 +1411,12 @@ def _drawing_id() -> str:
     import uuid
 
     return uuid.uuid4().hex[:12]
+
+
+def _priced(book) -> bool:
+    """Every open position has a live price."""
+    return all(
+        (book.quotes.get(symbol) is not None and book.quotes[symbol].last > 0)
+        for symbol, position in book.positions.items()
+        if position.qty
+    )

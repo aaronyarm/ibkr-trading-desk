@@ -437,3 +437,10 @@
 .link-menu input { width: 100%; height: 28px; }
 .link-quick { display: flex; gap: 4px; }
 .link-quick button { flex: 1; display: block; text-align: center; }
+
+/* Watchlist metrics wrap three to a line; the row grows to fit */
+.watch-list li .watch-row { height: var(--row-h, 46px); }
+.watch-meta { white-space: normal; overflow: visible; display: flex; flex-direction: column; gap: 1px; line-height: 13px; }
+.watch-meta-line { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ws.phone .watch-list li .watch-row { height: calc(var(--row-h, 46px) + 6px); }
+.watch-list li .watch-chg { align-self: start; }

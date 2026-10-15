@@ -236,6 +236,12 @@ dialog.wide { width: min(960px, calc(100vw - 32px)); }
 .layout-menu { position: relative; display: flex; }
 .layout-menu > button { width: 28px; height: 24px; display: grid; place-items: center; border: 0; border-radius: 4px; background: transparent; color: var(--faint); }
 .layout-menu > button:hover, .layout-menu > button.on { color: var(--text); background: var(--hover); }
+.menu.layouts { width: 280px; }
+.menu.layouts .layout-item { display: flex; align-items: center; gap: 2px; }
+.menu.layouts .layout-item > button:first-child { display: block; flex: 1; min-width: 0; }
+.menu.layouts .layout-item > button:first-child span { display: block; font-weight: 600; }
+.menu.layouts .layout-item .x { display: block; width: auto; flex: none; padding: 6px 8px; color: var(--faint); }
+.menu.layouts .layout-save { display: block; margin-top: 4px; border-top: 1px solid var(--line); border-radius: 0; color: var(--accent); }
 .menu.layouts { width: 280px; right: auto; left: 0; }
 .layout-item { display: grid; grid-template-columns: 1fr 24px; align-items: center; }
 .layout-item > button:first-child { display: block; text-align: left; }
