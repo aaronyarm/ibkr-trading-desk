@@ -167,6 +167,83 @@ export function LinkChip(props: { link: string; symbol: string; onLink: (link: s
   );
 }
 
+// Moving averages and the volume average: each can lose its header label, its line, or both.
+export type StudyKey = "e10" | "e20" | "s50" | "e9" | "vwap" | "volma";
+export type StudyShow = { line: boolean; label: boolean };
+export type Studies = Partial<Record<StudyKey, StudyShow>>;
+export const STUDY_ROWS: { key: StudyKey; label: string; daily: boolean | null }[] = [
+  { key: "e10", label: "10 EMA", daily: true },
+  { key: "e20", label: "20 EMA", daily: true },
+  { key: "s50", label: "50 SMA", daily: true },
+  { key: "e9", label: "9 EMA", daily: false },
+  { key: "vwap", label: "VWAP", daily: false },
+  { key: "volma", label: "Volume average (50)", daily: null },
+];
+
+export function studyShow(studies: Studies, key: string): StudyShow {
+  return studies[key as StudyKey] ?? { line: true, label: true };
+}
+
+export function StudiesMenu(props: { studies: Studies; daily: boolean; onChange: (next: Studies) => void }) {
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const close = (event: PointerEvent) => {
+      if (!box.current?.contains(event.target as Node)) setOpen(false);
+    };
+    window.addEventListener("pointerdown", close);
+    return () => window.removeEventListener("pointerdown", close);
+  }, [open]);
+  const rows = STUDY_ROWS.filter((row) => row.daily === null || row.daily === props.daily);
+  const set = (key: StudyKey, part: keyof StudyShow, value: boolean) => {
+    const now = studyShow(props.studies, key);
+    // A line that is hidden has no value to label.
+    const next = part === "line" && !value ? { line: false, label: false } : part === "label" && value ? { line: true, label: true } : { ...now, [part]: value };
+    props.onChange({ ...props.studies, [key]: next });
+  };
+  return (
+    <div className="news-menu" ref={box}>
+      <button className="chip-toggle on" onClick={() => setOpen((value) => !value)} aria-haspopup="menu" aria-expanded={open} title="Moving averages and volume average: labels and lines">
+        <svg className="chip-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+          <path d="M3 17c4-7 7-7 10-3s5 3 8-4" />
+        </svg>
+        <span className="chip-text">Studies</span>
+        <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" aria-hidden="true">
+          <path d="m6 9 6 6 6-6" />
+        </svg>
+      </button>
+      {open ? (
+        <div className="menu studies-menu" role="menu">
+          <div className="studies-head">
+            <span />
+            <span>Label</span>
+            <span>Line</span>
+          </div>
+          {rows.map((row) => {
+            const show = studyShow(props.studies, row.key);
+            return (
+              <div key={row.key} className="studies-row">
+                <span>{row.label}</span>
+                <input type="checkbox" aria-label={`${row.label} label in the header`} checked={show.label} onChange={(event) => set(row.key, "label", event.target.checked)} />
+                <input type="checkbox" aria-label={`${row.label} line on the chart`} checked={show.line} onChange={(event) => set(row.key, "line", event.target.checked)} />
+              </div>
+            );
+          })}
+          <div className="studies-foot">
+            <button className="link" onClick={() => props.onChange(Object.fromEntries(rows.map((row) => [row.key, { line: studyShow(props.studies, row.key).line, label: false }])) as Studies)}>
+              Hide all labels
+            </button>
+            <button className="link" onClick={() => props.onChange({})}>
+              Show all
+            </button>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 export function OverlayMenu(props: { on: OverlayKey[]; onChange: (next: OverlayKey[]) => void }) {
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);

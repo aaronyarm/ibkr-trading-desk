@@ -505,3 +505,11 @@
 .pane-head .ohlc b, .pane-head .legend .num { display: inline-block; min-width: calc(var(--price-ch, 6) * 1ch); }
 .pane-head .ohlc b.vol { min-width: 7ch; }
 .pane-head .ohlc .chg { display: inline-block; min-width: 8ch; }
+
+/* Studies menu: label and line toggles per average */
+.studies-menu { width: 230px; padding: 6px 8px; }
+.studies-head, .studies-row { display: grid; grid-template-columns: 1fr 44px 44px; align-items: center; justify-items: center; gap: 4px; }
+.studies-head { font-size: 11px; color: var(--faint); padding-bottom: 4px; border-bottom: 1px solid var(--line); }
+.studies-row { padding: 5px 0; font-size: 12px; }
+.studies-head > :first-child, .studies-row > span { justify-self: start; }
+.studies-foot { display: flex; justify-content: space-between; padding-top: 6px; border-top: 1px solid var(--line); }

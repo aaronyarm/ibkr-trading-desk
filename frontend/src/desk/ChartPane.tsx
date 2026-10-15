@@ -12,7 +12,7 @@ import {
   type UTCTimestamp,
 } from "lightweight-charts";
 import { anchoredVwap, donchian, ema, keltner, sma, volumeSma, vwap } from "./indicators";
-import { LinkChip, OverlayMenu, RS_COLOR, rsLeads, rsLine, tradeMarkers, type OverlayKey } from "./chartExtras";
+import { LinkChip, OverlayMenu, RS_COLOR, StudiesMenu, studyShow, type Studies, rsLeads, rsLine, tradeMarkers, type OverlayKey } from "./chartExtras";
 import { SENTIMENT_COLOR, barDays, bucketNews, bucketTone, matchBar, newsTime, type Bucket } from "./news";
 import type { Bar, ChartMark, Drawing, Levels, NewsBrief, NewsDetail, PriceAlert, WorkingOrder } from "./types";
 import { onCross, publishCross } from "./bus";
@@ -141,6 +141,8 @@ type Props = {
   benchmark: [number, number][];
   overlays: OverlayKey[];
   onOverlays: (next: OverlayKey[]) => void;
+  studies: Studies;
+  onStudies: (next: Studies) => void;
   // Avg cost minus stop for the open position, so the measure tool can show R.
   riskPerShare: number | null;
   alerts: PriceAlert[];
@@ -176,6 +178,7 @@ export function ChartPane(props: Props) {
   // hover readouts change length, and a header that shrank back would move the chart under the
   // mouse, end the hover, grow again, and flicker.
   const headRef = useRef<HTMLElement>(null);
+  const headTallest = useRef(0);
   // Readouts get fixed widths sized for the longest price on the chart, so hovering bars with
   // shorter or longer numbers never changes the header's width.
   const priceCh = useMemo(() => Math.max(4, ...props.bars.map((bar) => px(bar.high).length)), [props.bars]);
@@ -183,19 +186,18 @@ export function ChartPane(props: Props) {
     const head = headRef.current;
     if (!head) return;
     let width = 0;
-    let tallest = 0;
     const observer = new ResizeObserver(() => {
       const box = head.getBoundingClientRect();
       if (Math.abs(box.width - width) > 1) {
         width = box.width;
-        tallest = 0;
+        headTallest.current = 0;
         head.style.minHeight = "";
       }
       // Round up: a fractional height floored to the minimum would still shrink by a pixel.
       const natural = Math.ceil(box.height);
-      if (natural > tallest) {
-        tallest = natural;
-        head.style.minHeight = `${tallest}px`;
+      if (natural > headTallest.current) {
+        headTallest.current = natural;
+        head.style.minHeight = `${natural}px`;
       }
     });
     observer.observe(head);
@@ -441,6 +443,18 @@ export function ChartPane(props: Props) {
     [overlays, props.bars],
   );
   const volAvg = useMemo(() => volumeSma(props.bars, VOL_MA), [props.bars]);
+  const studyKey = JSON.stringify(props.studies);
+  // Fewer labels may fit on one row again: let the header find its height afresh.
+  useEffect(() => {
+    const head = headRef.current;
+    if (!head) return;
+    headTallest.current = 0;
+    head.style.minHeight = "";
+  }, [studyKey]);
+  useEffect(() => {
+    for (const [key, series] of overlayRef.current) series.applyOptions({ visible: studyShow(props.studies, key).line });
+    volMaRef.current?.applyOptions({ visible: studyShow(props.studies, "volma").line });
+  }, [studyKey, props.barSize]); // eslint-disable-line react-hooks/exhaustive-deps
   // RS of the benchmark against itself is a flat line.
   const showRs = props.barSize === "1 day" && props.overlays.includes("rs") && props.symbol !== "SPY";
   const rsPoints = useMemo(() => (showRs ? rsLine(props.bars, props.benchmark) : []), [showRs, props.bars, props.benchmark]);
@@ -977,14 +991,16 @@ export function ChartPane(props: Props) {
             <span>C <b className={shownBar.close >= shownBar.open ? "up" : "down"}>{px(shownBar.close)}</b></span>
             <span className={`chg ${change == null ? "" : change >= 0 ? "up" : "down"}`}>{change == null ? "—" : `${change >= 0 ? "+" : ""}${change.toFixed(2)}%`}</span>
             <span className="hide-sm">V <b className="vol">{compact(shownBar.volume)}</b></span>
+            {studyShow(props.studies, "volma").label ? (
             <span className="hide-sm" title={`Average volume of the last ${VOL_MA} bars`}>
-              <i className="vol-ma-key" /> {props.barSize === "1 day" ? "Avg 50d" : `Avg ${VOL_MA}`}{" "}
-              <b className="vol">{volAvgAt.get(shownBar.time) != null ? compact(volAvgAt.get(shownBar.time) ?? null) : "—"}</b>
-            </span>
+                <i className="vol-ma-key" /> {props.barSize === "1 day" ? "Avg 50d" : `Avg ${VOL_MA}`}{" "}
+                <b className="vol">{volAvgAt.get(shownBar.time) != null ? compact(volAvgAt.get(shownBar.time) ?? null) : "—"}</b>
+              </span>
+            ) : null}
           </div>
         ) : null}
         <div className="legend">
-          {computed.map((overlay) => {
+          {computed.filter((overlay) => studyShow(props.studies, overlay.key).label).map((overlay) => {
             const value = overlayAt(overlay.points);
             return (
               <span key={overlay.key}>
@@ -998,6 +1014,7 @@ export function ChartPane(props: Props) {
         {props.error ? <span className="pane-error" title={props.error}>{props.error}</span> : null}
         <div className="pane-tools">
         <LinkChip link={props.link} symbol={props.symbol} onLink={props.onLink} />
+        <StudiesMenu studies={props.studies} daily={!intraday} onChange={props.onStudies} />
         <OverlayMenu on={props.overlays} onChange={props.onOverlays} />
         <NewsMenu mode={props.newsMode} count={newsCount} total={props.news.length} onMode={props.onNewsMode} />
         <button

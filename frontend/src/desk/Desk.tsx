@@ -544,6 +544,8 @@ export function Desk(props: { popout?: string }) {
         benchmark={state.benchmark ?? []}
         overlays={layout.overlays}
         onOverlays={(next) => setLayout((current) => ({ ...current, overlays: next }))}
+        studies={layout.studies ?? {}}
+        onStudies={(next) => setLayout((current) => ({ ...current, studies: next }))}
         alerts={state.alerts ?? []}
         onArmAvwap={() => {
           setFocused(pane.id);

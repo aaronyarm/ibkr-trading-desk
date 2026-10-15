@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { DEFAULT_OVERLAYS, type OverlayKey } from "./chartExtras";
+import { DEFAULT_OVERLAYS, type OverlayKey, type Studies } from "./chartExtras";
 
 // How the trader arranged the screen. Kept in this browser only.
 export type NewsMode = "all" | "positive" | "negative" | "off";
@@ -21,6 +21,8 @@ export type Layout = {
   newsMode: Record<string, NewsMode>;
   // Levels and studies shown on every chart.
   overlays: OverlayKey[];
+  // Moving-average and volume-average labels and lines, for every chart.
+  studies: Studies;
 };
 
 export const DEFAULT_LAYOUT: Layout = {
@@ -36,6 +38,7 @@ export const DEFAULT_LAYOUT: Layout = {
   watchOpen: true,
   newsMode: {},
   overlays: DEFAULT_OVERLAYS,
+  studies: {},
 };
 
 export const LIMITS = {
