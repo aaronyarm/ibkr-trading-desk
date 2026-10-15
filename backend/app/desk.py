@@ -22,7 +22,7 @@ from app.book import (
     make_view,
     plan_modify,
 )
-from app.alerts import Alerts
+from app.alerts import CATEGORIES, Alerts
 from app.audit import Audit, ny_day
 from app.health import assess, before_open, in_regular_session, minutes_into_session
 from app.errors import DeskError, GatewayUnreachable
@@ -51,6 +51,7 @@ PROTECTED_LISTS = {"Markets", "Main"}
 BENCHMARK = "SPY"
 EP_ORH_KEY = "ep_orh_alerts"
 LOCK_DAY_KEY = "kill_switch_day"
+TELEGRAM_OFF_KEY = "telegram_off"
 # "SELL 42 SOXL STP @ 95.22 GTC" and "Move 34 stop to 53.72" in a sent order's lines.
 STOP_SENT = re.compile(r"(?:SELL \d+ \S+ STP @ |Move \d+ stop to )([0-9]+(?:\.[0-9]+)?)")
 TRAIL_TO = re.compile(r"to ([0-9]+(?:\.[0-9]+)?)")
@@ -75,6 +76,7 @@ class Desk:
         self.audit = Audit(self.store.conn, on_entry=self._stream_audit)
         self.held = Held(self.store.conn)
         self.alerts = Alerts()
+        self.alerts.off = _load_off(self.store.get_setting(TELEGRAM_OFF_KEY))
         # Chart marks (fills, stop moves) per (mode, symbol), dropped on every fill or send.
         self._marks: dict[tuple[str, str], list[dict]] = {}
         self._pushed_marks = ""
@@ -130,6 +132,7 @@ class Desk:
             payload["ready"] = self.mode == "demo"
             payload["message"] = self.message
         payload["type"] = "snapshot"
+        payload["telegram"] = {"enabled": self.alerts.enabled, "categories": CATEGORIES, "off": sorted(self.alerts.off)}
         payload["alerts"] = self.price_alerts.view()
         payload["epOrhAlerts"] = self.store.get_setting(EP_ORH_KEY) == "1"
         payload["marks"] = self.marks(payload["symbol"])
@@ -280,6 +283,14 @@ class Desk:
             return
         if kind == "alert":
             await self._alert_control(msg)
+            return
+        if kind == "telegram":
+            off = msg.get("off")
+            if not isinstance(off, list) or any(item not in CATEGORIES for item in off):
+                raise DeskError("Unknown Telegram alert type")
+            self.alerts.off = set(off)
+            self.store.set_setting(TELEGRAM_OFF_KEY, json.dumps(sorted(self.alerts.off)))
+            await self.push_book()
             return
         if kind == "epRefresh":
             self.start_ep_refresh()
@@ -454,7 +465,7 @@ class Desk:
             await self.connect_mode(mode)
         except DeskError as exc:
             self.message = exc.message
-            self.alerts.notify(f"Connect failed: {exc.message}", key="connect-fail", cooldown=600)
+            self.alerts.notify(f"Connect failed: {exc.message}", key="connect-fail", cooldown=600, category="gateway")
             await self._send({"type": "ack", "id": "", "ok": False, "message": exc.message})
         except Exception:
             log.exception("connect failed")
@@ -579,6 +590,7 @@ class Desk:
             payload["ready"] = self.mode == "demo"
             payload["message"] = self.message
         payload["type"] = "book"
+        payload["telegram"] = {"enabled": self.alerts.enabled, "categories": CATEGORIES, "off": sorted(self.alerts.off)}
         payload["alerts"] = self.price_alerts.view()
         payload["epOrhAlerts"] = self.store.get_setting(EP_ORH_KEY) == "1"
         # Marks and the benchmark change rarely; a book push carries them only when they do.
@@ -633,7 +645,7 @@ class Desk:
             self.store.set_setting(LOCK_DAY_KEY, lock_key)
             self.audit.log("lock", self.mode, book.symbol, message=f"New entries locked. {reason}")
             if self.mode == "paper":
-                self.alerts.notify(f"Kill switch: new entries locked for today. {reason}")
+                self.alerts.notify(f"Kill switch: new entries locked for today. {reason}", category="killswitch")
         return {
             "locked": bool(reason),
             "reason": reason,
@@ -844,7 +856,10 @@ class Desk:
             if self.mode == "paper":
                 label = str(data.get("label") or "")
                 head = "Stop hit" if label == "stop" else "Filled"
-                self.alerts.notify(f"{head}: {message}" + (f" ({label})" if label and label != "stop" else ""))
+                self.alerts.notify(
+                    f"{head}: {message}" + (f" ({label})" if label and label != "stop" else ""),
+                    category="stops" if label == "stop" else "fills",
+                )
         if kind in {"disconnect", "connect"} and self.mode == "paper":
             self._gateway_event(kind, str(data.get("status", "")))
         elif kind == "realized":
@@ -867,10 +882,10 @@ class Desk:
                 self._drop_task = None
             if self._drop_alerted:
                 self._drop_alerted = False
-                self.alerts.notify(f"Gateway is back. {status}")
+                self.alerts.notify(f"Gateway is back. {status}", category="gateway")
             return
         if "Reconnect stopped" in status or "not a paper account" in status:
-            self.alerts.notify(f"Gateway reconnect refused: {status}", key="refused", cooldown=600)
+            self.alerts.notify(f"Gateway reconnect refused: {status}", key="refused", cooldown=600, category="gateway")
             return
         if self._drop_task is None or self._drop_task.done():
             try:
@@ -887,6 +902,7 @@ class Desk:
                 f"Gateway has been down for {DROP_GRACE // 60}+ min. Orders are off; stops already at IB still work. The desk keeps retrying.",
                 key="drop",
                 cooldown=1800,
+                category="gateway",
             )
 
     async def run_watch(self) -> None:
@@ -912,17 +928,17 @@ class Desk:
                 if symbol in self._unprotected_alerted:
                     self._unprotected_alerted.discard(symbol)
                     held = book.positions.get(symbol)
-                    self.alerts.notify(f"{symbol} is protected again." if held and held.qty > 0 else f"{symbol} closed.")
+                    self.alerts.notify(f"{symbol} is protected again." if held and held.qty > 0 else f"{symbol} closed.", category="protection")
         for symbol in bare:
             since = self._unprotected_since.setdefault(symbol, now)
             if now - since >= UNPROTECTED_GRACE and symbol not in self._unprotected_alerted:
                 self._unprotected_alerted.add(symbol)
                 qty = book.positions[symbol].qty
-                self.alerts.notify(f"{symbol}: {qty} shares held with NO protective stop.")
+                self.alerts.notify(f"{symbol}: {qty} shares held with NO protective stop.", category="protection")
         health = self.health()
         if health["ok"]:
             if self._feed_alerted:
-                self.alerts.notify("Feed recovered. Entries are open again.")
+                self.alerts.notify("Feed recovered. Entries are open again.", category="feed")
             self._feed_bad_since = None
             self._feed_alerted = False
             return
@@ -930,7 +946,7 @@ class Desk:
             self._feed_bad_since = now
         if now - self._feed_bad_since >= FEED_GRACE and not self._feed_alerted:
             self._feed_alerted = True
-            self.alerts.notify(f"{health['reason']}. New entries are blocked until it recovers.", key="feed", cooldown=900)
+            self.alerts.notify(f"{health['reason']}. New entries are blocked until it recovers.", key="feed", cooldown=900, category="feed")
 
     def _stream_audit(self, entry: dict) -> None:
         try:
@@ -1097,7 +1113,7 @@ class Desk:
         fired = self.price_alerts.check(book.quotes, self._or_alert, rvol)
         for alert in fired:
             text = f"Alert: {describe(alert)}. Last {alert.fired_price:g}." + (f" ({alert.note})" if alert.note else "")
-            self.alerts.notify(text)
+            self.alerts.notify(text, category="prices")
             self.audit.log("alert", self.mode, alert.symbol, str(alert.id), text)
             try:
                 loop = asyncio.get_running_loop()
@@ -1420,3 +1436,11 @@ def _priced(book) -> bool:
         for symbol, position in book.positions.items()
         if position.qty
     )
+
+
+def _load_off(raw: str | None) -> set[str]:
+    try:
+        items = json.loads(raw or "[]")
+    except ValueError:
+        return set()
+    return {item for item in items if item in CATEGORIES} if isinstance(items, list) else set()

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { PriceAlert } from "./types";
+import type { PriceAlert, TelegramPrefs } from "./types";
 
 // Alerts run on the server against live quotes and go to Telegram, even with this page closed.
 const KINDS: { kind: PriceAlert["kind"]; label: string; unit: string }[] = [
@@ -21,6 +21,8 @@ type Props = {
   onClearFired: () => void;
   onEpOrh: (on: boolean) => void;
   onSymbol: (symbol: string) => void;
+  telegram?: TelegramPrefs;
+  onTelegram: (off: string[]) => void;
 };
 
 function clock(stamp: number | null): string {
@@ -66,6 +68,27 @@ export function AlertsPanel(props: Props) {
           <input type="checkbox" checked={props.epOrh} onChange={(event) => props.onEpOrh(event.target.checked)} /> ORH alerts for EP gappers
         </label>
       </form>
+      {props.telegram ? (
+        <div className="tg-prefs" role="group" aria-label="Telegram alerts">
+          <span className="tg-title" title={props.telegram.enabled ? "Sent by @tradedesky_bot" : "Telegram is not set up on this desk"}>
+            Telegram{props.telegram.enabled ? "" : " (not set up)"}
+          </span>
+          {Object.entries(props.telegram.categories).map(([key, label]) => {
+            const on = !props.telegram!.off.includes(key);
+            return (
+              <label key={key} className={on ? "on" : ""}>
+                <input
+                  type="checkbox"
+                  checked={on}
+                  onChange={() => props.onTelegram(on ? [...props.telegram!.off, key] : props.telegram!.off.filter((item) => item !== key))}
+                />
+                {label}
+              </label>
+            );
+          })}
+          <span className="faint" title="Sent by the server watchdog, so they work even when the desk is down">Desk down and Gateway failure alerts always go out.</span>
+        </div>
+      ) : null}
       {props.alerts.length === 0 ? (
         <p className="empty">No alerts. Add one above, or press the bell on a chart and click a price.</p>
       ) : (

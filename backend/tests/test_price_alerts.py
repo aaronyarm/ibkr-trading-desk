@@ -89,3 +89,22 @@ def test_ep_names_get_orh_alerts_when_switched_on():
         assert desk.state()["epOrhAlerts"] is True
 
     asyncio.run(go())
+
+
+def test_telegram_categories_can_be_switched_off_and_survive_a_restart():
+    from app.store import Store
+
+    async def go():
+        store = Store()
+        desk = Desk(store)
+        await desk.control({"type": "telegram", "off": ["fills"]})
+        desk.mode = "paper"
+        desk._broker_event("fill", "RKLB", "1", side="BUY", qty=10, price=20.0, label="risk buy")
+        desk._broker_event("fill", "RKLB", "2", side="SELL", qty=10, price=19.0, label="stop")
+        assert list(desk.alerts.queue) == ["Desk · Stop hit: SELL 10 RKLB @ 19.0"]
+        assert Desk(store).alerts.off == {"fills"}
+        assert desk.state()["telegram"]["off"] == ["fills"]
+        with pytest.raises(DeskError):
+            await desk.control({"type": "telegram", "off": ["nonsense"]})
+
+    asyncio.run(go())

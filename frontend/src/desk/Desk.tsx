@@ -868,6 +868,8 @@ export function Desk(props: { popout?: string }) {
                     onClearFired={() => control({ type: "alert", op: "clear-fired" })}
                     onEpOrh={(on) => control({ type: "alert", op: "epOrh", on })}
                     onSymbol={pickSymbol}
+                    telegram={state.telegram}
+                    onTelegram={(off) => control({ type: "telegram", off })}
                   />
                 }
                 log={<LogPanel entries={audit} exportUrl={`${HTTP}/api/audit.csv`} onSymbol={pickSymbol} />}

@@ -132,7 +132,10 @@ export type PriceAlert = {
   firedPrice: number | null;
 };
 
+export type TelegramPrefs = { enabled: boolean; categories: Record<string, string>; off: string[] };
+
 export type DeskState = {
+  telegram?: TelegramPrefs;
   alerts?: PriceAlert[];
   epOrhAlerts?: boolean;
   levels?: Levels;

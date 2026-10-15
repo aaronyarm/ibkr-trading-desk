@@ -17,6 +17,16 @@ log = logging.getLogger("desk")
 
 API = "https://api.telegram.org/bot{token}/sendMessage"
 PREFIX = "Desk · "
+# What the trader can switch on and off. An alert with no category always goes out.
+CATEGORIES = {
+    "fills": "Fills",
+    "stops": "Stop hits",
+    "prices": "Price alerts",
+    "protection": "Position without a stop",
+    "gateway": "Gateway drops and connects",
+    "feed": "Stale feed / IB not answering",
+    "killswitch": "Kill switch",
+}
 
 
 class Alerts:
@@ -27,13 +37,16 @@ class Alerts:
         self._last: dict[str, float] = {}
         self._wake = asyncio.Event()
         self.sent: list[str] = []
+        self.off: set[str] = set()
 
     @property
     def enabled(self) -> bool:
         return bool(self.token and self.chat)
 
-    def notify(self, text: str, key: str = "", cooldown: float = 0.0) -> bool:
-        """Queue one alert. Returns False when a repeat inside the cooldown is dropped."""
+    def notify(self, text: str, key: str = "", cooldown: float = 0.0, category: str = "") -> bool:
+        """Queue one alert. Returns False when its category is off or a repeat inside the cooldown is dropped."""
+        if category and category in self.off:
+            return False
         now = time.monotonic()
         if key and cooldown and now - self._last.get(key, -1e9) < cooldown:
             return False
