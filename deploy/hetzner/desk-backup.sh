@@ -3,7 +3,8 @@
 # server; the PC pulls the newest one each morning so a copy also lives off the server.
 set -euo pipefail
 DEST=/var/backups/desk
-mkdir -p "$DEST"
+umask 077
+mkdir -p "$DEST" && chmod 700 "$DEST"
 STAMP=$(date -u +%Y-%m-%d)
 /opt/desk/backend/.venv/bin/python - "$DEST/desk-$STAMP.sqlite" <<'PY'
 import sqlite3, sys
