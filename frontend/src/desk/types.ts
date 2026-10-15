@@ -136,7 +136,16 @@ export type PriceAlert = {
 
 export type TelegramPrefs = { enabled: boolean; categories: Record<string, string>; off: string[] };
 
+export type MacroStep =
+  | { do: "sell"; pct: number }
+  | { do: "stop"; at: "be" | "lod" | "mid" | "l3" | "ema10" | "ema20" }
+  | { do: "trail"; mode: "ema10" | "ema20" | "off" }
+  | { do: "cancel_entries" }
+  | { do: "flatten" };
+export type Macro = { id: string; name: string; key: string; steps: MacroStep[]; lines: string[] };
+
 export type DeskState = {
+  macros?: Macro[];
   telegram?: TelegramPrefs;
   alerts?: PriceAlert[];
   epOrhAlerts?: boolean;

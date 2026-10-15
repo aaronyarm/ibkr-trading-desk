@@ -12,8 +12,9 @@ import { LayoutMenu } from "./LayoutMenu";
 import { SymbolSearch } from "./SymbolSearch";
 import { KeysDialog, SettingsDialog } from "./Dialogs";
 import { money, num, pct, px, signed, tone } from "./format";
-import { CHART_ONLY, CHART_PRESETS, IMMEDIATE, bindingFor, keymap, lookup } from "./keys";
+import { CHART_ONLY, CHART_PRESETS, IMMEDIATE, bindingFor, comboOf, keymap, lookup, typing } from "./keys";
 import { AlertsPanel } from "./AlertsPanel";
+import { MacroButtons } from "./Macros";
 import { SessionClock } from "./SessionClock";
 import { TradePanel, entryAction, loadEntry, saveEntry, type Entry, type StopBasis, type TrailConfig } from "./TradePanel";
 import { BAR_SIZES, RANGES, type AuditEntry, type ChartMark, type Drawing, type NewsBrief, type WorkingOrder, type DeskState, type Pane, type Events, type NewsDetail, type Pending, type Preview, type Quote } from "./types";
@@ -324,6 +325,12 @@ export function Desk(props: { popout?: string }) {
     return () => window.clearInterval(timer);
   }, [entryAct, entrySymbol, entryReady, orhStopSetting]);
 
+  const macroArm = useRef<{ id: string; at: number } | null>(null);
+
+  function runMacro(id: string) {
+    control({ type: "macro", op: "run", macroId: id });
+  }
+
   function sendConfirm() {
     if (!confirm) return;
     send(confirm.order);
@@ -348,6 +355,22 @@ export function Desk(props: { popout?: string }) {
     if (event.key === "Escape" && (confirm || armed)) {
       dropConfirm();
       setArmed(null);
+      return;
+    }
+    // A custom button's own hotkey wins over the built-in map.
+    const combo = !props.popout && !typing(event) ? comboOf(event) : null;
+    const macro = combo ? (state?.macros ?? []).find((item) => item.key && item.key === combo) : undefined;
+    if (macro) {
+      event.preventDefault();
+      // With "Confirm before sending" on, a button's hotkey has to be pressed twice within 3 s.
+      const armedAt = macroArm.current;
+      if (state?.settings.confirmOrders && !(armedAt && armedAt.id === macro.id && Date.now() - armedAt.at < 3000)) {
+        macroArm.current = { id: macro.id, at: Date.now() };
+        notify(`Press ${macro.key} again to run "${macro.name}": ${macro.lines.join(", ")}`, "warn");
+        return;
+      }
+      macroArm.current = null;
+      runMacro(macro.id);
       return;
     }
     const id = bindingFor(event, keyTable);
@@ -909,6 +932,16 @@ export function Desk(props: { popout?: string }) {
               onReset={() => setLayout((current) => ({ ...current, rail: DEFAULT_LAYOUT.rail }))}
             />
             <TradePanel
+              buttons={
+                <MacroButtons
+                  macros={state.macros ?? []}
+                  disabled={!ready}
+                  confirm={Boolean(state.settings.confirmOrders)}
+                  onRun={runMacro}
+                  onSave={(macro) => control({ type: "macro", op: "save", macro })}
+                  onDelete={(id) => control({ type: "macro", op: "delete", macroId: id })}
+                />
+              }
               symbol={state.symbol}
               quote={quote}
               position={position}

@@ -12,6 +12,7 @@ from collections import OrderedDict
 from app.bars import RANGE_DAYS, STEP_SECONDS
 from app.book import (
     SETTINGS,
+    WORKING,
     apply_risk,
     FakeBroker,
     _primary_stop,
@@ -27,10 +28,11 @@ from app.audit import Audit, ny_day
 from app.health import assess, before_open, in_regular_session, minutes_into_session
 from app.errors import DeskError, GatewayUnreachable
 from app import gateway
-from app.hotkeys import Intent, Modify, Plan, build_manual, build_plan, round_px
+from app.hotkeys import Intent, Modify, Plan, build_manual, build_plan, fraction_qty, round_px
 from app.ib.session import assert_local_paper
 from app import ep_feed
 from app.fundamentals import Fundamentals
+from app import macros
 from app.held import Held
 from app.price_alerts import PriceAlerts, describe
 from app.news import NewsService
@@ -132,6 +134,7 @@ class Desk:
             payload["ready"] = self.mode == "demo"
             payload["message"] = self.message
         payload["type"] = "snapshot"
+        payload["macros"] = self.macro_list()
         payload["telegram"] = {"enabled": self.alerts.enabled, "categories": CATEGORIES, "off": sorted(self.alerts.off)}
         payload["alerts"] = self.price_alerts.view()
         payload["epOrhAlerts"] = self.store.get_setting(EP_ORH_KEY) == "1"
@@ -291,6 +294,9 @@ class Desk:
             self.alerts.off = set(off)
             self.store.set_setting(TELEGRAM_OFF_KEY, json.dumps(sorted(self.alerts.off)))
             await self.push_book()
+            return
+        if kind == "macro":
+            await self._macro_control(msg)
             return
         if kind == "epRefresh":
             self.start_ep_refresh()
@@ -590,6 +596,7 @@ class Desk:
             payload["ready"] = self.mode == "demo"
             payload["message"] = self.message
         payload["type"] = "book"
+        payload["macros"] = self.macro_list()
         payload["telegram"] = {"enabled": self.alerts.enabled, "categories": CATEGORIES, "off": sorted(self.alerts.off)}
         payload["alerts"] = self.price_alerts.view()
         payload["epOrhAlerts"] = self.store.get_setting(EP_ORH_KEY) == "1"
@@ -1150,6 +1157,75 @@ class Desk:
             ranges = await self.ib.opening_range_for(alert.symbol)
             if ranges:
                 self._or_alert[alert.symbol] = ranges
+
+    def macro_list(self) -> list[dict]:
+        return [{**item, "lines": [macros.describe(step) for step in item["steps"]]} for item in macros.load(self.store.get_setting(macros.KEY))]
+
+    async def _macro_control(self, msg: dict) -> None:
+        op = msg.get("op")
+        items = macros.load(self.store.get_setting(macros.KEY))
+        if op == "save":
+            item = macros.check_macro(msg.get("macro") or {})
+            items = [entry for entry in items if entry["id"] != item["id"]]
+            if len(items) >= macros.MAX_MACROS:
+                raise DeskError(f"At most {macros.MAX_MACROS} buttons")
+            items.append(item)
+        elif op == "delete":
+            items = [entry for entry in items if entry["id"] != str(msg.get("macroId", ""))]
+        elif op == "run":
+            item = next((entry for entry in items if entry["id"] == str(msg.get("macroId", ""))), None)
+            if item is None:
+                raise DeskError("That button is gone")
+            text = await self.run_macro(item, str(msg.get("id") or ""))
+            await self._send({"type": "ack", "id": "", "ok": True, "message": text})
+            return
+        else:
+            raise DeskError("Unknown button change")
+        self.store.set_setting(macros.KEY, json.dumps(items))
+        await self.push_book()
+
+    async def run_macro(self, item: dict, ref: str) -> str:
+        """Run a button's steps in order on the active symbol. The first refused step stops the rest."""
+        symbol = self._active().book.symbol
+        done: list[str] = []
+        stamp = ref or f"m{time.time_ns()}"
+        for index, step in enumerate(item["steps"]):
+            label = macros.describe(step)
+            message_id = f"{stamp}-{index}"
+            try:
+                book = self._active().book
+                if book.symbol != symbol:
+                    raise DeskError("The symbol changed while the button ran")
+                if step["do"] == "sell":
+                    position = book.positions.get(symbol)
+                    held = position.qty if position else 0
+                    if step["pct"] == 100:
+                        qty = held
+                    else:
+                        qty = fraction_qty(held, step["pct"] / 100)
+                    await self.submit({"type": "order", "id": message_id, "action": "sell_pct", "shares": qty})
+                elif step["do"] == "stop":
+                    action = macros.STOP_AT[step["at"]]
+                    stop = _primary_stop(book, symbol)
+                    if stop is None:
+                        await self.submit({"type": "order", "id": message_id, "action": action})
+                    else:
+                        plan = build_plan(make_view(book), action, None, None)
+                        target = next(intent.stop_price for intent in plan.intents if intent.stop_price)
+                        await self.submit({"type": "modify", "id": message_id, "orderId": stop.id, "price": target})
+                elif step["do"] == "trail":
+                    mode, length, kind = macros.TRAIL_MODES[step["mode"]]
+                    await self.set_trail({"symbol": symbol, "mode": mode, "length": length or 10, "mult": 0, "maKind": kind})
+                elif step["do"] == "cancel_entries":
+                    for order in [o for o in book.orders if o.symbol == symbol and o.side == "BUY" and o.status in WORKING]:
+                        await self.submit({"type": "cancel", "id": f"{message_id}-{order.id}", "orderId": order.id})
+                elif step["do"] == "flatten":
+                    await self.submit({"type": "order", "id": message_id, "action": "flatten"})
+            except DeskError as exc:
+                ran = f" after {', '.join(done)}" if done else ""
+                raise DeskError(f"{item['name']}: stopped at '{label}'{ran}. {exc.message}") from exc
+            done.append(label)
+        return f"{item['name']} on {symbol}: {', '.join(done)}"
 
     def start_ep_refresh(self) -> None:
         """The Refresh button: rescan in the background, so the socket stays free while EP Desk scrapes."""

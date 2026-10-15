@@ -255,6 +255,12 @@ def build_plan(view: View, action: str, price: float | None, shares: int | None)
             intents=[Intent(symbol, "SELL", view.qty, "LMT", limit_price=_bid_sell(view), label="sell 100")]
         )
 
+    if action == "sell_pct":
+        # A custom button's sell: the share count is worked out by the desk from the long.
+        qty = int(shares or 0)
+        _require_long(view.qty, qty)
+        return Plan(intents=[Intent(symbol, "SELL", qty, "LMT", limit_price=_bid_sell(view), label="button sell")])
+
     if action == "trim_20":
         qty = fraction_qty(view.qty, 0.20)
         _require_long(view.qty, qty)

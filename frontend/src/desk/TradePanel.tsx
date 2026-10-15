@@ -94,6 +94,7 @@ type Props = {
   preview: ReactNode;
   ready: boolean;
   locked: string;
+  buttons?: ReactNode;
 };
 
 const KeyContext = createContext<{
@@ -274,6 +275,7 @@ export function TradePanel(props: Props) {
                 <Key action="sell_100" label="All" sub="bid" kind="sell" disabled={flat} />
                 <Key action="arm_trim" label="At click" sub="33%" disabled={flat} />
               </Group>
+              {props.buttons}
               <div className="working">
                 <div className="section-head">
                   <span className="label">Working {props.symbol}</span>
