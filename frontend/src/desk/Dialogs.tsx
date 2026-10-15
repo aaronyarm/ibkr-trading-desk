@@ -52,7 +52,7 @@ export function SettingsDialog(props: {
   const capPct = Number(draft.maxPositionPct);
   const capValue = Number.isFinite(capPct) ? (capital * capPct) / 100 : 0;
 
-  const field = (key: Exclude<keyof typeof draft, "confirmOrders">, label: string, hint: string) => (
+  const field = (key: Exclude<keyof typeof draft, "confirmOrders" | "stopExt">, label: string, hint: string) => (
     <label className="field">
       <span>{label}</span>
       <input
@@ -88,6 +88,7 @@ export function SettingsDialog(props: {
                 maxLossR: Number(draft.maxLossR),
                 maxLosers: Number(draft.maxLosers),
                 confirmOrders: draft.confirmOrders,
+                stopExt: draft.stopExt,
               })
             }
           >
@@ -136,6 +137,26 @@ export function SettingsDialog(props: {
           {field("maxLosers", "Max losing trades", "Per day. 0 turns it off")}
         </div>
       </div>
+      <div className="dialog-section">
+        <span className="label">Stops trigger</span>
+        <p className="quiet">
+          Stops stay working until cancelled (GTC) either way. This only sets when a price can set them off. Applies to new stops and to the
+          stops working now.
+        </p>
+        <div className="seg wide" role="radiogroup" aria-label="When stops can trigger">
+          <button type="button" role="radio" aria-checked={!draft.stopExt} className={!draft.stopExt ? "on" : ""} onClick={() => setDraft((current) => ({ ...current, stopExt: false }))}>
+            Regular hours only
+          </button>
+          <button type="button" role="radio" aria-checked={draft.stopExt} className={draft.stopExt ? "on" : ""} onClick={() => setDraft((current) => ({ ...current, stopExt: true }))}>
+            Regular + extended (GTC+)
+          </button>
+        </div>
+        <p className="quiet">
+          {draft.stopExt
+            ? "A thin pre- or post-market print through your stop can set it off."
+            : "Pre- and post-market prints are ignored. A gap down at the open sells at the open, which can be below the stop."}
+        </p>
+      </div>
       <label className="toggle">
         <input
           type="checkbox"
@@ -161,6 +182,7 @@ function toDraft(settings: Settings) {
     maxLossR: String(settings.maxLossR ?? 0),
     maxLosers: String(settings.maxLosers ?? 0),
     confirmOrders: settings.confirmOrders,
+    stopExt: settings.stopExt ?? true,
   };
 }
 

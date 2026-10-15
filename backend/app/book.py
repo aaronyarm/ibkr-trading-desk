@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 
 from app.bars import NY as NY_TZ, Bar, DailyStats, base_price, daily_stats, generate_bars
 from app.errors import DeskError
+from app.health import in_regular_session
 from app.hotkeys import Intent, Modify, Plan, View, round_px
 from app.store import Store
 
@@ -22,6 +23,8 @@ SETTINGS = (
     ("max_shares", "max_shares", lambda value: int(float(value))),
     ("max_notional", "max_notional", float),
     ("confirm_orders", "confirm_orders", lambda value: str(value) in {"1", "true", "True"}),
+    # Protective sell stops may trigger in pre- and post-market (True) or in regular hours only.
+    ("stop_ext", "stop_ext", lambda value: str(value) in {"1", "true", "True"}),
     ("max_loss_r", "max_loss_r", float),
     ("max_losers", "max_losers", lambda value: int(float(value))),
 )
@@ -127,6 +130,7 @@ class Book:
     excess_override: float | None = None
     unreal_override: float | None = None
     confirm_orders: bool = False
+    stop_ext: bool = True
     max_loss_r: float = 3
     max_losers: int = 0
     history: list[dict] = field(default_factory=list)
@@ -610,6 +614,8 @@ class FakeBroker:
             if order.order_type in STOP_TYPES:
                 if order.stop_price is None:
                     continue
+                if order.side == "SELL" and not self.book.stop_ext and not in_regular_session():
+                    continue
                 if order.side == "SELL" and quote.last > order.stop_price:
                     continue
                 if order.side == "BUY" and quote.last < order.stop_price:
@@ -764,6 +770,7 @@ def public_state(book: Book, mode: str, ready: bool, message: str) -> dict:
             "maxShares": book.max_shares,
             "maxNotional": book.max_notional,
             "confirmOrders": book.confirm_orders,
+            "stopExt": book.stop_ext,
             "maxLossR": book.max_loss_r,
             "maxLosers": book.max_losers,
         },
@@ -1024,7 +1031,10 @@ def describe_plan(book: Book, plan: Plan) -> dict:
             price = f" @ {intent.stop_price}"
         elif intent.order_type == "LMT":
             price = f" @ {intent.limit_price}"
-        lines.append(f"{intent.side} {intent.qty} {intent.symbol} {intent.order_type}{price} {intent.tif}")
+        when = ""
+        if intent.side == "SELL" and intent.order_type in STOP_TYPES:
+            when = " · triggers in extended hours too" if book.stop_ext else " · triggers in regular hours only"
+        lines.append(f"{intent.side} {intent.qty} {intent.symbol} {intent.order_type}{price} {intent.tif}{when}")
 
     net = _account(book)["netLiq"] or 1
     quote = book.quotes.get(symbol)

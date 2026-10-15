@@ -252,6 +252,7 @@ export type Settings = {
   maxShares: number;
   maxNotional: number;
   confirmOrders: boolean;
+  stopExt?: boolean;
   maxLossR: number;
   maxLosers: number;
   hotkeys?: Record<string, string>;

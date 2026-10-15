@@ -634,7 +634,11 @@ class IbBroker:
         else:
             raise DeskError("Unknown order type")
         order.tif = intent.tif
-        order.outsideRth = intent.outside_rth
+        # A protective sell stop follows the trader's choice; everything else keeps its own setting.
+        if intent.side == "SELL" and intent.order_type in STOP_TYPES:
+            order.outsideRth = self.book.stop_ext
+        else:
+            order.outsideRth = intent.outside_rth
         order.orderRef = intent.label[:32]
         order.transmit = transmit
         if intent.attach and parent_id:
@@ -713,6 +717,20 @@ class IbBroker:
             return False
         finally:
             self.ib.orderStatusEvent -= check
+
+    def set_stop_session(self, outside_rth: bool) -> int:
+        """Apply the trigger-hours choice to every working sell stop. Returns how many changed."""
+        changed = 0
+        for trade in list(self._trades.values()):
+            order = trade.order
+            if order.action != "SELL" or order.orderType not in STOP_TYPES:
+                continue
+            if trade.orderStatus.status not in WORKING or bool(order.outsideRth) == outside_rth:
+                continue
+            order.outsideRth = outside_rth
+            self.ib.placeOrder(trade.contract, order)
+            changed += 1
+        return changed
 
     def _modify(self, change) -> None:
         if not str(change.order_id).isdigit():

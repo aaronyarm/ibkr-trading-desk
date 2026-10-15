@@ -331,6 +331,8 @@ class Desk:
             clean[key] = str(number)
         if "confirmOrders" in values:
             clean["confirm_orders"] = "1" if values["confirmOrders"] else "0"
+        if "stopExt" in values:
+            clean["stop_ext"] = "1" if values["stopExt"] else "0"
         if "orhStop" in values:
             if values["orhStop"] not in {"lod", "mid", "l3"}:
                 raise DeskError("ORH stop is low of day, half range or 3-day low")
@@ -346,6 +348,11 @@ class Desk:
             for broker in (self.fake, self.ib):
                 if broker is not None:
                     load_settings(broker.book, self.store)
+            ib = self.ib if self.mode == "paper" and self.ib is not None and self.ib.ready else None
+        if "stop_ext" in clean and ib is not None:
+            changed = ib.set_stop_session(clean["stop_ext"] == "1")
+            if changed:
+                self.audit.log("settings", self.mode, message=f"Trigger hours changed on {changed} working stop(s)")
         await self._send(self.state())
 
     async def set_trail(self, msg: dict) -> None:
