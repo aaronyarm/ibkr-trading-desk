@@ -545,6 +545,14 @@ class IbBroker:
         self.store.add_list(list_name)
         self.book.lists.setdefault(list_name, [])
 
+    def clear_list(self, list_name: str) -> None:
+        self.store.clear_list(list_name)
+        self.book.lists[list_name] = []
+
+    def delete_list(self, list_name: str) -> None:
+        self.store.delete_list(list_name)
+        self.book.lists.pop(list_name, None)
+
     def snapshot(self, message: str) -> dict:
         return public_state(self.book, "paper", self.ready, message)
 

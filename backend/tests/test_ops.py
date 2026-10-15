@@ -1,0 +1,250 @@
+"""Days in trade, breakeven, list clearing, the EP gapper feed and Telegram alerts."""
+
+import asyncio
+import json
+import sqlite3
+import time
+from datetime import date, datetime
+from types import SimpleNamespace
+
+import pytest
+
+from app import ep_feed
+from app.alerts import Alerts
+from app.book import Book, Order, Position, _positions
+from app.desk import Desk
+from app.errors import DeskError
+from app.held import NY, Held, sessions_held
+
+
+def _run(coro):
+    return asyncio.run(coro)
+
+
+def _ts(text: str) -> float:
+    return datetime.fromisoformat(text).replace(tzinfo=NY).timestamp()
+
+
+# Days in trade
+
+
+def test_entry_day_is_day_one_and_weekends_do_not_count():
+    assert sessions_held(date(2026, 10, 12), date(2026, 10, 12)) == 1  # Monday
+    assert sessions_held(date(2026, 10, 12), date(2026, 10, 16)) == 5  # Friday
+    assert sessions_held(date(2026, 10, 16), date(2026, 10, 19)) == 2  # Friday to Monday
+
+
+def _audit_conn(fills):
+    conn = sqlite3.connect(":memory:")
+    conn.execute("create table audit (id integer primary key, ts real, day text, mode text, kind text, symbol text, ref text, message text, data text)")
+    for stamp, side, qty in fills:
+        conn.execute(
+            "insert into audit (ts, mode, kind, symbol, data) values (?, 'paper', 'fill', 'RKLB', ?)",
+            (stamp, json.dumps({"side": side, "qty": qty})),
+        )
+    return conn
+
+
+def test_open_date_comes_from_the_fill_that_opened_the_position():
+    conn = _audit_conn(
+        [
+            (_ts("2026-10-01 10:00"), "BUY", 100),
+            (_ts("2026-10-02 10:00"), "SELL", 100),  # flat
+            (_ts("2026-10-12 10:00"), "BUY", 50),  # this trade
+            (_ts("2026-10-13 10:00"), "BUY", 50),  # add
+            (_ts("2026-10-14 10:00"), "SELL", 30),  # partial
+        ]
+    )
+    rows = [{"symbol": "RKLB", "qty": 70}]
+    Held(conn).annotate("paper", rows, now=_ts("2026-10-16 12:00"))
+    assert rows[0]["openedDay"] == "2026-10-12"
+    assert rows[0]["daysHeld"] == 5
+
+
+def test_position_the_log_cannot_explain_starts_now_and_is_kept():
+    conn = _audit_conn([(_ts("2026-10-12 10:00"), "BUY", 50)])
+    held = Held(conn)
+    rows = [{"symbol": "RKLB", "qty": 80}]  # 30 bought outside the desk
+    held.annotate("paper", rows, now=_ts("2026-10-15 12:00"))
+    assert rows[0]["openedDay"] == "2026-10-15"
+    later = [{"symbol": "RKLB", "qty": 80}]
+    Held(conn).annotate("paper", later, now=_ts("2026-10-16 12:00"))  # survives a restart
+    assert later[0]["openedDay"] == "2026-10-15" and later[0]["daysHeld"] == 2
+
+
+def test_closing_forgets_the_date_and_an_unsettled_book_changes_nothing():
+    conn = _audit_conn([])
+    held = Held(conn)
+    held.annotate("paper", [{"symbol": "RKLB", "qty": 10}], now=_ts("2026-10-12 12:00"))
+    held.annotate("paper", [], now=_ts("2026-10-13 12:00"), settled=False)  # mid reconnect
+    rows = [{"symbol": "RKLB", "qty": 10}]
+    held.annotate("paper", rows, now=_ts("2026-10-13 12:00"))
+    assert rows[0]["openedDay"] == "2026-10-12"
+    held.annotate("paper", [], now=_ts("2026-10-14 12:00"))
+    rows = [{"symbol": "RKLB", "qty": 10}]
+    held.annotate("paper", rows, now=_ts("2026-10-15 12:00"))
+    assert rows[0]["openedDay"] == "2026-10-15"
+
+
+def test_snapshot_rows_carry_days_held():
+    rows = Desk().state()["positions"]
+    assert rows and all(row["daysHeld"] >= 1 and row["openedDay"] for row in rows)
+
+
+# Breakeven
+
+
+def _book_with_stop(stop):
+    book = Book(account_id="DU1", note="")
+    book.r_dollars = 100
+    book.positions["RKLB"] = Position("RKLB", 100, 20.0)
+    book.orders.append(Order("1", "RKLB", "SELL", 100, "STP", None, stop, "Submitted", "GTC"))
+    return book
+
+
+def test_breakeven_and_locked_r():
+    below = _positions(_book_with_stop(19.0))[0]
+    assert below["breakeven"] is False and below["lockedR"] is None
+    even = _positions(_book_with_stop(20.0))[0]
+    assert even["breakeven"] is True and even["lockedR"] == 0
+    above = _positions(_book_with_stop(21.5))[0]
+    assert above["breakeven"] is True and above["lockedR"] == 1.5
+
+
+# Lists
+
+
+def test_clear_empties_a_list_but_keeps_it():
+    async def go():
+        desk = Desk()
+        await desk.control({"type": "watch", "op": "clear", "name": "Main"})
+        assert desk.state()["lists"]["Main"] == []
+        await desk.control({"type": "watch", "op": "add", "name": "Main", "symbol": "NVDA"})
+        assert desk.state()["lists"]["Main"] == ["NVDA"]
+        assert [symbol for symbol in desk.store.lists()["Main"] if symbol] == ["NVDA"]
+
+    _run(go())
+
+
+def test_delete_list_and_protected_lists():
+    async def go():
+        desk = Desk()
+        await desk.control({"type": "watch", "op": "add-list", "name": "Temp"})
+        await desk.control({"type": "watch", "op": "delete-list", "name": "Temp"})
+        assert "Temp" not in desk.state()["lists"]
+        with pytest.raises(DeskError, match="cannot be deleted"):
+            await desk.control({"type": "watch", "op": "delete-list", "name": "Main"})
+        with pytest.raises(DeskError, match="No list"):
+            await desk.control({"type": "watch", "op": "clear", "name": "Nope"})
+
+    _run(go())
+
+
+# EP gapper feed
+
+
+def test_feed_takes_only_passing_names_strongest_gap_first():
+    payload = {
+        "movers": [
+            {"symbol": "AAA", "epScan": "fail", "gapPct": 30},
+            {"symbol": "bbb", "epScan": "pass", "gapPct": 9},
+            {"symbol": "CCC", "epScan": "pass", "gapPct": 22},
+            {"symbol": "DDD", "epScan": "building", "gapPct": 15},
+        ]
+    }
+    assert ep_feed.passing(payload) == ["CCC", "BBB"]
+    assert ep_feed.passing({"error": "x"}) == []
+
+
+def test_feed_adds_each_name_once_a_day_so_a_cleared_list_stays_clear():
+    async def go():
+        desk = Desk()
+        assert await desk.take_ep(["CCC", "BBB"]) == ["CCC", "BBB"]
+        assert desk.state()["lists"][ep_feed.LIST_NAME] == ["CCC", "BBB"]
+        await desk.control({"type": "watch", "op": "clear", "name": ep_feed.LIST_NAME})
+        assert await desk.take_ep(["CCC", "BBB", "EEE"]) == ["EEE"]
+        assert desk.state()["lists"][ep_feed.LIST_NAME] == ["EEE"]
+        desk.store.set_setting(ep_feed.SEEN_KEY, ep_feed.dump_seen("2000-01-01", {"CCC"}))
+        assert await desk.take_ep(["CCC"]) == ["CCC"]  # a new day lets it back
+
+    _run(go())
+
+
+# Alerts
+
+
+def test_alert_cooldown_drops_repeats():
+    alerts = Alerts(token="", chat="")
+    assert alerts.notify("a", key="k", cooldown=60)
+    assert not alerts.notify("a", key="k", cooldown=60)
+    assert alerts.notify("b")
+    assert list(alerts.queue) == ["Desk · a", "Desk · b"]
+
+
+def _paper_desk(positions, orders=()):
+    desk = Desk()
+    book = Book(account_id="DU1", note="")
+    for position in positions:
+        book.positions[position.symbol] = position
+    book.orders.extend(orders)
+    desk.ib = SimpleNamespace(book=book, ready=True, want=True)
+    desk.mode = "paper"
+    desk.health = lambda: {"ok": True, "reason": ""}
+    return desk
+
+
+def test_unprotected_position_alerts_once_after_the_grace():
+    desk = _paper_desk([Position("RKLB", 50, 20.0)])
+    desk.watch_once(now=100.0)
+    desk.watch_once(now=110.0)
+    assert not desk.alerts.queue
+    desk.watch_once(now=131.0)
+    desk.watch_once(now=200.0)
+    assert [text for text in desk.alerts.queue if "NO protective stop" in text] == ["Desk · RKLB: 50 shares held with NO protective stop."]
+    desk.ib.book.orders.append(Order("9", "RKLB", "SELL", 50, "STP", None, 19.0, "Submitted", "GTC"))
+    desk.watch_once(now=205.0)
+    assert desk.alerts.queue[-1] == "Desk · RKLB is protected again."
+
+
+def test_feed_problem_alerts_after_the_grace_and_on_recovery():
+    desk = _paper_desk([])
+    desk.health = lambda: {"ok": False, "reason": "Quotes for RKLB are 20 s old"}
+    desk.watch_once(now=0.0)
+    desk.watch_once(now=31.0)
+    assert "New entries are blocked" in desk.alerts.queue[-1]
+    desk.health = lambda: {"ok": True, "reason": ""}
+    desk.watch_once(now=40.0)
+    assert desk.alerts.queue[-1] == "Desk · Feed recovered. Entries are open again."
+
+
+def test_fills_and_stop_hits_alert_in_paper_only():
+    desk = Desk()
+    desk._broker_event("fill", "RKLB", "1", side="BUY", qty=10, price=20.0, label="risk buy")
+    assert not desk.alerts.queue  # demo
+    desk.mode = "paper"
+    desk._broker_event("fill", "RKLB", "1", side="BUY", qty=10, price=20.0, label="risk buy")
+    desk._broker_event("fill", "RKLB", "2", side="SELL", qty=10, price=19.0, label="stop")
+    assert list(desk.alerts.queue) == ["Desk · Filled: BUY 10 RKLB @ 20.0 (risk buy)", "Desk · Stop hit: SELL 10 RKLB @ 19.0"]
+
+
+def test_short_gateway_drop_is_silent_and_long_one_alerts(monkeypatch):
+    import app.desk as desk_module
+
+    monkeypatch.setattr(desk_module, "DROP_GRACE", 0.05)
+
+    async def go():
+        quick = _paper_desk([])
+        quick._gateway_event("disconnect", "Gateway dropped the connection")
+        quick._gateway_event("connect", "Reconnected after 2 tries")
+        await asyncio.sleep(0.1)
+        assert not quick.alerts.queue
+
+        slow = _paper_desk([])
+        slow.ib.ready = False
+        slow._gateway_event("disconnect", "Gateway dropped the connection")
+        await asyncio.sleep(0.1)
+        assert "Gateway has been down" in slow.alerts.queue[-1]
+        slow._gateway_event("connect", "Reconnected after 9 tries")
+        assert slow.alerts.queue[-1] == "Desk · Gateway is back. Reconnected after 9 tries"
+
+    _run(go())

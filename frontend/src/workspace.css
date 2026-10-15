@@ -372,3 +372,13 @@
   .ws.phone .tabbar button { padding: 7px 0 8px; }
   .ws.phone .market-context { display: none; }
 }
+
+/* Breakeven: the stop is at or over cost. */
+.be-mark { margin-left: 6px; padding: 0 5px; border-radius: 4px; font-size: 10px; font-weight: 600; color: var(--up); border: 1px solid var(--up); opacity: 0.9; }
+
+/* Watchlist list actions */
+.watch-actions { display: flex; gap: 4px; padding: 0 12px 6px; }
+.watch-actions button { flex: 1; height: 24px; font-size: 11px; color: var(--muted); background: transparent; border: 1px solid var(--line); border-radius: 4px; cursor: pointer; }
+.watch-actions button:hover:not(:disabled) { color: var(--text); border-color: var(--line-strong); }
+.watch-actions button.armed { color: var(--down); border-color: var(--down); background: var(--down-soft); }
+.watch-actions button:disabled { opacity: 0.4; cursor: not-allowed; }

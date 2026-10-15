@@ -38,6 +38,10 @@ export type Position = {
   riskR: number | null;
   belowEma10: boolean | null;
   belowEma20: boolean | null;
+  breakeven: boolean | null;
+  lockedR: number | null;
+  openedDay?: string;
+  daysHeld?: number;
 };
 
 export type WorkingOrder = {

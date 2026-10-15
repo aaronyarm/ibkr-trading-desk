@@ -1,0 +1,6 @@
+[Unit]
+Description=Back up the desk database
+
+[Service]
+Type=oneshot
+ExecStart=/opt/desk/deploy/hetzner/desk-backup.sh

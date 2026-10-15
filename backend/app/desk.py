@@ -22,12 +22,15 @@ from app.book import (
     make_view,
     plan_modify,
 )
+from app.alerts import Alerts
 from app.audit import Audit, ny_day
 from app.health import assess, in_regular_session
 from app.errors import DeskError, GatewayUnreachable
 from app import gateway
 from app.hotkeys import Intent, Modify, Plan, build_manual, build_plan, round_px
 from app.ib.session import assert_local_paper
+from app import ep_feed
+from app.held import Held
 from app.news import NewsService
 from app.store import Store
 from app.trail import Trail, make_trail, next_stop, trail_level
@@ -36,7 +39,13 @@ log = logging.getLogger("desk")
 SYMBOL = re.compile(r"[A-Z][A-Z0-9.]{0,7}")
 PUSH_DELAY = 0.1
 TRAIL_EVERY = 10
+# Alerts: a Gateway drop is reported only if it outlasts a normal reconnect (the nightly restart takes ~1 min).
+DROP_GRACE = 150
+UNPROTECTED_GRACE = 30
+FEED_GRACE = 30
 ORH_ACTIONS = {"buy_orh_1", "buy_orh_5"}
+# Markets feeds the market strip; Main is where the desk lands. Both can be cleared, not deleted.
+PROTECTED_LISTS = {"Markets", "Main"}
 # Settings panel field, store key, check.
 SETTING_FIELDS = {
     "tradingCapital": ("trading_capital", lambda value: value >= 0),
@@ -56,6 +65,15 @@ class Desk:
         self.news = news or NewsService(self.store.conn, key=None if store is not None else "")
         self._news_task: asyncio.Task | None = None
         self.audit = Audit(self.store.conn, on_entry=self._stream_audit)
+        self.held = Held(self.store.conn)
+        self.alerts = Alerts()
+        self._drop_alerted = False
+        self._drop_task: asyncio.Task | None = None
+        # Symbol -> when it was first seen held with no stop; feed problem -> when it started.
+        self._unprotected_since: dict[str, float] = {}
+        self._unprotected_alerted: set[str] = set()
+        self._feed_bad_since: float | None = None
+        self._feed_alerted = False
         self._locked_day = ""
         # Reconnect check: what the desk last saw, and what changed while it was away.
         self._last_snapshot: dict | None = None
@@ -92,6 +110,7 @@ class Desk:
             payload["ready"] = self.mode == "demo"
             payload["message"] = self.message
         payload["type"] = "snapshot"
+        self.held.annotate(self.mode, payload["positions"], settled=bool(payload.get("ready")))
         payload["gateway"] = {"modes": gateway.modes(), "connecting": self.connecting}
         payload["settings"]["hotkeys"] = self.hotkeys
         payload["drawings"] = self.drawings.get(payload["symbol"], [])
@@ -398,6 +417,7 @@ class Desk:
             await self.connect_mode(mode)
         except DeskError as exc:
             self.message = exc.message
+            self.alerts.notify(f"Connect failed: {exc.message}", key="connect-fail", cooldown=600)
             await self._send({"type": "ack", "id": "", "ok": False, "message": exc.message})
         except Exception:
             log.exception("connect failed")
@@ -522,6 +542,7 @@ class Desk:
             payload["ready"] = self.mode == "demo"
             payload["message"] = self.message
         payload["type"] = "book"
+        self.held.annotate(self.mode, payload["positions"], settled=bool(payload.get("ready")))
         payload["gateway"] = {"modes": gateway.modes(), "connecting": self.connecting}
         payload["settings"]["hotkeys"] = self.hotkeys
         payload["drawings"] = self.drawings.get(payload["symbol"], [])
@@ -553,6 +574,8 @@ class Desk:
         if reason and self._locked_day != ny_day():
             self._locked_day = ny_day()
             self.audit.log("lock", self.mode, book.symbol, message=f"New entries locked. {reason}")
+            if self.mode == "paper":
+                self.alerts.notify(f"Kill switch: new entries locked for today. {reason}")
         return {
             "locked": bool(reason),
             "reason": reason,
@@ -684,11 +707,89 @@ class Desk:
     def _broker_event(self, kind: str, symbol: str, ref: str, **data) -> None:
         if kind == "fill":
             message = f"{data.get('side')} {data.get('qty')} {symbol} @ {data.get('price')}"
+            if self.mode == "paper":
+                label = str(data.get("label") or "")
+                head = "Stop hit" if label == "stop" else "Filled"
+                self.alerts.notify(f"{head}: {message}" + (f" ({label})" if label and label != "stop" else ""))
+        if kind in {"disconnect", "connect"} and self.mode == "paper":
+            self._gateway_event(kind, str(data.get("status", "")))
         elif kind == "realized":
             message = f"Realized {data.get('value')}"
         else:
             message = str(data.get("status", ""))
         self.audit.log(kind, self.mode, symbol, ref, message, **data)
+
+    def _gateway_event(self, kind: str, status: str) -> None:
+        if kind == "connect":
+            if self._drop_task is not None:
+                self._drop_task.cancel()
+                self._drop_task = None
+            if self._drop_alerted:
+                self._drop_alerted = False
+                self.alerts.notify(f"Gateway is back. {status}")
+            return
+        if "Reconnect stopped" in status or "not a paper account" in status:
+            self.alerts.notify(f"Gateway reconnect refused: {status}", key="refused", cooldown=600)
+            return
+        if self._drop_task is None or self._drop_task.done():
+            try:
+                self._drop_task = asyncio.get_running_loop().create_task(self._alert_if_still_down())
+            except RuntimeError:
+                pass
+
+    async def _alert_if_still_down(self) -> None:
+        await asyncio.sleep(DROP_GRACE)
+        ib = self.ib
+        if self.mode == "paper" and ib is not None and ib.want and not ib.ready:
+            self._drop_alerted = True
+            self.alerts.notify(
+                f"Gateway has been down for {DROP_GRACE // 60}+ min. Orders are off; stops already at IB still work. The desk keeps retrying.",
+                key="drop",
+                cooldown=1800,
+            )
+
+    async def run_watch(self) -> None:
+        """Every few seconds: positions with no stop, and a feed or IB link gone quiet."""
+        while True:
+            await asyncio.sleep(5)
+            try:
+                self.watch_once()
+            except Exception:
+                log.exception("watch pass failed")
+
+    def watch_once(self, now: float | None = None) -> None:
+        now = time.monotonic() if now is None else now
+        if self.mode != "paper" or self.ib is None or not self.ib.ready:
+            self._unprotected_since.clear()
+            self._feed_bad_since = None
+            return
+        book = self.ib.book
+        bare = {symbol for symbol, position in book.positions.items() if position.qty > 0 and _primary_stop(book, symbol) is None}
+        for symbol in list(self._unprotected_since):
+            if symbol not in bare:
+                del self._unprotected_since[symbol]
+                if symbol in self._unprotected_alerted:
+                    self._unprotected_alerted.discard(symbol)
+                    held = book.positions.get(symbol)
+                    self.alerts.notify(f"{symbol} is protected again." if held and held.qty > 0 else f"{symbol} closed.")
+        for symbol in bare:
+            since = self._unprotected_since.setdefault(symbol, now)
+            if now - since >= UNPROTECTED_GRACE and symbol not in self._unprotected_alerted:
+                self._unprotected_alerted.add(symbol)
+                qty = book.positions[symbol].qty
+                self.alerts.notify(f"{symbol}: {qty} shares held with NO protective stop.")
+        health = self.health()
+        if health["ok"]:
+            if self._feed_alerted:
+                self.alerts.notify("Feed recovered. Entries are open again.")
+            self._feed_bad_since = None
+            self._feed_alerted = False
+            return
+        if self._feed_bad_since is None:
+            self._feed_bad_since = now
+        if now - self._feed_bad_since >= FEED_GRACE and not self._feed_alerted:
+            self._feed_alerted = True
+            self.alerts.notify(f"{health['reason']}. New entries are blocked until it recovers.", key="feed", cooldown=900)
 
     def _stream_audit(self, entry: dict) -> None:
         try:
@@ -774,6 +875,46 @@ class Desk:
                 log.exception("news pass failed")
             await asyncio.sleep(30)
 
+    async def run_ep_feed(self) -> None:
+        """Add the EP Desk scanner's passing gappers to the EP gappers list. Off unless DESK_EP_URL is set."""
+        url = ep_feed.feed_url()
+        if not url:
+            return
+        import httpx
+
+        async with self.lock:
+            for broker in self._brokers():
+                broker.add_list(ep_feed.LIST_NAME)
+        async with httpx.AsyncClient() as client:
+            while True:
+                try:
+                    await self.take_ep(await ep_feed.fetch(url, client))
+                except Exception as exc:
+                    log.warning("EP feed pass failed: %s", exc)
+                await asyncio.sleep(ep_feed.EVERY_SECONDS)
+
+    async def take_ep(self, symbols: list[str]) -> list[str]:
+        day = ny_day()
+        seen = ep_feed.load_seen(self.store.get_setting(ep_feed.SEEN_KEY), day)
+        new = [symbol for symbol in dict.fromkeys(symbols) if symbol not in seen and SYMBOL.fullmatch(symbol)]
+        if not new:
+            return []
+        async with self.lock:
+            for broker in self._brokers():
+                broker.add_list(ep_feed.LIST_NAME)
+                for symbol in new:
+                    broker.add_symbol(ep_feed.LIST_NAME, symbol)
+            ib = self.ib if self.mode == "paper" else None
+        self.store.set_setting(ep_feed.SEEN_KEY, ep_feed.dump_seen(day, seen | set(new)))
+        if ib is not None:
+            await ib.resubscribe()
+        await self.push_book()
+        return new
+
+    def _brokers(self) -> list:
+        """Both books hold the lists; keep them alike so a connect or disconnect shows the same lists."""
+        return [self.fake] if self.ib is None else [self.fake, self.ib]
+
     def news_detail(self, msg: dict) -> dict:
         ids = msg.get("ids") or []
         if not isinstance(ids, list):
@@ -799,18 +940,26 @@ class Desk:
         symbol = str(msg.get("symbol", "")).strip().upper()
         if not name:
             raise DeskError("Name the list")
+        if op not in {"add-list", "add", "remove", "clear", "delete-list"}:
+            raise DeskError("Unknown list change")
+        if op == "add" and not SYMBOL.fullmatch(symbol):
+            raise DeskError("Symbol looks wrong")
+        if op == "delete-list" and name in PROTECTED_LISTS:
+            raise DeskError(f"{name} cannot be deleted. Clear it instead.")
         async with self.lock:
-            broker = self._active()
-            if op == "add-list":
-                broker.add_list(name)
-            elif op == "add":
-                if not SYMBOL.fullmatch(symbol):
-                    raise DeskError("Symbol looks wrong")
-                broker.add_symbol(name, symbol)
-            elif op == "remove":
-                broker.remove_symbol(name, symbol)
-            else:
-                raise DeskError("Unknown list change")
+            if op in {"clear", "delete-list"} and name not in self._active().book.lists:
+                raise DeskError(f"No list named {name}")
+            for broker in self._brokers():
+                if op == "add-list":
+                    broker.add_list(name)
+                elif op == "add":
+                    broker.add_symbol(name, symbol)
+                elif op == "remove":
+                    broker.remove_symbol(name, symbol)
+                elif op == "clear":
+                    broker.clear_list(name)
+                else:
+                    broker.delete_list(name)
             ib = self.ib if self.mode == "paper" else None
         if ib is not None:
             await ib.resubscribe()

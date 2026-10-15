@@ -178,7 +178,7 @@ export function TradePanel(props: Props) {
                 <span className="pill bad" title="No protective stop is working for this position">No stop</span>
               ) : (
                 <span className="protected" title={`Protective stop at ${px(position.stop)}`}>
-                  <Shield /> Protected
+                  <Shield /> {position.breakeven ? ((position.lockedR ?? 0) > 0.004 ? `Locked +${num(position.lockedR, 1)}R` : "Breakeven") : "Protected"}
                 </span>
               )
             ) : null}
@@ -194,6 +194,11 @@ export function TradePanel(props: Props) {
                 <Fact label="Stop" value={px(position.stop)} tone="stopc" />
                 <Fact label="Open %" value={pct(position.openPnlPct)} tone={tone(position.openPnlPct)} />
                 <Fact label="Account" value={num(position.pctAccount, 1, "%")} />
+                <Fact
+                  label="In trade"
+                  value={position.daysHeld == null ? "—" : `Day ${position.daysHeld}`}
+                  title={position.openedDay ? `Opened ${position.openedDay}. The entry day is day 1.` : undefined}
+                />
                 <Fact label="Risk" value={position.riskR == null ? "—" : `${num(position.riskR, 2)}R`} title={money(position.riskDollars)} />
               </dl>
             </>

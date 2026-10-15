@@ -461,6 +461,14 @@ class FakeBroker:
         self.store.add_list(list_name)
         self.book.lists.setdefault(list_name, [])
 
+    def clear_list(self, list_name: str) -> None:
+        self.store.clear_list(list_name)
+        self.book.lists[list_name] = []
+
+    def delete_list(self, list_name: str) -> None:
+        self.store.delete_list(list_name)
+        self.book.lists.pop(list_name, None)
+
     def tick(self) -> None:
         for symbol, quote in self.book.quotes.items():
             step = 0.01 if quote.last >= 1 else 0.0001
@@ -832,6 +840,11 @@ def _position_dict(book: Book, position: Position, last: float, stop: Order | No
         "riskPct": None if risk is None else round(risk / net * 100, 2),
         "openR": round(pnl / book.r_dollars, 2) if book.r_dollars else 0,
         "riskR": None if risk is None or not book.r_dollars else round(risk / book.r_dollars, 2),
+        # Stop at or over cost: the trade can no longer lose. lockedR is what the stop guarantees.
+        "breakeven": None if stop is None or stop.stop_price is None else stop.stop_price >= position.avg,
+        "lockedR": None
+        if stop is None or stop.stop_price is None or stop.stop_price < position.avg or not book.r_dollars
+        else round((stop.stop_price - position.avg) * position.qty / book.r_dollars, 2),
         "belowEma10": _below(last, stats.ema10 if stats else None),
         "belowEma20": _below(last, stats.ema20 if stats else None),
     }

@@ -145,6 +145,16 @@ class Store:
         self.conn.execute("insert into symbols values (?, '', 0)", (list_name,))
         self.conn.commit()
 
+    def clear_list(self, list_name: str) -> None:
+        """Empty a list but keep it, so it stays in the picker."""
+        self.conn.execute("delete from symbols where list_name = ? and symbol != ''", (list_name,))
+        self.conn.execute("insert into symbols values (?, '', 0) on conflict(list_name, symbol) do nothing", (list_name,))
+        self.conn.commit()
+
+    def delete_list(self, list_name: str) -> None:
+        self.conn.execute("delete from symbols where list_name = ?", (list_name,))
+        self.conn.commit()
+
     def trails(self) -> list[tuple[str, str, int, float, str]]:
         return list(self.conn.execute("select symbol, mode, length, mult, ma_kind from trails order by symbol"))
 

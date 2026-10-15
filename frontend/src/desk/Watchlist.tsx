@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { FitList } from "./fit";
 import type { DeskState, Quote } from "./types";
 import { num, pct, px, tone } from "./format";
@@ -6,6 +6,9 @@ import { num, pct, px, tone } from "./format";
 type SortKey = "symbol" | "changePct" | "rvol" | "adr";
 
 const NEW_LIST = "__new__";
+// Markets feeds the market strip; Main is where the desk lands. Both can be cleared, never deleted.
+const PROTECTED = new Set(["Markets", "Main"]);
+const ARM_MS = 3000;
 const ROW = 46;
 const SORTS: { key: SortKey; label: string; title: string }[] = [
   { key: "symbol", label: "A–Z", title: "Sort by symbol" },
@@ -30,6 +33,27 @@ export function Watchlist(props: Props) {
   const lists = Object.keys(props.state.lists).filter((name) => name !== "Markets");
   const shownList = lists.includes(listName) ? listName : lists[0] ?? "Main";
   const markets = props.state.lists.Markets ?? [];
+  // Clear and Delete take two clicks: the first arms the button for 3 s.
+  const [armed, setArmed] = useState<"" | "clear" | "delete">("");
+  useEffect(() => {
+    if (!armed) return;
+    const timer = window.setTimeout(() => setArmed(""), ARM_MS);
+    return () => window.clearTimeout(timer);
+  }, [armed]);
+  useEffect(() => setArmed(""), [shownList]);
+
+  function act(kind: "clear" | "delete") {
+    if (armed !== kind) {
+      setArmed(kind);
+      return;
+    }
+    setArmed("");
+    if (kind === "clear") props.onWatch("clear", shownList);
+    else {
+      props.onWatch("delete-list", shownList);
+      setListName("Main");
+    }
+  }
 
   const openBySymbol = useMemo(() => {
     const map = new Map<string, number>();
@@ -98,6 +122,24 @@ export function Watchlist(props: Props) {
       >
         <input aria-label={`Add a symbol to ${shownList}`} placeholder={`Add to ${shownList}`} value={adding} spellCheck={false} onChange={(event) => setAdding(event.target.value.toUpperCase())} />
       </form>
+      <div className="watch-actions">
+        <button
+          className={armed === "clear" ? "armed" : ""}
+          disabled={!rows.length}
+          title={`Remove every symbol from ${shownList}`}
+          onClick={() => act("clear")}
+        >
+          {armed === "clear" ? `Clear ${rows.length}? Click again` : "Clear list"}
+        </button>
+        <button
+          className={armed === "delete" ? "armed" : ""}
+          disabled={PROTECTED.has(shownList)}
+          title={PROTECTED.has(shownList) ? `${shownList} can be cleared, not deleted` : `Delete the ${shownList} list`}
+          onClick={() => act("delete")}
+        >
+          {armed === "delete" ? "Delete? Click again" : "Delete list"}
+        </button>
+      </div>
       <div className="watch-sort" role="group" aria-label="Sort the list">
         {SORTS.map((item) => (
           <button key={item.key} title={item.title} className={sort.key === item.key ? "on" : ""} onClick={() => pickSort(item.key)}>

@@ -134,6 +134,7 @@ function Positions(props: { rows: Position[]; active: string; open: Map<string, 
           <thead>
             <tr>
               <th>Symbol</th>
+              <th title="Sessions in the trade; the entry day is day 1">Day</th>
               <th>Qty</th>
               <th>Avg</th>
               <th>Last</th>
@@ -152,6 +153,7 @@ function Positions(props: { rows: Position[]; active: string; open: Map<string, 
                   {row.symbol}
                   <OpenMark count={props.open.get(row.symbol)} />
                 </td>
+                <td title={row.openedDay ? `Opened ${row.openedDay}` : undefined}>{row.daysHeld ?? "—"}</td>
                 <td>{row.qty.toLocaleString("en-US")}</td>
                 <td>{px(row.avgCost)}</td>
                 <td>{px(row.last)}</td>
@@ -160,7 +162,10 @@ function Positions(props: { rows: Position[]; active: string; open: Map<string, 
                 </td>
                 <td className={tone(row.openR)}>{signed(row.openR)}</td>
                 <td>{num(row.pctAccount, 0, "%")}</td>
-                <td className={row.stop == null ? "down" : ""}>{row.stop == null ? "none" : px(row.stop)}</td>
+                <td className={row.stop == null ? "down" : ""}>
+                  {row.stop == null ? "none" : px(row.stop)}
+                  <BeMark row={row} />
+                </td>
                 <td>{row.riskR == null ? "—" : num(row.riskR, 2)}</td>
                 <td className={row.belowEma20 ? "down" : row.belowEma10 ? "flat" : "up"}>
                   {row.belowEma20 ? "< 20E" : row.belowEma10 ? "< 10E" : row.belowEma10 == null ? "—" : "above"}
@@ -421,5 +426,16 @@ function Row(props: { label: string; value: string; tone?: string }) {
       <dt>{props.label}</dt>
       <dd className={props.tone}>{props.value}</dd>
     </div>
+  );
+}
+
+/** BE once the stop sits at or over cost: the trade can no longer lose. Shows the R the stop locks in. */
+export function BeMark({ row }: { row: Position }) {
+  if (!row.breakeven) return null;
+  const locked = row.lockedR ?? 0;
+  return (
+    <span className="be-mark" title={locked > 0 ? `Stop locks in ${num(locked, 2)}R` : "Stop at breakeven: this trade can no longer lose"}>
+      {locked > 0.004 ? `+${num(locked, 1)}R` : "BE"}
+    </span>
   );
 }
