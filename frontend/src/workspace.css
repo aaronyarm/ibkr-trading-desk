@@ -500,3 +500,8 @@
   .pane-head .chip-icon { display: inline-block; }
   .pane-tools { gap: 4px; }
 }
+
+/* Fixed-width readouts: hover values never change the header's width */
+.pane-head .ohlc b, .pane-head .legend .num { display: inline-block; min-width: calc(var(--price-ch, 6) * 1ch); }
+.pane-head .ohlc b.vol { min-width: 7ch; }
+.pane-head .ohlc .chg { display: inline-block; min-width: 8ch; }

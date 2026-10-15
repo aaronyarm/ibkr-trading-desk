@@ -176,6 +176,9 @@ export function ChartPane(props: Props) {
   // hover readouts change length, and a header that shrank back would move the chart under the
   // mouse, end the hover, grow again, and flicker.
   const headRef = useRef<HTMLElement>(null);
+  // Readouts get fixed widths sized for the longest price on the chart, so hovering bars with
+  // shorter or longer numbers never changes the header's width.
+  const priceCh = useMemo(() => Math.max(4, ...props.bars.map((bar) => px(bar.high).length)), [props.bars]);
   useEffect(() => {
     const head = headRef.current;
     if (!head) return;
@@ -957,7 +960,7 @@ export function ChartPane(props: Props) {
   return (
     // The chart under the mouse takes the chart keys (timeframes, zoom, lines).
     <section className={`pane ${props.focused ? "focused" : ""}`} onPointerDown={props.onFocus} onPointerEnter={props.onFocus}>
-      <header ref={headRef} className="pane-head" onDoubleClick={(event) => event.target === event.currentTarget && props.onMaximize()}>
+      <header ref={headRef} className="pane-head" style={{ ["--price-ch" as string]: priceCh }} onDoubleClick={(event) => event.target === event.currentTarget && props.onMaximize()}>
         <TimeframeMenu
           barSize={props.barSize}
           range={props.range}
@@ -972,11 +975,11 @@ export function ChartPane(props: Props) {
             <span>H <b>{px(shownBar.high)}</b></span>
             <span>L <b>{px(shownBar.low)}</b></span>
             <span>C <b className={shownBar.close >= shownBar.open ? "up" : "down"}>{px(shownBar.close)}</b></span>
-            {change != null ? <span className={change >= 0 ? "up" : "down"}>{change >= 0 ? "+" : ""}{change.toFixed(2)}%</span> : null}
-            <span className="hide-sm">V <b>{compact(shownBar.volume)}</b></span>
+            <span className={`chg ${change == null ? "" : change >= 0 ? "up" : "down"}`}>{change == null ? "—" : `${change >= 0 ? "+" : ""}${change.toFixed(2)}%`}</span>
+            <span className="hide-sm">V <b className="vol">{compact(shownBar.volume)}</b></span>
             {volAvgAt.get(shownBar.time) != null ? (
               <span className="hide-sm" title={`Average volume of the last ${VOL_MA} bars`}>
-                <i className="vol-ma-key" /> {props.barSize === "1 day" ? "Avg 50d" : `Avg ${VOL_MA}`} <b>{compact(volAvgAt.get(shownBar.time) ?? null)}</b>
+                <i className="vol-ma-key" /> {props.barSize === "1 day" ? "Avg 50d" : `Avg ${VOL_MA}`} <b className="vol">{compact(volAvgAt.get(shownBar.time) ?? null)}</b>
               </span>
             ) : null}
           </div>
