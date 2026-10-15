@@ -136,10 +136,10 @@ export function Watchlist(props: Props) {
         <button
           className={armed === "clear" ? "armed" : ""}
           disabled={!rows.length}
-          title={`Remove every symbol from ${shownList}`}
+          title={armed === "clear" ? "Click again to clear" : `Remove every symbol from ${shownList}`}
           onClick={() => act("clear")}
         >
-          {armed === "clear" ? `Clear ${rows.length}? Click again` : "Clear list"}
+          {armed === "clear" ? `Clear ${rows.length}?` : "Clear"}
         </button>
         <button
           className={armed === "delete" ? "armed" : ""}
@@ -147,7 +147,7 @@ export function Watchlist(props: Props) {
           title={PROTECTED.has(shownList) ? `${shownList} can be cleared, not deleted` : `Delete the ${shownList} list`}
           onClick={() => act("delete")}
         >
-          {armed === "delete" ? "Delete? Click again" : "Delete list"}
+          {armed === "delete" ? "Delete?" : "Delete"}
         </button>
       </div>
       <div className="watch-sort" role="group" aria-label="Sort the list">
