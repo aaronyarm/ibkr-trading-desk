@@ -216,7 +216,7 @@ body.resizing .plot { pointer-events: none; }
 .seg button:hover:not(.on) { color: var(--text); }
 
 /* Charts */
-.pane { position: relative; min-width: 0; min-height: 0; display: grid; grid-template-rows: 38px minmax(0, 1fr); background: var(--surface); container-type: inline-size; }
+.pane { position: relative; min-width: 0; min-height: 0; display: grid; grid-template-rows: auto minmax(0, 1fr); background: var(--surface); container-type: inline-size; }
 .pane.focused::after { content: ""; position: absolute; inset: 0; pointer-events: none; box-shadow: inset 0 0 0 1px rgba(110, 155, 255, 0.45); }
 .pane-head { display: flex; align-items: center; gap: 8px; padding: 0 10px; border-bottom: 1px solid var(--line); min-width: 0; }
 .pane-head select { padding: 3px 6px; font-size: 12px; background: transparent; border-color: transparent; }
@@ -268,9 +268,7 @@ body.resizing .plot { pointer-events: none; }
 /* Menus whose items carry no leading mark */
 .menu.plain button { grid-template-columns: 1fr auto; }
 .menu-foot { padding: 6px 8px 4px; color: var(--faint); font-size: 11px; border-top: 1px solid var(--line); margin-top: 4px; }
-@container (max-width: 780px) { .pane .legend { display: none; } }
-@container (max-width: 560px) { .pane .ohlc .hide-sm { display: none; } }
-@container (max-width: 470px) { .pane .ohlc { display: none; } }
+/* The header wraps onto a second row instead of hiding prices and studies. */
 
 /* News tooltip on the chart */
 .chart-tip {

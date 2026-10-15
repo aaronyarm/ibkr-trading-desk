@@ -482,3 +482,8 @@
 .alert-opt { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--muted); cursor: pointer; }
 .alert-action { color: var(--stop); }
 .alert-presets { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; padding: 0 12px; font-size: 12px; }
+
+/* Chart header: wrap to more rows when the pane is narrow; nothing is cut off */
+.ws:not(.phone) .pane-head { flex-wrap: wrap; row-gap: 4px; min-height: 38px; padding: 4px 10px; }
+.ws:not(.phone) .pane-head > .ohlc, .ws:not(.phone) .pane-head > .legend { overflow: visible; flex-wrap: wrap; row-gap: 2px; }
+.ws:not(.phone) .pane-head .spacer { flex: 1 0 0; min-width: 0; }
