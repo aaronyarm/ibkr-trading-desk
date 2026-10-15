@@ -88,13 +88,13 @@ export function crossLabel(time: Time, daily: boolean): string {
 function overlaysFor(barSize: string): Overlay[] {
   if (DAILY.includes(barSize)) {
     return [
-      { key: "e10", label: "EMA 10", color: C.accent, calc: (bars) => ema(bars, 10) },
-      { key: "e20", label: "EMA 20", color: C.orh, calc: (bars) => ema(bars, 20) },
-      { key: "s50", label: "SMA 50", color: C.stop, calc: (bars) => sma(bars, 50) },
+      { key: "e10", label: "E10", color: C.accent, calc: (bars) => ema(bars, 10) },
+      { key: "e20", label: "E20", color: C.orh, calc: (bars) => ema(bars, 20) },
+      { key: "s50", label: "S50", color: C.stop, calc: (bars) => sma(bars, 50) },
     ];
   }
   return [
-    { key: "e9", label: "EMA 9", color: C.accent, calc: (bars) => ema(bars, 9) },
+    { key: "e9", label: "E9", color: C.accent, calc: (bars) => ema(bars, 9) },
     { key: "vwap", label: "VWAP", color: C.stop, calc: (bars) => vwap(bars, true) },
   ];
 }
@@ -950,7 +950,7 @@ export function ChartPane(props: Props) {
             <span className="hide-sm">V <b>{compact(shownBar.volume)}</b></span>
             {volAvgAt.get(shownBar.time) != null ? (
               <span className="hide-sm" title={`Average volume of the last ${VOL_MA} bars`}>
-                <i className="vol-ma-key" /> {props.barSize === "1 day" ? "50d avg" : `${VOL_MA}-bar avg`} <b>{compact(volAvgAt.get(shownBar.time) ?? null)}</b>
+                <i className="vol-ma-key" /> {props.barSize === "1 day" ? "Avg 50d" : `Avg ${VOL_MA}`} <b>{compact(volAvgAt.get(shownBar.time) ?? null)}</b>
               </span>
             ) : null}
           </div>
