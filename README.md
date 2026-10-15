@@ -24,11 +24,24 @@ npm run dev
 
 The page talks to the desk at `http://127.0.0.1:8787`. Open http://127.0.0.1:5173
 
-In Gateway, enable socket clients, set the paper port to 4002, trust `127.0.0.1`, and leave Read-Only API off. Then use Connect paper in the header.
+In Gateway, enable socket clients, set the paper port to 4002, trust `127.0.0.1`, and leave Read-Only API off. Then pick Paper and press Connect in the header. The port comes from `DESK_PAPER_PORT` (default 4002).
 
 To run on other ports, start the backend with `DESK_ORIGINS=http://127.0.0.1:<page port>` and the page with `VITE_DESK=127.0.0.1:<desk port>`. The socket refuses pages from any other origin, so a random website cannot place orders.
 
 The desk also refuses a Gateway login whose account is not a paper account (`DU…` / `DF…`), even on a paper port.
+
+## Server (Hetzner)
+
+The desk can run on a server beside IB Gateway. `deploy/hetzner` holds what that needs:
+
+- `ibgateway-paper.service` runs Gateway under IBC and Xvfb as user `ibgw`. It is not started at boot.
+- `desk.service` runs the desk as user `desk` on `127.0.0.1:8787`, reading `/opt/desk/desk.env` (`MASSIVE_API_KEY`, `DESK_ORIGINS`, `DESK_PAPER_UNIT`, `DESK_PAPER_HOST`, `DESK_PAPER_PORT`, `DESK_PAPER_CLIENT_ID`).
+- `50-desk-gateway.rules` lets the `desk` user start, stop and restart that one unit, and nothing else.
+- `paper.ini.template` becomes `/opt/ibc/paper.ini` (owner `ibgw`, mode 600). The paper username and password go there and nowhere else. The desk never reads them.
+
+`tailscale serve --bg --https=8443 http://127.0.0.1:8787` publishes the page on the tailnet only. The firewall allows SSH and Tailscale; Gateway's API port is never public and refuses anything but localhost.
+
+Connect asks for Paper or Live, not a port. Live is shown but refused until paper QA is done. With `DESK_PAPER_UNIT` set, Connect starts Gateway and waits up to 150 s for its login; Disconnect stops it, so it stays logged out until the next Connect. If the desk or the server restarts while connected, the desk starts Gateway and connects again. Gateway restarts itself daily at 06:00 UTC to keep the login all week.
 
 ## Trading tools
 
