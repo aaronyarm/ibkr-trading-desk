@@ -265,7 +265,8 @@ export function ChartPane(props: Props) {
       lastValueVisible: false,
       crosshairMarkerVisible: false,
     });
-    chart.priceScale("rs").applyOptions({ scaleMargins: { top: 0.58, bottom: 0.2 }, visible: false });
+    // A narrow band just above the volume, so the line reads as a trend without covering the candles.
+    chart.priceScale("rs").applyOptions({ scaleMargins: { top: 0.7, bottom: 0.17 }, visible: false });
     overlayRef.current = new Map(
       overlays.map((overlay) => [
         overlay.key,

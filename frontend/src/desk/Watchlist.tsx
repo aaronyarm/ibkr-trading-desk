@@ -232,6 +232,8 @@ export function Watchlist(props: Props) {
 
 function ColumnMenu(props: { prefs: WatchPrefs; onChange: (next: WatchPrefs) => void }) {
   const [open, setOpen] = useState(false);
+  // The watchlist column clips overflow, so the menu is placed in the viewport under its button.
+  const [at, setAt] = useState<{ left: number; top: number }>({ left: 0, top: 0 });
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!open) return;
@@ -245,13 +247,19 @@ function ColumnMenu(props: { prefs: WatchPrefs; onChange: (next: WatchPrefs) => 
     props.onChange({ ...props.prefs, cols: props.prefs.cols.includes(key) ? props.prefs.cols.filter((item) => item !== key) : [...props.prefs.cols, key] });
   return (
     <div className="news-menu" ref={box}>
-      <button className="icon-btn sm" title="Columns and heat colour" aria-label="Watchlist columns" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
+      <button className="icon-btn sm" title="Columns and heat colour" aria-label="Watchlist columns" aria-expanded={open}
+        onClick={(event) => {
+          const rect = event.currentTarget.getBoundingClientRect();
+          setAt({ left: Math.min(rect.left, window.innerWidth - 262), top: rect.bottom + 6 });
+          setOpen((value) => !value);
+        }}
+      >
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
           <path d="M4 5h16M4 12h16M4 19h16M9 3v18M15 3v18" />
         </svg>
       </button>
       {open ? (
-        <ul className="menu watch-cols" role="menu">
+        <ul className="menu watch-cols" role="menu" style={{ left: at.left, top: at.top }}>
           <li className="menu-foot">Show under each symbol</li>
           {COLUMNS.filter((column) => column.key !== "changePct").map((column) => {
             const checked = props.prefs.cols.includes(column.key);

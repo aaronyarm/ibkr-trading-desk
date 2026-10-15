@@ -75,3 +75,14 @@ def test_stop_line_parsing():
     assert STOP_SENT.search("SELL 42 SOXL STP @ 95.22 GTC").group(1) == "95.22"
     assert STOP_SENT.search("Move 34 stop to 53.72").group(1) == "53.72"
     assert STOP_SENT.search("BUY 20 RKLB LMT @ 55.7 DAY") is None
+
+
+def test_held_symbols_get_quotes_even_when_in_no_list():
+    from app.book import Position
+    from app.ib.client import IbBroker
+    from app.store import Store
+
+    broker = IbBroker(Store(":memory:"), lambda: None)
+    broker.book.positions["SOXL"] = Position("SOXL", 42, 107.01)
+    wanted = broker._wanted()
+    assert wanted[0] == broker.book.symbol and "SOXL" in wanted

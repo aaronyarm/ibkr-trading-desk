@@ -356,8 +356,12 @@ class IbBroker:
         return contract
 
     def _wanted(self) -> list[str]:
-        """Active symbol first so the quote cap never drops it."""
+        """Active symbol first, then open positions, so the quote cap never drops them."""
         ordered: dict[str, None] = {self.book.symbol: None}
+        # A held symbol needs a live price for P&L, risk and stops even when it is in no list.
+        for symbol, position in self.book.positions.items():
+            if position.qty:
+                ordered.setdefault(symbol, None)
         for listed in self.book.lists.values():
             for symbol in listed:
                 ordered.setdefault(symbol, None)
