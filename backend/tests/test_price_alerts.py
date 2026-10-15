@@ -123,11 +123,11 @@ def test_repeating_alert_rearms_only_after_the_condition_clears():
 def test_time_alert_fires_once_a_weekday():
     alerts = PriceAlerts(sqlite3.connect(":memory:"))
     alerts.add("", "time", 15 * 60 + 50, repeat=True, action="close_check")
-    assert alerts.check({}, {}, {}, clock=("2026-10-16", 15 * 60 + 49, 4)) == []
-    assert len(alerts.check({}, {}, {}, clock=("2026-10-16", 15 * 60 + 50, 4))) == 1
-    assert alerts.check({}, {}, {}, clock=("2026-10-16", 15 * 60 + 55, 4)) == []
-    assert alerts.check({}, {}, {}, clock=("2026-10-17", 16 * 60, 5)) == []  # Saturday
-    assert len(alerts.check({}, {}, {}, clock=("2026-10-19", 15 * 60 + 51, 0))) == 1
+    assert alerts.check({}, {}, {}, clock=("2026-10-16", 15 * 60 + 49, True)) == []
+    assert len(alerts.check({}, {}, {}, clock=("2026-10-16", 15 * 60 + 50, True))) == 1
+    assert alerts.check({}, {}, {}, clock=("2026-10-16", 15 * 60 + 55, True)) == []
+    assert alerts.check({}, {}, {}, clock=("2026-10-17", 16 * 60, False)) == []  # Saturday or a holiday
+    assert len(alerts.check({}, {}, {}, clock=("2026-10-19", 15 * 60 + 51, True))) == 1
 
 
 def test_trading_alert_needs_a_symbol_and_a_known_action():

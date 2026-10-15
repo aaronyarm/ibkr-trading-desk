@@ -1,18 +1,15 @@
 import { useEffect, useState } from "react";
+import type { CalendarDay } from "./types";
 
-// New York session clock: what phase the market is in and how long until the next one.
-// Weekends are skipped; exchange holidays are not known here.
-const PHASES: { at: number; label: string }[] = [
-  { at: 4 * 60, label: "Premarket" },
-  { at: 9 * 60 + 30, label: "Open" },
-  { at: 9 * 60 + 35, label: "5m OR set" },
-  { at: 16 * 60, label: "Close" },
-  { at: 20 * 60, label: "After hours end" },
-];
+// New York session clock: the market's phase and how long until the next one.
+// Holidays and 1 pm early closes come from the desk's NYSE calendar.
 
-function nyParts(now: Date): { weekday: number; seconds: number; clock: string } {
+function nyParts(now: Date): { date: string; weekday: number; seconds: number; clock: string } {
   const parts = new Intl.DateTimeFormat("en-US", {
     timeZone: "America/New_York",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
     weekday: "short",
     hour: "2-digit",
     minute: "2-digit",
@@ -21,53 +18,70 @@ function nyParts(now: Date): { weekday: number; seconds: number; clock: string }
   }).formatToParts(now);
   const get = (type: string) => parts.find((part) => part.type === type)?.value ?? "0";
   const weekday = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].indexOf(get("weekday"));
-  const hour = Number(get("hour"));
-  const minute = Number(get("minute"));
-  const second = Number(get("second"));
-  return { weekday, seconds: hour * 3600 + minute * 60 + second, clock: `${get("hour")}:${get("minute")}:${get("second")}` };
+  const seconds = Number(get("hour")) * 3600 + Number(get("minute")) * 60 + Number(get("second"));
+  return { date: `${get("year")}-${get("month")}-${get("day")}`, weekday, seconds, clock: `${get("hour")}:${get("minute")}:${get("second")}` };
 }
 
 function span(seconds: number): string {
-  const h = Math.floor(seconds / 3600);
+  const d = Math.floor(seconds / 86400);
+  const h = Math.floor((seconds % 86400) / 3600);
   const m = Math.floor((seconds % 3600) / 60);
   const s = seconds % 60;
   const two = (value: number) => String(value).padStart(2, "0");
+  if (d) return `${d}d ${h}h`;
   return h ? `${h}:${two(m)}:${two(s)}` : `${m}:${two(s)}`;
 }
 
-export function sessionStatus(now: Date): { phase: string; next: string; tone: "open" | "ext" | "closed" } {
-  const { weekday, seconds } = nyParts(now);
-  const weekend = weekday === 0 || weekday === 6;
-  const minutes = seconds / 60;
-  const phase =
-    weekend || minutes < 4 * 60 || minutes >= 20 * 60
-      ? "Closed"
-      : minutes < 9 * 60 + 30
-        ? "Premarket"
-        : minutes < 16 * 60
-          ? "Market open"
-          : "After hours";
-  const tone = phase === "Market open" ? "open" : phase === "Closed" ? "closed" : "ext";
-  if (!weekend) {
-    const upcoming = PHASES.find((item) => item.at * 60 > seconds);
-    if (upcoming) return { phase, next: `${upcoming.label} in ${span(upcoming.at * 60 - seconds)}`, tone };
-  }
-  // Next weekday's premarket.
-  let days = 1;
-  while ([0, 6].includes((weekday + days) % 7)) days += 1;
-  const until = days * 86400 - seconds + 4 * 3600;
-  return { phase, next: `Premarket in ${span(until)}`, tone };
+function addDays(iso: string, days: number): { iso: string; weekday: number } {
+  const day = new Date(`${iso}T12:00:00Z`);
+  day.setUTCDate(day.getUTCDate() + days);
+  return { iso: day.toISOString().slice(0, 10), weekday: day.getUTCDay() };
 }
 
-export function SessionClock() {
+export function sessionStatus(now: Date, calendar: CalendarDay[]): { phase: string; next: string; tone: "open" | "ext" | "closed" } {
+  const { date, weekday, seconds } = nyParts(now);
+  const byDate = new Map(calendar.map((item) => [item.date, item]));
+  const closedDay = (iso: string, day: number) => day === 0 || day === 6 || (byDate.get(iso) && !byDate.get(iso)!.close);
+  const today = byDate.get(date);
+  if (!closedDay(date, weekday)) {
+    const close = today?.close ? 13 * 3600 : 16 * 3600;
+    const extEnd = today?.close ? 17 * 3600 : 20 * 3600;
+    const steps: [number, string][] = [
+      [4 * 3600, "Premarket"],
+      [9.5 * 3600, "Open"],
+      [9.5 * 3600 + 300, "5m OR set"],
+      [close, today?.close ? "Early close (1 pm)" : "Close"],
+      [extEnd, "After hours end"],
+    ];
+    const phase = seconds < 4 * 3600 || seconds >= extEnd ? "Closed" : seconds < 9.5 * 3600 ? "Premarket" : seconds < close ? "Market open" : "After hours";
+    const tone = phase === "Market open" ? "open" : phase === "Closed" ? "closed" : "ext";
+    const upcoming = steps.find(([at]) => at > seconds);
+    if (upcoming) return { phase: today?.close && phase === "Market open" ? "Open · closes 1 pm" : phase, next: `${upcoming[1]} in ${span(upcoming[0] - seconds)}`, tone };
+  }
+  // Next trading day's premarket, skipping weekends and holidays.
+  let ahead = 1;
+  let next = addDays(date, ahead);
+  while (closedDay(next.iso, next.weekday) && ahead < 14) {
+    ahead += 1;
+    next = addDays(date, ahead);
+  }
+  const holiday = today && !today.close && weekday !== 0 && weekday !== 6 ? today.name : "";
+  return { phase: holiday ? `Closed · ${holiday}` : "Closed", next: `Premarket in ${span(ahead * 86400 - seconds + 4 * 3600)}`, tone: "closed" };
+}
+
+export function SessionClock(props: { calendar: CalendarDay[] }) {
   const [now, setNow] = useState(() => new Date());
   useEffect(() => {
     const timer = window.setInterval(() => setNow(new Date()), 1000);
     return () => window.clearInterval(timer);
   }, []);
-  const status = sessionStatus(now);
+  const status = sessionStatus(now, props.calendar);
+  const soon = props.calendar.find((item) => item.date >= nyParts(now).date);
   return (
-    <div className={`session-clock ${status.tone}`} title="New York time. Exchange holidays are not taken into account.">
+    <div
+      className={`session-clock ${status.tone}`}
+      title={`New York time.${soon ? ` Next: ${soon.name} ${soon.date}${soon.close ? " (closes 1 pm)" : " (closed)"}.` : ""}`}
+    >
       <span className="num">{nyParts(now).clock} ET</span>
       <b>{status.phase}</b>
       <span className="faint">{status.next}</span>

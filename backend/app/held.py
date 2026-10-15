@@ -10,8 +10,10 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 from zoneinfo import ZoneInfo
+
+from app import calendar
 
 NY = ZoneInfo("America/New_York")
 
@@ -21,16 +23,11 @@ def ny_date(stamp: float) -> date:
 
 
 def sessions_held(opened: date, today: date) -> int:
-    """Weekdays from the entry day to today, both counted: the entry day is day 1. Holidays are not skipped."""
+    """Trading days from the entry day to today, both counted: the entry day is day 1.
+    Weekends and NYSE holidays are skipped."""
     if today < opened:
         return 1
-    days = 0
-    current = opened
-    while current <= today:
-        if current.weekday() < 5:
-            days += 1
-        current += timedelta(days=1)
-    return max(days, 1)
+    return max(calendar.trading_days(opened, today), 1)
 
 
 class Held:

@@ -6,7 +6,7 @@ Each alert fires once and then stays in the list as fired until removed. Kinds:
   chg_up          change today at or over +value %
   chg_down        change today at or under -value %
   rvol            relative volume at or over value
-  time            New York time of day (value = minutes after midnight), weekdays only
+  time            New York time of day (value = minutes after midnight), NYSE trading days only
 An alert can repeat (it re-arms once its condition stops holding; a time alert fires once a
 day) and can carry an action the desk runs when it fires, after asking the trader first
 unless that is switched off. Checks run on quotes already in memory; nothing here touches
@@ -172,7 +172,7 @@ class PriceAlerts:
     ) -> list[Alert]:
         """Fire every waiting alert whose condition holds. `quotes` maps symbol to a Quote.
 
-        `clock` is (New York date, minutes after midnight, weekday) for time alerts.
+        `clock` is (New York date, minutes after midnight, trading day?) for time alerts.
         """
         fired: list[Alert] = []
         for alert in self.items.values():
@@ -181,8 +181,8 @@ class PriceAlerts:
             if alert.kind == "time":
                 if clock is None:
                     continue
-                day, minutes, weekday = clock
-                if weekday >= 5 or minutes < alert.value or self._time_day.get(alert.id) == day:
+                day, minutes, trading = clock
+                if not trading or minutes < alert.value or self._time_day.get(alert.id) == day:
                     continue
                 if alert.fired and _same_day(alert.fired, day):
                     self._time_day[alert.id] = day

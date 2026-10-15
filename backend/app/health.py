@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
+from app import calendar
 from app.bars import NY
 
 # A quote this old during the regular session counts as stale.
@@ -17,11 +18,13 @@ FAILS_TO_TRIP = 3
 
 
 def in_regular_session(now: datetime | None = None) -> bool:
+    """9:30 to the close (16:00, or 13:00 on an early-close day) on an NYSE trading day."""
     now = now or datetime.now(NY)
-    if now.weekday() >= 5:
+    if not calendar.is_trading_day(now.date()):
         return False
+    close = calendar.close_time(now.date())
     minutes = now.hour * 60 + now.minute
-    return 570 <= minutes < 960
+    return 570 <= minutes < close.hour * 60 + close.minute
 
 
 def assess(
@@ -46,7 +49,7 @@ def assess(
 def before_open(now: datetime | None = None) -> bool:
     """Weekday premarket, 4:00-9:35 New York (to 9:35 so the last premarket bar is in)."""
     now = now or datetime.now(NY)
-    if now.weekday() >= 5:
+    if not calendar.is_trading_day(now.date()):
         return False
     minutes = now.hour * 60 + now.minute
     return 240 <= minutes < 575

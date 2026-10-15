@@ -150,7 +150,10 @@ export type MacroStep =
   | { do: "flatten" };
 export type Macro = { id: string; name: string; key: string; steps: MacroStep[]; lines: string[] };
 
+export type CalendarDay = { date: string; name: string; close: string | null };
+
 export type DeskState = {
+  calendar?: CalendarDay[];
   pendingActions?: PendingAction[];
   macros?: Macro[];
   telegram?: TelegramPrefs;

@@ -654,7 +654,7 @@ export function Desk(props: { popout?: string }) {
             {feed.reason} · entries blocked
           </span>
         ) : null}
-        <SessionClock />
+        <SessionClock calendar={state.calendar ?? []} />
         {quote?.halted ? <span className="lock-pill halt" title="IB reports this symbol halted">{state.symbol} halted</span> : null}
         <div className="metrics">
           <Metric label="Day P&L" value={money(account.dayPnl)} extra={`${signed(account.dayR)}R`} tone={tone(account.dayPnl)} />

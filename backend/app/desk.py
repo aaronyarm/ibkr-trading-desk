@@ -35,6 +35,7 @@ from app.hotkeys import Intent, Modify, Plan, build_manual, build_plan, fraction
 from app.ib.session import assert_local_paper
 from app import ep_feed
 from app.fundamentals import Fundamentals
+from app import calendar as market_calendar
 from app import macros
 from app.held import Held
 from app.price_alerts import PriceAlerts, describe, describe_action
@@ -141,6 +142,7 @@ class Desk:
             payload["ready"] = self.mode == "demo"
             payload["message"] = self.message
         payload["type"] = "snapshot"
+        payload["calendar"] = market_calendar.upcoming(datetime.now(NY).date())
         payload["pendingActions"] = list(self.pending_actions.values())
         payload["macros"] = self.macro_list()
         payload["telegram"] = {"enabled": self.alerts.enabled, "categories": CATEGORIES, "off": sorted(self.alerts.off)}
@@ -1158,7 +1160,7 @@ class Desk:
             stats = book.stats.get(symbol)
             rvol[symbol] = quote.volume / stats.avg_volume if stats and stats.avg_volume else None
         now_ny = datetime.now(NY)
-        clock = (ny_day(), now_ny.hour * 60 + now_ny.minute, now_ny.weekday())
+        clock = (ny_day(), now_ny.hour * 60 + now_ny.minute, market_calendar.is_trading_day(now_ny.date()))
         fired = self.price_alerts.check(book.quotes, self._or_alert, rvol, clock=clock)
         for alert in fired:
             last = f" Last {alert.fired_price:g}." if alert.fired_price else ""

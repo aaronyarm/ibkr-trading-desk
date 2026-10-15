@@ -172,6 +172,31 @@ export function ChartPane(props: Props) {
   const bandRef = useRef<Map<string, ISeriesApi<"Line">>>(new Map());
   const avwapSeries = useRef<Map<string, ISeriesApi<"Line">>>(new Map());
   const [autoOff, setAutoOff] = useState(false);
+  // The header may wrap to a second row. Its height only grows while the pane keeps its width:
+  // hover readouts change length, and a header that shrank back would move the chart under the
+  // mouse, end the hover, grow again, and flicker.
+  const headRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const head = headRef.current;
+    if (!head) return;
+    let width = 0;
+    let tallest = 0;
+    const observer = new ResizeObserver(() => {
+      const box = head.getBoundingClientRect();
+      if (Math.abs(box.width - width) > 1) {
+        width = box.width;
+        tallest = 0;
+        head.style.minHeight = "";
+      }
+      const natural = head.scrollHeight;
+      if (natural > tallest) {
+        tallest = natural;
+        head.style.minHeight = `${tallest}px`;
+      }
+    });
+    observer.observe(head);
+    return () => observer.disconnect();
+  }, []);
   const [measure, setMeasure] = useState<{ a: MeasurePoint; b: MeasurePoint } | null>(null);
   const measuring = useRef(false);
   const overlayRef = useRef<Map<string, ISeriesApi<"Line">>>(new Map());
@@ -931,7 +956,7 @@ export function ChartPane(props: Props) {
   return (
     // The chart under the mouse takes the chart keys (timeframes, zoom, lines).
     <section className={`pane ${props.focused ? "focused" : ""}`} onPointerDown={props.onFocus} onPointerEnter={props.onFocus}>
-      <header className="pane-head" onDoubleClick={(event) => event.target === event.currentTarget && props.onMaximize()}>
+      <header ref={headRef} className="pane-head" onDoubleClick={(event) => event.target === event.currentTarget && props.onMaximize()}>
         <TimeframeMenu
           barSize={props.barSize}
           range={props.range}
