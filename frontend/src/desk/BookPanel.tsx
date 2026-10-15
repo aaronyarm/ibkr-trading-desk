@@ -4,7 +4,7 @@ import { Shield } from "./TradePanel";
 import type { Account, DeskState, Fill, PastOrder, Position, WorkingOrder } from "./types";
 import { compact, money, num, orderPrice, pct, px, signed, tone } from "./format";
 
-export type DockTab = "positions" | "orders" | "fills" | "tape" | "news" | "log" | "account";
+export type DockTab = "positions" | "orders" | "fills" | "alerts" | "tape" | "news" | "log" | "account";
 
 const HOLD_MS = 700;
 const ROW = 26;
@@ -21,6 +21,8 @@ type Props = {
   news: ReactNode;
   newsCount: number;
   log: ReactNode;
+  alerts: ReactNode;
+  alertCount: number;
   keys: Record<string, string>;
   onCancel: (id: string) => void;
   onCancelAll: () => void;
@@ -30,6 +32,7 @@ const TABS: [DockTab, string][] = [
   ["positions", "Positions"],
   ["orders", "Orders"],
   ["fills", "Fills"],
+  ["alerts", "Alerts"],
   ["tape", "Tape"],
   ["news", "News"],
   ["log", "Log"],
@@ -50,6 +53,7 @@ export function BookPanel(props: Props) {
     positions: props.state.positions.length,
     orders: props.state.orders.length,
     fills: props.state.fills.length,
+    alerts: props.alertCount,
   };
   const positions = props.state.positions;
   const naked = positions.filter((row) => row.stop == null);
@@ -75,6 +79,7 @@ export function BookPanel(props: Props) {
       <div className="tab-body">
         {tab === "news" ? props.news : null}
         {tab === "log" ? props.log : null}
+        {tab === "alerts" ? props.alerts : null}
         {tab === "positions" ? <Positions rows={positions} active={props.state.symbol} open={openBySymbol} onSymbol={props.onSymbol} /> : null}
         {tab === "orders" ? (
           <Orders

@@ -131,6 +131,8 @@ class Book:
     fundamentals: dict[str, dict] = field(default_factory=dict)
     # Today's premarket high and low per symbol.
     premarket: dict[str, tuple[float, float]] = field(default_factory=dict)
+    # Symbols with a waiting price alert: they need a live quote.
+    alert_symbols: list[str] = field(default_factory=list)
     or_high: dict[int, float] = field(default_factory=dict)
 
 

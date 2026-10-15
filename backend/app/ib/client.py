@@ -312,6 +312,32 @@ class IbBroker:
                 self.book.or_high[minutes] = high
         self._or_key = (symbol, today)
 
+    async def opening_range_for(self, symbol: str) -> dict[int, float]:
+        """1 and 5 min opening range highs of today's session for any symbol (for ORH alerts)."""
+        try:
+            contract = await self._contract(symbol)
+            rows = await self.ib.reqHistoricalDataAsync(
+                contract,
+                endDateTime="",
+                durationStr="1 D",
+                barSizeSetting="1 min",
+                whatToShow="TRADES",
+                useRTH=True,
+                formatDate=2,
+                keepUpToDate=False,
+            )
+        except Exception as exc:
+            log.warning("opening range for %s failed: %s", symbol, exc)
+            return {}
+        bars = [_ib_bar(bar) for bar in rows]
+        today = ny_today()
+        found = {}
+        for minutes in (1, 5):
+            high = opening_range(bars, minutes, today)
+            if high is not None:
+                found[minutes] = high
+        return found
+
     async def ensure_premarket(self, symbol: str) -> None:
         """Today's premarket high and low (4:00-9:30 New York) for one symbol."""
         today = ny_today()
@@ -362,9 +388,12 @@ class IbBroker:
         for symbol, position in self.book.positions.items():
             if position.qty:
                 ordered.setdefault(symbol, None)
+        for symbol in self.book.alert_symbols:
+            ordered.setdefault(symbol, None)
         for listed in self.book.lists.values():
             for symbol in listed:
-                ordered.setdefault(symbol, None)
+                if symbol:
+                    ordered.setdefault(symbol, None)
         return list(ordered)[:MAX_QUOTES]
 
     async def resubscribe(self) -> None:

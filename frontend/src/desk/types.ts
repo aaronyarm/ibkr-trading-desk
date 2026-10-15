@@ -118,7 +118,21 @@ export type GatewayInfo = { modes: { paper: GatewayMode; live: GatewayMode }; co
 
 export type EpFeed = { enabled: boolean; list: string; refreshing: boolean };
 
+export type PriceAlert = {
+  id: number;
+  symbol: string;
+  kind: "above" | "below" | "orh1" | "orh5" | "chg_up" | "chg_down" | "rvol";
+  value: number | null;
+  note: string;
+  text: string;
+  created: number;
+  fired: number | null;
+  firedPrice: number | null;
+};
+
 export type DeskState = {
+  alerts?: PriceAlert[];
+  epOrhAlerts?: boolean;
   levels?: Levels;
   marks?: ChartMark[];
   benchmark?: [number, number][];

@@ -13,6 +13,7 @@ import { SymbolSearch } from "./SymbolSearch";
 import { KeysDialog, SettingsDialog } from "./Dialogs";
 import { money, num, pct, px, signed, tone } from "./format";
 import { CHART_ONLY, CHART_PRESETS, IMMEDIATE, bindingFor, keymap, lookup } from "./keys";
+import { AlertsPanel } from "./AlertsPanel";
 import { SessionClock } from "./SessionClock";
 import { TradePanel, entryAction, loadEntry, saveEntry, type Entry, type StopBasis, type TrailConfig } from "./TradePanel";
 import { BAR_SIZES, RANGES, type AuditEntry, type DeskState, type Pane, type Events, type NewsDetail, type Pending, type Preview, type Quote } from "./types";
@@ -52,7 +53,7 @@ export function Desk(props: { popout?: string }) {
   const [drawer, setDrawer] = useState(false);
   const [entry, setEntryState] = useState<Entry>(loadEntry);
   const [entryPreview, setEntryPreview] = useState<Preview | null>(null);
-  const [armed, setArmed] = useState<"trim" | "move" | "trend" | null>(null);
+  const [armed, setArmed] = useState<"trim" | "move" | "trend" | "alert" | null>(null);
   const [command, setCommand] = useState<Command | null>(null);
   const [shares, setShares] = useState("100");
   const [price, setPrice] = useState("");
@@ -506,6 +507,18 @@ export function Desk(props: { popout?: string }) {
         benchmark={state.benchmark ?? []}
         overlays={layout.overlays}
         onOverlays={(next) => setLayout((current) => ({ ...current, overlays: next }))}
+        alerts={state.alerts ?? []}
+        onArmAlert={() => {
+          setFocused(pane.id);
+          setArmed((current) => (current === "alert" ? null : "alert"));
+        }}
+        onAlertClick={(level) => {
+          setArmed(null);
+          const last = quote?.last ?? 0;
+          control({ type: "alert", op: "add", symbol: state.symbol, kind: last && level < last ? "below" : "above", value: level });
+          notify(`Alert set: ${state.symbol} ${last && level < last ? "at or under" : "at or over"} ${level}`, "ok");
+        }}
+        onAlertDelete={(id) => control({ type: "alert", op: "delete", id })}
         riskPerShare={position && position.stop != null && position.avgCost > position.stop ? position.avgCost - position.stop : null}
         onFocus={() => setFocused(pane.id)}
         onRange={(barSize, nextRange, ext) => control({ type: "pane", paneId: pane.id, barSize, range: nextRange, ...(ext === undefined ? {} : { ext }) })}
@@ -821,6 +834,19 @@ export function Desk(props: { popout?: string }) {
                   if (next !== "news") setNewsFocus(null);
                 }}
                 newsCount={news.length}
+                alertCount={(state.alerts ?? []).filter((alert) => alert.fired == null).length}
+                alerts={
+                  <AlertsPanel
+                    alerts={state.alerts ?? []}
+                    symbol={state.symbol}
+                    epOrh={Boolean(state.epOrhAlerts)}
+                    onAdd={(symbol, kind, value) => control({ type: "alert", op: "add", symbol, kind, value })}
+                    onDelete={(id) => control({ type: "alert", op: "delete", id })}
+                    onClearFired={() => control({ type: "alert", op: "clear-fired" })}
+                    onEpOrh={(on) => control({ type: "alert", op: "epOrh", on })}
+                    onSymbol={pickSymbol}
+                  />
+                }
                 log={<LogPanel entries={audit} exportUrl={`${HTTP}/api/audit.csv`} onSymbol={pickSymbol} />}
                 news={
                   <NewsPanel

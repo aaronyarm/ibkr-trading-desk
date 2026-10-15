@@ -24,7 +24,7 @@ from app.book import (
 )
 from app.alerts import Alerts
 from app.audit import Audit, ny_day
-from app.health import assess, before_open, in_regular_session
+from app.health import assess, before_open, in_regular_session, minutes_into_session
 from app.errors import DeskError, GatewayUnreachable
 from app import gateway
 from app.hotkeys import Intent, Modify, Plan, build_manual, build_plan, round_px
@@ -32,6 +32,7 @@ from app.ib.session import assert_local_paper
 from app import ep_feed
 from app.fundamentals import Fundamentals
 from app.held import Held
+from app.price_alerts import PriceAlerts, describe
 from app.news import NewsService
 from app.store import Store
 from app.trail import Trail, make_trail, next_stop, trail_level
@@ -48,6 +49,7 @@ ORH_ACTIONS = {"buy_orh_1", "buy_orh_5"}
 # Markets feeds the market strip; Main is where the desk lands. Both can be cleared, not deleted.
 PROTECTED_LISTS = {"Markets", "Main"}
 BENCHMARK = "SPY"
+EP_ORH_KEY = "ep_orh_alerts"
 # "SELL 42 SOXL STP @ 95.22 GTC" and "Move 34 stop to 53.72" in a sent order's lines.
 STOP_SENT = re.compile(r"(?:SELL \d+ \S+ STP @ |Move \d+ stop to )([0-9]+(?:\.[0-9]+)?)")
 TRAIL_TO = re.compile(r"to ([0-9]+(?:\.[0-9]+)?)")
@@ -98,6 +100,11 @@ class Desk:
         self.fake = FakeBroker(self.store)
         self.fake.events = self._broker_event
         self.fundamentals = Fundamentals(self.store.conn, self.fake.book.fundamentals)
+        self.price_alerts = PriceAlerts(self.store.conn)
+        # Opening range highs per symbol for today's ORH alerts: {symbol: {1: high, 5: high}}.
+        self._or_alert: dict[str, dict[int, float]] = {}
+        self._or_alert_day = ""
+        self._alert_symbols: list[str] = []
         self.ib = None
         self.mode = "demo"
         self.message = ""
@@ -122,6 +129,8 @@ class Desk:
             payload["ready"] = self.mode == "demo"
             payload["message"] = self.message
         payload["type"] = "snapshot"
+        payload["alerts"] = self.price_alerts.view()
+        payload["epOrhAlerts"] = self.store.get_setting(EP_ORH_KEY) == "1"
         payload["marks"] = self.marks(payload["symbol"])
         payload["benchmark"] = self._benchmark()
         payload["epFeed"] = {"enabled": bool(ep_feed.feed_url()), "list": ep_feed.LIST_NAME, "refreshing": self.ep_refreshing}
@@ -266,6 +275,9 @@ class Desk:
             self.change_drawing(msg)
             await self.push_book()
             return
+        if kind == "alert":
+            await self._alert_control(msg)
+            return
         if kind == "epRefresh":
             self.start_ep_refresh()
             return
@@ -400,6 +412,7 @@ class Desk:
                 self.mode = "down"
         broker = IbBroker(self.store, self._on_ib)
         broker.book.fundamentals = self.fake.book.fundamentals
+        broker.book.alert_symbols = self.price_alerts.symbols()
         broker.events = self._broker_event
         broker.on_drop = lambda: self._remember_book(broker)
         broker.on_resync = lambda: self._check_after_resync(broker)
@@ -563,6 +576,8 @@ class Desk:
             payload["ready"] = self.mode == "demo"
             payload["message"] = self.message
         payload["type"] = "book"
+        payload["alerts"] = self.price_alerts.view()
+        payload["epOrhAlerts"] = self.store.get_setting(EP_ORH_KEY) == "1"
         # Marks and the benchmark change rarely; a book push carries them only when they do.
         marks = self.marks(payload["symbol"])
         marks_key = f"{payload['symbol']}|{len(marks)}|{marks[-1]['t'] if marks else 0}"
@@ -1009,6 +1024,100 @@ class Desk:
                     log.warning("EP feed pass failed: %s", exc)
                 await asyncio.sleep(ep_feed.EVERY_SECONDS)
 
+    async def _alert_control(self, msg: dict) -> None:
+        op = msg.get("op")
+        if op == "add":
+            symbol = str(msg.get("symbol") or self._active().book.symbol).strip().upper()
+            if not SYMBOL.fullmatch(symbol):
+                raise DeskError("Symbol looks wrong")
+            raw = msg.get("value")
+            value = None if raw in (None, "") else _number(raw, "Alert value looks wrong")
+            alert = self.price_alerts.add(symbol, str(msg.get("kind", "")), value, str(msg.get("note", ""))[:60])
+            self.audit.log("alert", self.mode, symbol, str(alert.id), f"Alert set: {describe(alert)}")
+        elif op == "delete":
+            self.price_alerts.delete(int(_number(msg.get("id"), "Alert id looks wrong")))
+        elif op == "clear-fired":
+            self.price_alerts.clear_fired()
+        elif op == "epOrh":
+            on = bool(msg.get("on"))
+            self.store.set_setting(EP_ORH_KEY, "1" if on else "")
+            if on:
+                for symbol in self._active().book.lists.get(ep_feed.LIST_NAME, []):
+                    if symbol:
+                        self.price_alerts.add(symbol, "orh5", None, "EP")
+        else:
+            raise DeskError("Unknown alert change")
+        await self._sync_alert_quotes()
+        await self.push_book()
+
+    async def _sync_alert_quotes(self) -> None:
+        """Alert symbols need live quotes even when they are in no list."""
+        wanted = self.price_alerts.symbols()
+        if wanted == self._alert_symbols:
+            return
+        self._alert_symbols = wanted
+        for broker in self._brokers():
+            broker.book.alert_symbols = list(wanted)
+        if self.mode == "paper" and self.ib is not None:
+            await self.ib.resubscribe()
+
+    async def run_price_alerts(self) -> None:
+        """Check waiting alerts once a second against live quotes. Paper only: demo prices are made up."""
+        await asyncio.sleep(3)
+        tick = 0
+        while True:
+            await asyncio.sleep(1)
+            tick += 1
+            try:
+                if self.mode != "paper" or self.ib is None or not self.ib.ready:
+                    continue
+                if tick % 15 == 1:
+                    await self._sync_alert_quotes()
+                    await self._load_alert_ranges()
+                self.alert_pass()
+            except Exception:
+                log.exception("alert pass failed")
+
+    def alert_pass(self) -> list:
+        book = self._active().book
+        rvol = {}
+        for symbol, quote in book.quotes.items():
+            stats = book.stats.get(symbol)
+            rvol[symbol] = quote.volume / stats.avg_volume if stats and stats.avg_volume else None
+        fired = self.price_alerts.check(book.quotes, self._or_alert, rvol)
+        for alert in fired:
+            text = f"Alert: {describe(alert)}. Last {alert.fired_price:g}." + (f" ({alert.note})" if alert.note else "")
+            self.alerts.notify(text)
+            self.audit.log("alert", self.mode, alert.symbol, str(alert.id), text)
+            try:
+                loop = asyncio.get_running_loop()
+                loop.create_task(self._send({"type": "ack", "id": "", "ok": True, "message": text}))
+            except RuntimeError:
+                pass
+        if fired:
+            self._on_ib()
+        return fired
+
+    async def _load_alert_ranges(self) -> None:
+        """Opening range highs for symbols with ORH alerts, once each per day after the range is set."""
+        day = ny_day()
+        if day != self._or_alert_day:
+            self._or_alert_day = day
+            self._or_alert = {}
+        if not in_regular_session():
+            return
+        minutes = minutes_into_session()
+        for alert in list(self.price_alerts.items.values()):
+            if not alert.active or alert.kind not in {"orh1", "orh5"}:
+                continue
+            need = int(alert.kind[-1])
+            have = self._or_alert.get(alert.symbol, {})
+            if need in have or minutes < need:
+                continue
+            ranges = await self.ib.opening_range_for(alert.symbol)
+            if ranges:
+                self._or_alert[alert.symbol] = ranges
+
     def start_ep_refresh(self) -> None:
         """The Refresh button: rescan in the background, so the socket stays free while EP Desk scrapes."""
         if not ep_feed.feed_url():
@@ -1051,6 +1160,10 @@ class Desk:
                     broker.add_symbol(ep_feed.LIST_NAME, symbol)
             ib = self.ib if self.mode == "paper" else None
         self.store.set_setting(ep_feed.SEEN_KEY, ep_feed.dump_seen(day, seen | set(new)))
+        if self.store.get_setting(EP_ORH_KEY) == "1":
+            for symbol in new:
+                self.price_alerts.add(symbol, "orh5", None, "EP")
+            await self._sync_alert_quotes()
         if ib is not None:
             await ib.resubscribe()
         await self.push_book()

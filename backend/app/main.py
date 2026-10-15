@@ -71,6 +71,7 @@ async def lifespan(_app: FastAPI):
         asyncio.create_task(desk.alerts.run()),
         asyncio.create_task(desk.run_watch()),
         asyncio.create_task(desk.run_context()),
+        asyncio.create_task(desk.run_price_alerts()),
     ]
     try:
         yield

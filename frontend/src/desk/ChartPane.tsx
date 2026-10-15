@@ -14,7 +14,7 @@ import {
 import { ema, sma, volumeSma, vwap } from "./indicators";
 import { OverlayMenu, RS_COLOR, rsLeads, rsLine, tradeMarkers, type OverlayKey } from "./chartExtras";
 import { SENTIMENT_COLOR, barDays, bucketNews, bucketTone, matchBar, newsTime, type Bucket } from "./news";
-import type { Bar, ChartMark, Drawing, Levels, NewsBrief, NewsDetail, WorkingOrder } from "./types";
+import type { Bar, ChartMark, Drawing, Levels, NewsBrief, NewsDetail, PriceAlert, WorkingOrder } from "./types";
 import { onCross, publishCross } from "./bus";
 import type { NewsMode } from "./layout";
 import { compact, orderPrice, px, roundPx } from "./format";
@@ -38,6 +38,7 @@ const C = {
   avg: "#98a9bf",
   line: "#b4c2d6",
   volMa: "#f2d24b",
+  alert: "#c792ea",
   level: "#7f91a8",
   high52: "#d7e0ec",
 };
@@ -115,7 +116,7 @@ type Props = {
   maximized: boolean;
   popout?: boolean;
   onPopOut?: () => void;
-  armed: "trim" | "move" | "trend" | null;
+  armed: "trim" | "move" | "trend" | "alert" | null;
   drawings: Drawing[];
   onDrawing: (message: Record<string, unknown>) => void;
   onArmTrend: () => void;
@@ -139,6 +140,10 @@ type Props = {
   onOverlays: (next: OverlayKey[]) => void;
   // Avg cost minus stop for the open position, so the measure tool can show R.
   riskPerShare: number | null;
+  alerts: PriceAlert[];
+  onArmAlert: () => void;
+  onAlertClick: (price: number) => void;
+  onAlertDelete: (id: number) => void;
 };
 
 type MeasurePoint = { x: number; y: number; price: number; logical: number };
@@ -515,6 +520,8 @@ export function ChartPane(props: Props) {
   }, [props.fitKey]);
 
   const levelKey = props.levels ? Object.values(props.levels).join("|") : "";
+  const alertLines = props.alerts.filter((alert) => alert.fired == null && alert.symbol === props.symbol && (alert.kind === "above" || alert.kind === "below") && alert.value);
+  const alertKey = alertLines.map((alert) => `${alert.id}:${alert.value}`).join("|");
   const orh1 = intraday ? props.openingRange.m1 : null;
   const orh5 = intraday ? props.openingRange.m5 : null;
 
@@ -542,6 +549,7 @@ export function ChartPane(props: Props) {
     for (const drawing of drawingsRef.current) {
       if (drawing.kind === "h") add(`d:${drawing.id}`, drawing.p1, C.line, "", LineStyle.Dashed, 1);
     }
+    for (const alert of alertLines) add(`al:${alert.id}`, alert.value as number, C.alert, alert.kind === "above" ? "Alert ▲" : "Alert ▼", LineStyle.Dashed, 1);
     const lv = props.levels && props.levels.symbol === props.symbol ? props.levels : null;
     if (lv) {
       const on = (key: OverlayKey) => props.overlays.includes(key);
@@ -560,7 +568,7 @@ export function ChartPane(props: Props) {
       }
       if (on("h52")) level("h52", lv.high52w, "52w H", C.high52, LineStyle.LargeDashed);
     }
-  }, [orderKey, props.avgCost, props.barSize, orh1, orh5, props.trailLevel, drawingKey, heldTick, levelKey, props.overlays]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [orderKey, props.avgCost, props.barSize, orh1, orh5, props.trailLevel, drawingKey, heldTick, levelKey, props.overlays, alertKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Trendlines live on the bar size they were drawn on.
   useEffect(() => {
@@ -655,6 +663,7 @@ export function ChartPane(props: Props) {
     const targets = [
       ...props.orders.map((order) => ({ id: order.id, price: orderPrice(order) })),
       ...props.drawings.filter((item) => item.kind === "h").map((item) => ({ id: `d:${item.id}`, price: item.p1 })),
+      ...alertLines.map((alert) => ({ id: `al:${alert.id}`, price: alert.value as number })),
     ];
     for (const order of targets) {
       // Hit where the line is drawn, which differs from the book while a drop is held.
@@ -695,6 +704,10 @@ export function ChartPane(props: Props) {
 
   function onDoubleClick(event: React.MouseEvent) {
     const line = hitOrder(event);
+    if (line && line.id.startsWith("al:")) {
+      props.onAlertDelete(Number(line.id.slice(3)));
+      return;
+    }
     if (line && line.id.startsWith("d:")) {
       props.onDrawing({ op: "delete", id: line.id.slice(2) });
       return;
@@ -738,6 +751,13 @@ export function ChartPane(props: Props) {
     }
     if (measure) setMeasure(null);
     if (props.armed === "trend") return;
+    if (props.armed === "alert") {
+      const price = priceAt(event);
+      if (price && price > 0) props.onAlertClick(roundPx(price));
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
     if (props.armed === "trim") {
       const price = priceAt(event);
       if (price && price > 0) props.onTrimClick(roundPx(price));
@@ -755,7 +775,7 @@ export function ChartPane(props: Props) {
       return;
     }
     const hit = hitOrder(event);
-    if (!hit) return;
+    if (!hit || hit.id.startsWith("al:")) return;
     drag.current = { id: hit.id, origin: hit.price, price: hit.price };
     event.currentTarget.setPointerCapture(event.pointerId);
     event.preventDefault();
@@ -873,6 +893,16 @@ export function ChartPane(props: Props) {
         >
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             <path d="M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5" />
+          </svg>
+        </button>
+        <button
+          className={`icon-btn sm ${props.armed === "alert" && props.focused ? "on" : ""}`}
+          onClick={props.onArmAlert}
+          title="Set a price alert: click a price on the chart. It goes to Telegram. Double-click an alert line to remove it."
+          aria-label="Set a price alert"
+        >
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9M10.3 21a1.94 1.94 0 0 0 3.4 0" />
           </svg>
         </button>
         <button

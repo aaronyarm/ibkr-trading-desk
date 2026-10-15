@@ -31,6 +31,7 @@ KINDS = {
     "disconnect",
     "lock",
     "reconcile",
+    "alert",
 }
 FLUSH_SECONDS = 0.25
 COLUMNS = "id, ts, day, mode, kind, symbol, ref, message, data"

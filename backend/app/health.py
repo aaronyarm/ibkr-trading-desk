@@ -50,3 +50,9 @@ def before_open(now: datetime | None = None) -> bool:
         return False
     minutes = now.hour * 60 + now.minute
     return 240 <= minutes < 575
+
+
+def minutes_into_session(now: datetime | None = None) -> float:
+    """Minutes since the 9:30 New York open (negative before it)."""
+    now = now or datetime.now(NY)
+    return now.hour * 60 + now.minute + now.second / 60 - 570
