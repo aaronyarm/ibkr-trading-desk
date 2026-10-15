@@ -10,7 +10,7 @@ import time
 from collections import deque
 from datetime import date, datetime, timezone
 
-from app.bars import Bar, daily_stats, ib_history_params, ny_today, opening_range, to_12h
+from app.bars import Bar, daily_stats, ib_history_params, ny_today, opening_range, premarket_range, to_12h
 from app.book import STOP_TYPES, WORKING, Book, Fill, Order, Pane, Position, Quote, load_settings, public_state, retire
 from app.errors import DeskError
 from app.health import in_regular_session
@@ -311,6 +311,31 @@ class IbBroker:
             if high is not None:
                 self.book.or_high[minutes] = high
         self._or_key = (symbol, today)
+
+    async def ensure_premarket(self, symbol: str) -> None:
+        """Today's premarket high and low (4:00-9:30 New York) for one symbol."""
+        today = ny_today()
+        try:
+            contract = await self._contract(symbol)
+            rows = await self.ib.reqHistoricalDataAsync(
+                contract,
+                endDateTime="",
+                durationStr="1 D",
+                barSizeSetting="5 mins",
+                whatToShow="TRADES",
+                useRTH=False,
+                formatDate=2,
+                keepUpToDate=False,
+            )
+        except Exception as exc:
+            log.warning("premarket bars for %s failed: %s", symbol, exc)
+            return
+        span = premarket_range([_ib_bar(bar) for bar in rows], today)
+        if span is None:
+            self.book.premarket.pop(symbol, None)
+        else:
+            self.book.premarket[symbol] = span
+        self.on_change()
 
     async def reload_panes(self) -> None:
         for pane in list(self.book.panes):
@@ -870,6 +895,12 @@ class IbBroker:
         volume = _num(ticker.volume)
         if volume:
             quote.volume = int(volume)
+        opened = _num(getattr(ticker, "open", None))
+        if opened and opened > 0:
+            quote.open = opened
+        # Tick 49: 0 trading, 1 halted, 2 volatility (LULD) pause. NaN until IB says.
+        halted = _num(getattr(ticker, "halted", None))
+        quote.halted = bool(halted and halted > 0)
         if quote.prev <= 0 or quote.high <= 0 or quote.low <= 0:
             self._backfill(symbol)
         if symbol == self._depth_symbol:

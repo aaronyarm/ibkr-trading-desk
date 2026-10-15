@@ -1,20 +1,21 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { FitList } from "./fit";
 import type { DeskState, Quote } from "./types";
-import { num, pct, px, tone } from "./format";
+import { pct, px, tone } from "./format";
+import { COLUMNS, heatColor, loadPrefs, savePrefs, type ColumnKey, type HeatKey, type WatchPrefs } from "./watchColumns";
 
-type SortKey = "symbol" | "changePct" | "rvol" | "adr";
+type SortKey = "symbol" | ColumnKey;
 
 const NEW_LIST = "__new__";
 // Markets feeds the market strip; Main is where the desk lands. Both can be cleared, never deleted.
 const PROTECTED = new Set(["Markets", "Main"]);
 const ARM_MS = 3000;
 const ROW = 46;
-const SORTS: { key: SortKey; label: string; title: string }[] = [
-  { key: "symbol", label: "A–Z", title: "Sort by symbol" },
-  { key: "changePct", label: "Chg", title: "Sort by today's change" },
-  { key: "rvol", label: "RVOL", title: "Sort by volume today vs the 20-day average" },
-  { key: "adr", label: "ADR", title: "Sort by average daily range" },
+const BY_KEY = new Map(COLUMNS.map((column) => [column.key, column]));
+const HEATS: { key: HeatKey; label: string }[] = [
+  { key: "change", label: "Today's change" },
+  { key: "rvol", label: "Relative volume" },
+  { key: "off", label: "Off" },
 ];
 
 type Props = {
@@ -31,6 +32,14 @@ export function Watchlist(props: Props) {
   const [listName, setListName] = useState("Main");
   const [adding, setAdding] = useState("");
   const [sort, setSort] = useState<{ key: SortKey; dir: 1 | -1 }>({ key: "symbol", dir: 1 });
+  const [prefs, setPrefs] = useState<WatchPrefs>(loadPrefs);
+  useEffect(() => savePrefs(prefs), [prefs]);
+  const metaCols = prefs.cols.filter((key) => key !== "changePct");
+  const sorts: { key: SortKey; label: string; title: string }[] = [
+    { key: "symbol", label: "A–Z", title: "Sort by symbol" },
+    { key: "changePct", label: "Chg", title: "Sort by today's change" },
+    ...metaCols.map((key) => ({ key, label: BY_KEY.get(key)!.label, title: `Sort by ${BY_KEY.get(key)!.title.toLowerCase()}` })),
+  ];
   const lists = Object.keys(props.state.lists).filter((name) => name !== "Markets");
   const shownList = lists.includes(listName) ? listName : lists[0] ?? "Main";
   const markets = props.state.lists.Markets ?? [];
@@ -65,7 +74,7 @@ export function Watchlist(props: Props) {
 
   const rows = useMemo(() => {
     const items = (props.state.lists[shownList] ?? []).map((symbol) => ({ symbol, quote: props.quotes.get(symbol) }));
-    const value = (row: (typeof items)[number]) => (sort.key === "symbol" ? row.symbol : row.quote?.[sort.key] ?? null);
+    const value = (row: (typeof items)[number]) => (sort.key === "symbol" ? row.symbol : BY_KEY.get(sort.key)?.value(row.quote) ?? null);
     return items.sort((a, b) => {
       const left = value(a);
       const right = value(b);
@@ -104,6 +113,7 @@ export function Watchlist(props: Props) {
           ))}
           <option value={NEW_LIST}>New list…</option>
         </select>
+        <ColumnMenu prefs={prefs} onChange={setPrefs} />
         <span className="watch-count">{rows.length}</span>
         {props.onClose ? (
           <button className="icon-btn sm" aria-label="Close watchlist" onClick={props.onClose}>
@@ -151,7 +161,7 @@ export function Watchlist(props: Props) {
         </button>
       </div>
       <div className="watch-sort" role="group" aria-label="Sort the list">
-        {SORTS.map((item) => (
+        {sorts.map((item) => (
           <button key={item.key} title={item.title} className={sort.key === item.key ? "on" : ""} onClick={() => pickSort(item.key)}>
             {item.label}
             {sort.key === item.key ? (sort.dir === 1 ? " ↑" : " ↓") : ""}
@@ -165,17 +175,24 @@ export function Watchlist(props: Props) {
               const live = quote && quote.last > 0;
               const orders = openBySymbol.get(symbol);
               return (
-                <li key={symbol} className={symbol === props.state.symbol ? "active" : ""}>
+                <li key={symbol} className={symbol === props.state.symbol ? "active" : ""} style={{ ["--heat" as string]: heatColor(quote, prefs.heat) }}>
                   <button className="watch-row" onClick={() => props.onSymbol(symbol)}>
                     <span className="watch-sym">
                       <b>{symbol}</b>
                       {held.has(symbol) ? <i className="mark held" title="Open position" /> : null}
                       {orders ? <i className="mark orders" title={`${orders} working ${orders === 1 ? "order" : "orders"}`} /> : null}
+                      {quote?.halted ? <span className="halt-tag" title="IB reports this symbol halted">HALT</span> : null}
                     </span>
                     <span className="num watch-last">{live ? px(quote.last) : "—"}</span>
-                    <span className="watch-meta">
-                      ADR {num(quote?.adr, 1, "%")} · RVOL{" "}
-                      <span className={quote?.rvol != null && quote.rvol >= 1.5 ? "hot" : ""}>{num(quote?.rvol, 1, "×")}</span>
+                    <span className="watch-meta" title={metaCols.map((key) => `${BY_KEY.get(key)!.title}: ${BY_KEY.get(key)!.show(quote)}`).join("\n")}>
+                      {metaCols.length
+                        ? metaCols.map((key, index) => (
+                            <span key={key} className={key === "rvol" && quote?.rvol != null && quote.rvol >= 1.5 ? "hot" : ""}>
+                              {index ? " · " : ""}
+                              {BY_KEY.get(key)!.label} {BY_KEY.get(key)!.show(quote)}
+                            </span>
+                          ))
+                        : null}
                     </span>
                     <span className={`num watch-chg ${tone(quote?.changePct)}`}>{live ? pct(quote.changePct) : "—"}</span>
                   </button>
@@ -210,5 +227,57 @@ export function Watchlist(props: Props) {
         </div>
       ) : null}
     </aside>
+  );
+}
+
+function ColumnMenu(props: { prefs: WatchPrefs; onChange: (next: WatchPrefs) => void }) {
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const close = (event: PointerEvent) => {
+      if (!box.current?.contains(event.target as Node)) setOpen(false);
+    };
+    window.addEventListener("pointerdown", close);
+    return () => window.removeEventListener("pointerdown", close);
+  }, [open]);
+  const toggle = (key: ColumnKey) =>
+    props.onChange({ ...props.prefs, cols: props.prefs.cols.includes(key) ? props.prefs.cols.filter((item) => item !== key) : [...props.prefs.cols, key] });
+  return (
+    <div className="news-menu" ref={box}>
+      <button className="icon-btn sm" title="Columns and heat colour" aria-label="Watchlist columns" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+          <path d="M4 5h16M4 12h16M4 19h16M9 3v18M15 3v18" />
+        </svg>
+      </button>
+      {open ? (
+        <ul className="menu watch-cols" role="menu">
+          <li className="menu-foot">Show under each symbol</li>
+          {COLUMNS.filter((column) => column.key !== "changePct").map((column) => {
+            const checked = props.prefs.cols.includes(column.key);
+            return (
+              <li key={column.key}>
+                <button role="menuitemcheckbox" aria-checked={checked} className={checked ? "on" : ""} onClick={() => toggle(column.key)}>
+                  <span>
+                    {column.label}
+                    <small>{column.title}</small>
+                  </span>
+                  {checked ? <span className="check">✓</span> : null}
+                </button>
+              </li>
+            );
+          })}
+          <li className="menu-foot">Row colour</li>
+          {HEATS.map((item) => (
+            <li key={item.key}>
+              <button role="menuitemradio" aria-checked={props.prefs.heat === item.key} className={props.prefs.heat === item.key ? "on" : ""} onClick={() => props.onChange({ ...props.prefs, heat: item.key })}>
+                <span>{item.label}</span>
+                {props.prefs.heat === item.key ? <span className="check">✓</span> : null}
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </div>
   );
 }

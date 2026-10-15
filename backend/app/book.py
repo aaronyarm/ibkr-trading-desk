@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import random
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 
-from app.bars import Bar, DailyStats, base_price, daily_stats, generate_bars
+from app.bars import NY as NY_TZ, Bar, DailyStats, base_price, daily_stats, generate_bars
 from app.errors import DeskError
 from app.hotkeys import Intent, Modify, Plan, View, round_px
 from app.store import Store
@@ -36,6 +36,9 @@ class Quote:
     high: float
     low: float
     volume: int
+    # Today's opening price, and whether IB reports the symbol halted.
+    open: float = 0.0
+    halted: bool = False
 
 
 @dataclass
@@ -124,6 +127,10 @@ class Book:
     history: list[dict] = field(default_factory=list)
     stats: dict[str, DailyStats] = field(default_factory=dict)
     daily: dict[str, list[Bar]] = field(default_factory=dict)
+    # Float, short interest and sector per symbol, from EP Desk. Shared by both books.
+    fundamentals: dict[str, dict] = field(default_factory=dict)
+    # Today's premarket high and low per symbol.
+    premarket: dict[str, tuple[float, float]] = field(default_factory=dict)
     or_high: dict[int, float] = field(default_factory=dict)
 
 
@@ -744,6 +751,7 @@ def public_state(book: Book, mode: str, ready: bool, message: str) -> dict:
         },
         "openingRange": {"m1": book.or_high.get(1), "m5": book.or_high.get(5)},
         "daily": {**_daily_dict(book.stats.get(book.symbol)), "low3": _three_day_low(book, book.quotes.get(book.symbol))},
+        "levels": levels(book, book.symbol),
         "sparks": {
             symbol: [bar.close for bar in book.daily.get(symbol, [])[-30:]]
             for symbol in book.quotes
@@ -800,6 +808,47 @@ def _quote_dict(book: Book, symbol: str, quote: Quote) -> dict:
         "adr": stats.adr if stats else None,
         "rvol": rvol,
         "fromHigh": from_high,
+        "gapPct": round((quote.open / quote.prev - 1) * 100, 2) if quote.open > 0 and quote.prev > 0 else None,
+        "fromEma10": _pct_from(quote.last, stats.ema10 if stats else None),
+        "fromEma20": _pct_from(quote.last, stats.ema20 if stats else None),
+        "breakoutDays": stats.breakout_days if stats else None,
+        "halted": quote.halted,
+        **_fundamentals(book.fundamentals.get(symbol)),
+    }
+
+
+def _pct_from(last: float, level: float | None) -> float | None:
+    return round((last / level - 1) * 100, 2) if level and last > 0 else None
+
+
+def _fundamentals(item: dict | None) -> dict:
+    item = item or {}
+    return {
+        "floatShares": item.get("floatShares"),
+        "shortPct": item.get("shortPct"),
+        "sector": item.get("sector"),
+    }
+
+
+def levels(book: Book, symbol: str) -> dict:
+    """Reference levels for the chart: the prior session, today's open, premarket range, 52-week high."""
+    daily = book.daily.get(symbol) or []
+    quote = book.quotes.get(symbol)
+    today = datetime.now(NY_TZ).date()
+    # Daily bars are stamped at midnight UTC of their session date.
+    prior = [bar for bar in daily if datetime.fromtimestamp(bar.time, timezone.utc).date() < today]
+    prev = prior[-1] if prior else None
+    stats = book.stats.get(symbol)
+    pm = book.premarket.get(symbol)
+    return {
+        "symbol": symbol,
+        "prevHigh": prev.high if prev else None,
+        "prevLow": prev.low if prev else None,
+        "prevClose": prev.close if prev else (quote.prev if quote and quote.prev > 0 else None),
+        "open": quote.open if quote and quote.open > 0 else None,
+        "pmHigh": pm[0] if pm else None,
+        "pmLow": pm[1] if pm else None,
+        "high52w": stats.high_52w if stats else None,
     }
 
 

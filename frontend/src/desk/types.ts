@@ -20,7 +20,28 @@ export type Quote = {
   adr: number | null;
   rvol: number | null;
   fromHigh: number | null;
+  gapPct?: number | null;
+  fromEma10?: number | null;
+  fromEma20?: number | null;
+  breakoutDays?: number | null;
+  halted?: boolean;
+  floatShares?: number | null;
+  shortPct?: number | null;
+  sector?: string | null;
 };
+
+export type Levels = {
+  symbol: string;
+  prevHigh: number | null;
+  prevLow: number | null;
+  prevClose: number | null;
+  open: number | null;
+  pmHigh: number | null;
+  pmLow: number | null;
+  high52w: number | null;
+};
+
+export type ChartMark = { t: number; kind: "fill" | "stop"; side?: string; qty?: number; price: number; label: string };
 
 export type Position = {
   symbol: string;
@@ -98,6 +119,9 @@ export type GatewayInfo = { modes: { paper: GatewayMode; live: GatewayMode }; co
 export type EpFeed = { enabled: boolean; list: string; refreshing: boolean };
 
 export type DeskState = {
+  levels?: Levels;
+  marks?: ChartMark[];
+  benchmark?: [number, number][];
   gateway?: GatewayInfo;
   epFeed?: EpFeed;
   mode: "demo" | "paper" | "down";

@@ -12,8 +12,9 @@ import {
   type UTCTimestamp,
 } from "lightweight-charts";
 import { ema, sma, volumeSma, vwap } from "./indicators";
+import { OverlayMenu, RS_COLOR, rsLeads, rsLine, tradeMarkers, type OverlayKey } from "./chartExtras";
 import { SENTIMENT_COLOR, barDays, bucketNews, bucketTone, matchBar, newsTime, type Bucket } from "./news";
-import type { Bar, Drawing, NewsBrief, NewsDetail, WorkingOrder } from "./types";
+import type { Bar, ChartMark, Drawing, Levels, NewsBrief, NewsDetail, WorkingOrder } from "./types";
 import { onCross, publishCross } from "./bus";
 import type { NewsMode } from "./layout";
 import { compact, orderPrice, px, roundPx } from "./format";
@@ -37,6 +38,8 @@ const C = {
   avg: "#98a9bf",
   line: "#b4c2d6",
   volMa: "#f2d24b",
+  level: "#7f91a8",
+  high52: "#d7e0ec",
 };
 const VOL_MA = 50;
 const DAILY = ["1 day", "1 week", "1 month"];
@@ -129,7 +132,16 @@ type Props = {
   onNewsOpen: (bucket: Bucket, label: string) => void;
   barSizes: string[];
   ranges: string[];
+  levels: Levels | null;
+  marks: ChartMark[];
+  benchmark: [number, number][];
+  overlays: OverlayKey[];
+  onOverlays: (next: OverlayKey[]) => void;
+  // Avg cost minus stop for the open position, so the measure tool can show R.
+  riskPerShare: number | null;
 };
+
+type MeasurePoint = { x: number; y: number; price: number; logical: number };
 
 type Hover = { bar: Bar; bucket: Bucket | null; x: number; y: number } | null;
 
@@ -145,6 +157,10 @@ export function ChartPane(props: Props) {
   const candleRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
   const volumeRef = useRef<ISeriesApi<"Histogram"> | null>(null);
   const volMaRef = useRef<ISeriesApi<"Line"> | null>(null);
+  const rsRef = useRef<ISeriesApi<"Line"> | null>(null);
+  const [autoOff, setAutoOff] = useState(false);
+  const [measure, setMeasure] = useState<{ a: MeasurePoint; b: MeasurePoint } | null>(null);
+  const measuring = useRef(false);
   const overlayRef = useRef<Map<string, ISeriesApi<"Line">>>(new Map());
   const lines = useRef<Map<string, IPriceLine>>(new Map());
   const trendSeries = useRef<Map<string, ISeriesApi<"Line">>>(new Map());
@@ -240,6 +256,16 @@ export function ChartPane(props: Props) {
       lastValueVisible: false,
       crosshairMarkerVisible: false,
     });
+    // Relative strength vs SPY on its own hidden scale, in the lower part of the price area.
+    const rs = chart.addLineSeries({
+      color: RS_COLOR,
+      lineWidth: 1,
+      priceScaleId: "rs",
+      priceLineVisible: false,
+      lastValueVisible: false,
+      crosshairMarkerVisible: false,
+    });
+    chart.priceScale("rs").applyOptions({ scaleMargins: { top: 0.58, bottom: 0.2 }, visible: false });
     overlayRef.current = new Map(
       overlays.map((overlay) => [
         overlay.key,
@@ -332,6 +358,8 @@ export function ChartPane(props: Props) {
     candleRef.current = candles;
     volumeRef.current = volume;
     volMaRef.current = volMa;
+    rsRef.current = rs;
+    setAutoOff(false);
     signature.current = "";
     return () => {
       chart.remove();
@@ -342,6 +370,7 @@ export function ChartPane(props: Props) {
       candleRef.current = null;
       volumeRef.current = null;
       volMaRef.current = null;
+      rsRef.current = null;
       overlayRef.current.clear();
       lines.current.clear();
     };
@@ -352,6 +381,15 @@ export function ChartPane(props: Props) {
     [overlays, props.bars],
   );
   const volAvg = useMemo(() => volumeSma(props.bars, VOL_MA), [props.bars]);
+  const showRs = props.barSize === "1 day" && props.overlays.includes("rs");
+  const rsPoints = useMemo(() => (showRs ? rsLine(props.bars, props.benchmark) : []), [showRs, props.bars, props.benchmark]);
+  const rsDots = useMemo(() => rsLeads(props.bars, rsPoints), [props.bars, rsPoints]);
+  useEffect(() => {
+    const rs = rsRef.current;
+    if (!rs) return;
+    rs.setData(rsPoints.map((point) => ({ time: point.time as UTCTimestamp, value: point.value })));
+    rs.setMarkers(rsDots.map((time) => ({ time: time as UTCTimestamp, position: "inBar" as const, shape: "circle" as const, color: RS_COLOR, size: 0.5 })));
+  }, [rsPoints, rsDots, props.barSize]);
   const volAvgAt = useMemo(() => new Map(volAvg.map((point) => [point.time, point.value])), [volAvg]);
 
   // Pre- and post-market bars draw dimmed so the regular session stands out.
@@ -409,6 +447,9 @@ export function ChartPane(props: Props) {
     settledRef.current = props.bars[props.bars.length - 2];
   }, [props.bars, props.symbol, props.barSize, props.range, computed, volAvg]);
 
+  const lastMark = props.marks[props.marks.length - 1];
+  const tradeKey = `${props.overlays.includes("trades")}|${props.marks.length}|${lastMark?.t}|${props.bars.length}|${props.bars[0]?.time}`;
+
   // News markers: one per bar, sized by how many stories, coloured by Massive's sentiment.
   const markerKey = useMemo(
     () => [...buckets.values()].map((bucket) => `${bucket.time}:${bucket.items.length}:${bucketTone(bucket)}`).join("|") + `|${flash}`,
@@ -434,10 +475,20 @@ export function ChartPane(props: Props) {
       });
     if (flash != null) {
       markers.push({ time: flash as UTCTimestamp, position: "belowBar", shape: "arrowUp", color: C.accent, size: 1.6, text: "" });
-      markers.sort((a, b) => (a.time as number) - (b.time as number));
     }
+    if (props.overlays.includes("trades")) markers.push(...tradeMarkers(props.bars, props.marks, !intraday));
+    markers.sort((a, b) => (a.time as number) - (b.time as number));
     candles.setMarkers(markers);
-  }, [markerKey, props.barSize]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [markerKey, props.barSize, tradeKey]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (!measure) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setMeasure(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [measure]);
 
   // Jump to a story picked in the news list, then point at its bar.
   useEffect(() => {
@@ -462,6 +513,7 @@ export function ChartPane(props: Props) {
     return () => cancelAnimationFrame(frame);
   }, [props.fitKey]);
 
+  const levelKey = props.levels ? Object.values(props.levels).join("|") : "";
   const orh1 = intraday ? props.openingRange.m1 : null;
   const orh5 = intraday ? props.openingRange.m5 : null;
 
@@ -489,7 +541,25 @@ export function ChartPane(props: Props) {
     for (const drawing of drawingsRef.current) {
       if (drawing.kind === "h") add(`d:${drawing.id}`, drawing.p1, C.line, "", LineStyle.Dashed, 1);
     }
-  }, [orderKey, props.avgCost, props.barSize, orh1, orh5, props.trailLevel, drawingKey, heldTick]);
+    const lv = props.levels && props.levels.symbol === props.symbol ? props.levels : null;
+    if (lv) {
+      const on = (key: OverlayKey) => props.overlays.includes(key);
+      const level = (key: string, price: number | null, title: string, color = C.level, style = LineStyle.Dotted) => {
+        if (price != null && price > 0) add(`lv:${key}`, price, color, title, style, 1);
+      };
+      if (intraday && on("prev")) {
+        level("pdh", lv.prevHigh, "PDH");
+        level("pdl", lv.prevLow, "PDL");
+        level("pdc", lv.prevClose, "PDC", C.level, LineStyle.SparseDotted);
+      }
+      if (intraday && on("open")) level("open", lv.open, "Open", C.line, LineStyle.SparseDotted);
+      if (intraday && on("pm")) {
+        level("pmh", lv.pmHigh, "PMH", C.stop);
+        level("pml", lv.pmLow, "PML", C.stop);
+      }
+      if (on("h52")) level("h52", lv.high52w, "52w H", C.high52, LineStyle.LargeDashed);
+    }
+  }, [orderKey, props.avgCost, props.barSize, orh1, orh5, props.trailLevel, drawingKey, heldTick, levelKey, props.overlays]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Trendlines live on the bar size they were drawn on.
   useEffect(() => {
@@ -551,7 +621,10 @@ export function ChartPane(props: Props) {
   useEffect(() => {
     const chart = chartRef.current;
     if (!chart || !props.command) return;
-    if (props.command.type === "fit") resetView(chart);
+    if (props.command.type === "fit") {
+      resetView(chart);
+      setAutoOff(false);
+    }
     if (props.command.type === "in" || props.command.type === "out") {
       const range = chart.timeScale().getVisibleLogicalRange();
       if (!range) return;
@@ -629,8 +702,40 @@ export function ChartPane(props: Props) {
     if (trend) props.onDrawing({ op: "delete", id: trend });
   }
 
+  function measurePoint(event: React.PointerEvent): MeasurePoint | null {
+    const plot = plotRef.current;
+    const candles = candleRef.current;
+    const chart = chartRef.current;
+    if (!plot || !candles || !chart) return null;
+    const box = plot.getBoundingClientRect();
+    const x = event.clientX - box.left;
+    const y = event.clientY - box.top;
+    const price = candles.coordinateToPrice(y);
+    const logical = chart.timeScale().coordinateToLogical(x);
+    if (price == null || logical == null) return null;
+    return { x, y, price, logical };
+  }
+
+  function checkAuto() {
+    const chart = chartRef.current;
+    if (chart) setAutoOff(!chart.priceScale("right").options().autoScale);
+  }
+
   function onPointerDown(event: React.PointerEvent) {
     props.onFocus();
+    // Shift+drag measures: price change, percent, bars and R. A plain click clears it.
+    if (event.shiftKey && !props.armed) {
+      const point = measurePoint(event);
+      if (point) {
+        measuring.current = true;
+        setMeasure({ a: point, b: point });
+        event.currentTarget.setPointerCapture(event.pointerId);
+        event.preventDefault();
+        event.stopPropagation();
+      }
+      return;
+    }
+    if (measure) setMeasure(null);
     if (props.armed === "trend") return;
     if (props.armed === "trim") {
       const price = priceAt(event);
@@ -657,6 +762,11 @@ export function ChartPane(props: Props) {
   }
 
   function onPointerMove(event: React.PointerEvent) {
+    if (measuring.current) {
+      const point = measurePoint(event);
+      if (point) setMeasure((current) => (current ? { ...current, b: point } : current));
+      return;
+    }
     const plot = plotRef.current;
     if (plot && !drag.current && !props.armed) {
       plot.style.cursor = hitOrder(event) ? "ns-resize" : hitTrend(event) ? "pointer" : hover?.bucket ? "pointer" : "";
@@ -669,6 +779,12 @@ export function ChartPane(props: Props) {
   }
 
   function onPointerUp() {
+    if (measuring.current) {
+      measuring.current = false;
+      return;
+    }
+    // Dragging the price axis switches auto-scale off; show the Auto button when it does.
+    window.setTimeout(checkAuto, 0);
     const current = drag.current;
     drag.current = null;
     if (!current) return;
@@ -743,10 +859,14 @@ export function ChartPane(props: Props) {
         </div>
         <span className="spacer" />
         {props.error ? <span className="pane-error" title={props.error}>{props.error}</span> : null}
+        <OverlayMenu on={props.overlays} onChange={props.onOverlays} />
         <NewsMenu mode={props.newsMode} count={newsCount} total={props.news.length} onMode={props.onNewsMode} />
         <button
           className="icon-btn sm"
-          onClick={() => chartRef.current && resetView(chartRef.current)}
+          onClick={() => {
+            if (chartRef.current) resetView(chartRef.current);
+            setAutoOff(false);
+          }}
           title="Reset the view: every bar in range, price scale back on auto (Insert)"
           aria-label="Reset chart view"
         >
@@ -801,7 +921,10 @@ export function ChartPane(props: Props) {
           onPointerMove={onPointerMove}
           onPointerUp={onPointerUp}
           onPointerCancel={onPointerUp}
-          onDoubleClick={onDoubleClick}
+          onDoubleClick={(event) => {
+            onDoubleClick(event);
+            window.setTimeout(checkAuto, 0);
+          }}
           onPointerLeave={() => {
             setHover(null);
             publishCross({ from: props.paneId, time: null, price: null, daily: !intraday });
@@ -809,6 +932,19 @@ export function ChartPane(props: Props) {
         />
         {props.bars.length === 0 ? (
           <div className="plot-empty">{props.error ? props.error : `Loading ${props.symbol} · ${props.barSize}…`}</div>
+        ) : null}
+        {measure ? <MeasureBox a={measure.a} b={measure.b} riskPerShare={props.riskPerShare} /> : null}
+        {autoOff ? (
+          <button
+            className="auto-btn"
+            title="Price scale is fixed: drag the chart in any direction. Click to fit prices again."
+            onClick={() => {
+              chartRef.current?.priceScale("right").applyOptions({ autoScale: true });
+              setAutoOff(false);
+            }}
+          >
+            Auto
+          </button>
         ) : null}
         {hover?.bucket ? <NewsTip hover={hover} bucket={hover.bucket} details={props.details} width={plotRef.current?.clientWidth ?? 0} /> : null}
       </div>
@@ -1047,5 +1183,34 @@ function TimeframeMenu(props: {
         </div>
       ) : null}
     </div>
+  );
+}
+
+function MeasureBox(props: { a: MeasurePoint; b: MeasurePoint; riskPerShare: number | null }) {
+  const { a, b } = props;
+  const change = b.price - a.price;
+  const percent = a.price ? (change / a.price) * 100 : 0;
+  const bars = Math.round(b.logical - a.logical);
+  const r = props.riskPerShare && props.riskPerShare > 0 ? change / props.riskPerShare : null;
+  const up = change >= 0;
+  const sign = up ? "+" : "−";
+  return (
+    <>
+      <div
+        className={`measure-box ${up ? "up" : "down"}`}
+        style={{ left: Math.min(a.x, b.x), top: Math.min(a.y, b.y), width: Math.abs(b.x - a.x), height: Math.abs(b.y - a.y) }}
+      />
+      <div className={`measure-label ${up ? "up" : "down"}`} style={{ left: b.x + 10, top: b.y + (up ? -34 : 6) }}>
+        <b>
+          {sign}
+          {Math.abs(change).toFixed(2)} ({sign}
+          {Math.abs(percent).toFixed(2)}%)
+        </b>
+        <span>
+          {Math.abs(bars)} {Math.abs(bars) === 1 ? "bar" : "bars"}
+          {r != null ? ` · ${r >= 0 ? "+" : "−"}${Math.abs(r).toFixed(2)}R` : ""}
+        </span>
+      </div>
+    </>
   );
 }

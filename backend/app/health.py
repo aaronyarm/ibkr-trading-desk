@@ -41,3 +41,12 @@ def assess(
     if session_open and quote_age is not None and quote_age > STALE_SECONDS:
         return False, f"{symbol} quotes are {quote_age:.0f} s old"
     return True, ""
+
+
+def before_open(now: datetime | None = None) -> bool:
+    """Weekday premarket, 4:00-9:35 New York (to 9:35 so the last premarket bar is in)."""
+    now = now or datetime.now(NY)
+    if now.weekday() >= 5:
+        return False
+    minutes = now.hour * 60 + now.minute
+    return 240 <= minutes < 575

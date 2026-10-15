@@ -1,0 +1,141 @@
+import { useEffect, useRef, useState } from "react";
+import type { SeriesMarker, Time, UTCTimestamp } from "lightweight-charts";
+import type { Bar, ChartMark } from "./types";
+
+// Chart extras the trader can switch on and off for every chart at once.
+export type OverlayKey = "prev" | "open" | "pm" | "h52" | "rs" | "trades";
+export const OVERLAYS: { key: OverlayKey; label: string; hint: string }[] = [
+  { key: "trades", label: "My trades", hint: "Buy and sell arrows at each fill, and stop placements" },
+  { key: "rs", label: "RS line vs SPY", hint: "Daily charts. Blue dot: RS at a 1-year high before price" },
+  { key: "prev", label: "Prior day H / L / C", hint: "Intraday charts" },
+  { key: "open", label: "Today's open", hint: "Intraday charts" },
+  { key: "pm", label: "Premarket H / L", hint: "Intraday charts" },
+  { key: "h52", label: "52-week high", hint: "Every chart" },
+];
+export const DEFAULT_OVERLAYS: OverlayKey[] = ["trades", "rs", "prev", "open", "pm", "h52"];
+
+export const RS_COLOR = "#5aa9ff";
+const RS_LOOKBACK = 250;
+
+/** Price / SPY close per day, scaled so the line's first point is 100. Days SPY lacks are skipped. */
+export function rsLine(bars: Bar[], benchmark: [number, number][]): { time: number; value: number }[] {
+  if (!bars.length || !benchmark.length) return [];
+  const spy = new Map(benchmark.map(([time, close]) => [time, close]));
+  const raw = bars.filter((bar) => spy.get(bar.time)).map((bar) => ({ time: bar.time, value: bar.close / (spy.get(bar.time) as number) }));
+  if (!raw.length) return [];
+  const base = raw[0].value;
+  return raw.map((point) => ({ time: point.time, value: (point.value / base) * 100 }));
+}
+
+/** Days where RS made a new 1-year high while price did not: strength showing before the breakout. */
+export function rsLeads(bars: Bar[], rs: { time: number; value: number }[]): number[] {
+  const closeAt = new Map(bars.map((bar) => [bar.time, bar.close]));
+  const out: number[] = [];
+  for (let index = 1; index < rs.length; index += 1) {
+    const from = Math.max(0, index - RS_LOOKBACK);
+    let rsHigh = -Infinity;
+    let priceHigh = -Infinity;
+    for (let back = from; back < index; back += 1) {
+      rsHigh = Math.max(rsHigh, rs[back].value);
+      priceHigh = Math.max(priceHigh, closeAt.get(rs[back].time) ?? -Infinity);
+    }
+    const close = closeAt.get(rs[index].time) ?? 0;
+    if (index - from >= 50 && rs[index].value > rsHigh && close <= priceHigh) out.push(rs[index].time);
+  }
+  return out;
+}
+
+/** The bar a moment falls in: the last bar that starts at or before it. Null before the first bar. */
+export function barAt(bars: Bar[], stamp: number): number | null {
+  let low = 0;
+  let high = bars.length - 1;
+  let found: number | null = null;
+  while (low <= high) {
+    const mid = (low + high) >> 1;
+    if (bars[mid].time <= stamp) {
+      found = bars[mid].time;
+      low = mid + 1;
+    } else high = mid - 1;
+  }
+  return found;
+}
+
+const BUY = "#4fc49d";
+const SELL = "#ef7f8c";
+const STOP = "#e7bb73";
+
+/** Fills as arrows (buys under the bar, sells over it) and stop placements as small squares, one marker per bar and kind. */
+export function tradeMarkers(bars: Bar[], marks: ChartMark[], daily: boolean): SeriesMarker<Time>[] {
+  const out = new Map<string, SeriesMarker<Time> & { qty: number }>();
+  for (const mark of marks) {
+    // Daily bars are stamped at midnight UTC; a fill at 15:00 UTC belongs to that same day.
+    const time = barAt(bars, daily ? Math.floor(mark.t / 86400) * 86400 : mark.t);
+    if (time == null) continue;
+    if (mark.kind === "fill") {
+      const buy = mark.side === "BUY";
+      const key = `${time}:${buy ? "b" : "s"}`;
+      const qty = (out.get(key)?.qty ?? 0) + (mark.qty ?? 0);
+      out.set(key, {
+        time: time as UTCTimestamp,
+        position: buy ? "belowBar" : "aboveBar",
+        shape: buy ? "arrowUp" : "arrowDown",
+        color: buy ? BUY : SELL,
+        size: 1.2,
+        text: `${buy ? "B" : "S"} ${qty}`,
+        id: `t${key}`,
+        qty,
+      });
+    } else {
+      const key = `${time}:stop`;
+      out.set(key, { time: time as UTCTimestamp, position: "belowBar", shape: "square", color: STOP, size: 0.5, text: "", id: `t${key}`, qty: 0 });
+    }
+  }
+  return [...out.values()].map(({ qty: _qty, ...marker }) => marker);
+}
+
+export function OverlayMenu(props: { on: OverlayKey[]; onChange: (next: OverlayKey[]) => void }) {
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const close = (event: PointerEvent) => {
+      if (!box.current?.contains(event.target as Node)) setOpen(false);
+    };
+    window.addEventListener("pointerdown", close);
+    return () => window.removeEventListener("pointerdown", close);
+  }, [open]);
+  const count = props.on.length;
+  return (
+    <div className="news-menu" ref={box}>
+      <button className={`chip-toggle ${count ? "on" : ""}`} onClick={() => setOpen((value) => !value)} aria-haspopup="menu" aria-expanded={open} title="Levels and studies on every chart">
+        Levels <span className="faint">{count}</span>
+        <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" aria-hidden="true">
+          <path d="m6 9 6 6 6-6" />
+        </svg>
+      </button>
+      {open ? (
+        <ul className="menu" role="menu">
+          {OVERLAYS.map((item) => {
+            const checked = props.on.includes(item.key);
+            return (
+              <li key={item.key}>
+                <button
+                  role="menuitemcheckbox"
+                  aria-checked={checked}
+                  className={checked ? "on" : ""}
+                  onClick={() => props.onChange(checked ? props.on.filter((key) => key !== item.key) : [...props.on, item.key])}
+                >
+                  <span>
+                    {item.label}
+                    <small>{item.hint}</small>
+                  </span>
+                  {checked ? <span className="check">✓</span> : null}
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      ) : null}
+    </div>
+  );
+}

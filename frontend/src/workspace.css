@@ -382,3 +382,31 @@
 .watch-actions button:hover:not(:disabled) { color: var(--text); border-color: var(--line-strong); }
 .watch-actions button.armed { color: var(--down); border-color: var(--down); background: var(--down-soft); }
 .watch-actions button:disabled { opacity: 0.4; cursor: not-allowed; }
+
+/* Chart: Auto button (price scale fixed), measure tool */
+.auto-btn { position: absolute; right: 64px; bottom: 34px; z-index: 4; height: 22px; padding: 0 9px; font-size: 11px; font-weight: 600; color: var(--accent); background: var(--raised); border: 1px solid var(--accent); border-radius: 4px; cursor: pointer; }
+.auto-btn:hover { background: var(--hover); }
+.measure-box { position: absolute; z-index: 3; pointer-events: none; border: 1px solid; }
+.measure-box.up { border-color: rgba(79, 196, 157, 0.8); background: rgba(79, 196, 157, 0.1); }
+.measure-box.down { border-color: rgba(239, 127, 140, 0.8); background: rgba(239, 127, 140, 0.1); }
+.measure-label { position: absolute; z-index: 4; pointer-events: none; display: flex; flex-direction: column; gap: 1px; padding: 4px 7px; font: 600 11px/1.3 "JetBrains Mono", ui-monospace, monospace; border-radius: 4px; color: #0f1520; white-space: nowrap; }
+.measure-label.up { background: #4fc49d; }
+.measure-label.down { background: #ef7f8c; }
+.measure-label span { font-weight: 500; }
+
+/* Watchlist: heat colour on the row's left edge, halt tag, scrollable sort row, column menu */
+.watch-list li .watch-row { box-shadow: inset 3px 0 0 var(--heat, transparent); }
+.halt-tag { padding: 0 4px; border-radius: 3px; font-size: 9.5px; font-weight: 700; letter-spacing: 0.04em; color: #0f1520; background: var(--down); }
+.watch-sort { overflow-x: auto; scrollbar-width: none; }
+.watch-sort button { flex: 1 0 auto; padding: 3px 6px; }
+.watch-head .news-menu .menu.watch-cols { left: 0; right: auto; width: 250px; max-height: 70vh; overflow-y: auto; }
+
+/* Session clock in the top bar */
+.session-clock { display: flex; align-items: baseline; gap: 6px; padding: 0 10px; font-size: 11.5px; white-space: nowrap; color: var(--muted); border-left: 1px solid var(--line); }
+.session-clock b { font-weight: 600; color: var(--text); }
+.session-clock.open b { color: var(--up); }
+.session-clock.ext b { color: var(--stop); }
+.session-clock.closed b { color: var(--faint); }
+.lock-pill.halt { color: var(--down); border-color: var(--down); }
+@media (max-width: 1350px) { .session-clock .faint { display: none; } }
+@media (max-width: 1100px) { .session-clock { display: none; } }

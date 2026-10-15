@@ -24,12 +24,13 @@ from app.book import (
 )
 from app.alerts import Alerts
 from app.audit import Audit, ny_day
-from app.health import assess, in_regular_session
+from app.health import assess, before_open, in_regular_session
 from app.errors import DeskError, GatewayUnreachable
 from app import gateway
 from app.hotkeys import Intent, Modify, Plan, build_manual, build_plan, round_px
 from app.ib.session import assert_local_paper
 from app import ep_feed
+from app.fundamentals import Fundamentals
 from app.held import Held
 from app.news import NewsService
 from app.store import Store
@@ -46,6 +47,10 @@ FEED_GRACE = 30
 ORH_ACTIONS = {"buy_orh_1", "buy_orh_5"}
 # Markets feeds the market strip; Main is where the desk lands. Both can be cleared, not deleted.
 PROTECTED_LISTS = {"Markets", "Main"}
+BENCHMARK = "SPY"
+# "SELL 42 SOXL STP @ 95.22 GTC" and "Move 34 stop to 53.72" in a sent order's lines.
+STOP_SENT = re.compile(r"(?:SELL \d+ \S+ STP @ |Move \d+ stop to )([0-9]+(?:\.[0-9]+)?)")
+TRAIL_TO = re.compile(r"to ([0-9]+(?:\.[0-9]+)?)")
 # Settings panel field, store key, check.
 SETTING_FIELDS = {
     "tradingCapital": ("trading_capital", lambda value: value >= 0),
@@ -67,6 +72,11 @@ class Desk:
         self.audit = Audit(self.store.conn, on_entry=self._stream_audit)
         self.held = Held(self.store.conn)
         self.alerts = Alerts()
+        # Chart marks (fills, stop moves) per (mode, symbol), dropped on every fill or send.
+        self._marks: dict[tuple[str, str], list[dict]] = {}
+        self._pushed_marks = ""
+        self._pushed_bench = ""
+        self._premarket_key: tuple[str, str] | None = None
         self._drop_alerted = False
         self._drop_task: asyncio.Task | None = None
         # Symbol -> when it was first seen held with no stop; feed problem -> when it started.
@@ -87,6 +97,7 @@ class Desk:
             self.drawings.setdefault(item["symbol"], []).append(item)
         self.fake = FakeBroker(self.store)
         self.fake.events = self._broker_event
+        self.fundamentals = Fundamentals(self.store.conn, self.fake.book.fundamentals)
         self.ib = None
         self.mode = "demo"
         self.message = ""
@@ -111,6 +122,8 @@ class Desk:
             payload["ready"] = self.mode == "demo"
             payload["message"] = self.message
         payload["type"] = "snapshot"
+        payload["marks"] = self.marks(payload["symbol"])
+        payload["benchmark"] = self._benchmark()
         payload["epFeed"] = {"enabled": bool(ep_feed.feed_url()), "list": ep_feed.LIST_NAME, "refreshing": self.ep_refreshing}
         self.held.annotate(self.mode, payload["positions"], settled=bool(payload.get("ready")))
         payload["gateway"] = {"modes": gateway.modes(), "connecting": self.connecting}
@@ -168,6 +181,7 @@ class Desk:
                 else:
                     # Demo fills happen inside apply, so the send is logged first.
                     self.audit.log("sent", self.mode, broker.book.symbol, str(msg.get("id", "")), "; ".join(lines), lines=lines)
+                    self._forget_marks(broker.book.symbol)
                     broker.apply(plan, str(msg.get("id", "")))
         if outbound is not None:
             try:
@@ -183,6 +197,7 @@ class Desk:
             # Paper: logged only once IB took it, with the time from request to the socket write.
             sent = [f"Cancel {outbound[1]}"] if isinstance(outbound, tuple) else describe_plan(ib.book, outbound)["lines"]
             self.audit.log("sent", "paper", ib.book.symbol, str(msg.get("id", "")), "; ".join(sent), lines=sent, latency_us=elapsed)
+            self._forget_marks(ib.book.symbol)
         else:
             elapsed = int((time.perf_counter() - started) * 1_000_000)
         log.info("order %s %dus", msg.get("action") or msg.get("type"), elapsed)
@@ -384,6 +399,7 @@ class Desk:
                 old.close()
                 self.mode = "down"
         broker = IbBroker(self.store, self._on_ib)
+        broker.book.fundamentals = self.fake.book.fundamentals
         broker.events = self._broker_event
         broker.on_drop = lambda: self._remember_book(broker)
         broker.on_resync = lambda: self._check_after_resync(broker)
@@ -547,6 +563,17 @@ class Desk:
             payload["ready"] = self.mode == "demo"
             payload["message"] = self.message
         payload["type"] = "book"
+        # Marks and the benchmark change rarely; a book push carries them only when they do.
+        marks = self.marks(payload["symbol"])
+        marks_key = f"{payload['symbol']}|{len(marks)}|{marks[-1]['t'] if marks else 0}"
+        if marks_key != self._pushed_marks:
+            self._pushed_marks = marks_key
+            payload["marks"] = marks
+        bench = self._benchmark()
+        bench_key = f"{len(bench)}|{bench[-1][0] if bench else 0}"
+        if bench_key != self._pushed_bench:
+            self._pushed_bench = bench_key
+            payload["benchmark"] = bench
         payload["epFeed"] = {"enabled": bool(ep_feed.feed_url()), "list": ep_feed.LIST_NAME, "refreshing": self.ep_refreshing}
         self.held.annotate(self.mode, payload["positions"], settled=bool(payload.get("ready")))
         payload["gateway"] = {"modes": gateway.modes(), "connecting": self.connecting}
@@ -710,6 +737,82 @@ class Desk:
         if state["locked"]:
             raise DeskError(f"Entries are locked for today. {state['reason']}.")
 
+    def marks(self, symbol: str) -> list[dict]:
+        """Fills and stop placements for the chart, oldest first, from the audit log."""
+        key = (self.mode, symbol)
+        cached = self._marks.get(key)
+        if cached is not None:
+            return cached
+        self.audit.flush()
+        rows = self.store.conn.execute(
+            "select ts, kind, message, data from audit where mode = ? and symbol = ? and kind in ('fill', 'sent', 'trail') "
+            "order by id desc limit 400",
+            (self.mode, symbol),
+        ).fetchall()
+        marks: list[dict] = []
+        for stamp, kind, message, raw in reversed(rows):
+            try:
+                data = json.loads(raw or "{}")
+            except ValueError:
+                data = {}
+            if kind == "fill":
+                marks.append(
+                    {"t": stamp, "kind": "fill", "side": data.get("side"), "qty": data.get("qty"), "price": data.get("price"), "label": data.get("label") or ""}
+                )
+                continue
+            for line in data.get("lines") or [message or ""]:
+                found = STOP_SENT.search(line) or (TRAIL_TO.search(line) if kind == "trail" else None)
+                if found:
+                    marks.append({"t": stamp, "kind": "stop", "price": float(found.group(1)), "label": "trail" if kind == "trail" else ""})
+        self._marks[key] = marks
+        return marks
+
+    def _benchmark(self) -> list[list[float]]:
+        """SPY daily closes for the relative-strength line: [time, close]."""
+        bars = self._active().book.daily.get(BENCHMARK) or []
+        return [[bar.time, bar.close] for bar in bars]
+
+    async def run_context(self) -> None:
+        """Background context: EP Desk fundamentals for listed symbols, premarket range for the active one."""
+        import httpx
+
+        await asyncio.sleep(5)
+        async with httpx.AsyncClient() as client:
+            while True:
+                try:
+                    await self._premarket_pass()
+                    await self._fundamentals_pass(client)
+                except Exception:
+                    log.exception("context pass failed")
+                await asyncio.sleep(20)
+
+    async def _premarket_pass(self) -> None:
+        if self.mode != "paper" or self.ib is None or not self.ib.ready:
+            return
+        symbol = self.ib.book.symbol
+        key = (symbol, ny_day())
+        # Load once per symbol and day, and keep refreshing while the premarket is still running.
+        if key == self._premarket_key and not before_open():
+            return
+        self._premarket_key = key
+        await self.ib.ensure_premarket(symbol)
+
+    async def _fundamentals_pass(self, client) -> None:
+        url = ep_feed.feed_url()
+        if not url:
+            return
+        book = self._active().book
+        listed = [item for names in book.lists.values() for item in names if item]
+        wanted = list(dict.fromkeys([book.symbol, *listed]))
+        day = ny_day()
+        changed = False
+        for symbol in self.fundamentals.stale(wanted, day)[:10]:
+            changed |= await self.fundamentals.fetch(client, url, symbol, day)
+        if changed:
+            if self.ib is not None:
+                self.ib.book.fundamentals = self.fake.book.fundamentals
+            await self.push_book()
+
     def _broker_event(self, kind: str, symbol: str, ref: str, **data) -> None:
         if kind == "fill":
             message = f"{data.get('side')} {data.get('qty')} {symbol} @ {data.get('price')}"
@@ -724,6 +827,13 @@ class Desk:
         else:
             message = str(data.get("status", ""))
         self.audit.log(kind, self.mode, symbol, ref, message, **data)
+        if kind in {"fill", "trail"}:
+            self._forget_marks(symbol)
+
+    def _forget_marks(self, symbol: str) -> None:
+        """Drop cached marks; the next book push re-reads them (after the order is out, never before)."""
+        for key in [key for key in self._marks if key[1] == symbol]:
+            del self._marks[key]
 
     def _gateway_event(self, kind: str, status: str) -> None:
         if kind == "connect":

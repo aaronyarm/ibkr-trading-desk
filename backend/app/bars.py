@@ -232,6 +232,8 @@ class DailyStats:
     ema20: float | None = None
     sma50: float | None = None
     atr: float | None = None
+    # Sessions since the last close above the highest close of the 20 sessions before it (0 = today).
+    breakout_days: int | None = None
 
 
 def ema_last(values: list[float], period: int) -> float | None:
@@ -259,7 +261,17 @@ def daily_stats(bars: list[Bar]) -> DailyStats:
         ema20=_round(ema_last(closes, 20)),
         sma50=_round(sum(closes[-50:]) / 50) if len(closes) >= 50 else None,
         atr=_round(atr(bars)),
+        breakout_days=breakout_age(closes),
     )
+
+
+def breakout_age(closes: list[float], lookback: int = 20) -> int | None:
+    """Sessions since the last close that beat the prior `lookback` closes. None if none in the data."""
+    for back in range(0, len(closes) - lookback):
+        index = len(closes) - 1 - back
+        if closes[index] > max(closes[index - lookback:index]):
+            return back
+    return None
 
 
 def atr(bars: list[Bar], period: int = 14) -> float | None:
@@ -305,3 +317,15 @@ def opening_range(bars: list[Bar], minutes: int, today: date) -> float | None:
 
 def ny_today() -> date:
     return datetime.now(NY).date()
+
+
+def premarket_range(bars: list[Bar], day) -> tuple[float, float] | None:
+    """High and low of the intraday bars on `day` that start before the 9:30 New York open."""
+    picked = []
+    for bar in bars:
+        stamp = datetime.fromtimestamp(bar.time, NY)
+        if stamp.date() == day and stamp.time() < SESSION_OPEN:
+            picked.append(bar)
+    if not picked:
+        return None
+    return max(bar.high for bar in picked), min(bar.low for bar in picked)

@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { DEFAULT_OVERLAYS, type OverlayKey } from "./chartExtras";
 
 // How the trader arranged the screen. Kept in this browser only.
 export type NewsMode = "all" | "positive" | "negative" | "off";
@@ -16,6 +17,8 @@ export type Layout = {
   watchOpen: boolean;
   // News markers per chart pane id. A pane missing here shows all.
   newsMode: Record<string, NewsMode>;
+  // Levels and studies shown on every chart.
+  overlays: OverlayKey[];
 };
 
 export const DEFAULT_LAYOUT: Layout = {
@@ -30,6 +33,7 @@ export const DEFAULT_LAYOUT: Layout = {
   dockOpen: true,
   watchOpen: true,
   newsMode: {},
+  overlays: DEFAULT_OVERLAYS,
 };
 
 export const LIMITS = {

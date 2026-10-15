@@ -13,6 +13,7 @@ import { SymbolSearch } from "./SymbolSearch";
 import { KeysDialog, SettingsDialog } from "./Dialogs";
 import { money, num, pct, px, signed, tone } from "./format";
 import { CHART_ONLY, CHART_PRESETS, IMMEDIATE, bindingFor, keymap, lookup } from "./keys";
+import { SessionClock } from "./SessionClock";
 import { TradePanel, entryAction, loadEntry, saveEntry, type Entry, type StopBasis, type TrailConfig } from "./TradePanel";
 import { BAR_SIZES, RANGES, type AuditEntry, type DeskState, type Pane, type Events, type NewsDetail, type Pending, type Preview, type Quote } from "./types";
 
@@ -500,6 +501,12 @@ export function Desk(props: { popout?: string }) {
         goto={goto}
         barSizes={BAR_SIZES}
         ranges={RANGES}
+        levels={state.levels ?? null}
+        marks={state.marks ?? []}
+        benchmark={state.benchmark ?? []}
+        overlays={layout.overlays}
+        onOverlays={(next) => setLayout((current) => ({ ...current, overlays: next }))}
+        riskPerShare={position && position.stop != null && position.avgCost > position.stop ? position.avgCost - position.stop : null}
         onFocus={() => setFocused(pane.id)}
         onRange={(barSize, nextRange, ext) => control({ type: "pane", paneId: pane.id, barSize, range: nextRange, ...(ext === undefined ? {} : { ext }) })}
         onModify={(orderId, next, onRefused) => {
@@ -593,6 +600,8 @@ export function Desk(props: { popout?: string }) {
             {feed.reason} · entries blocked
           </span>
         ) : null}
+        <SessionClock />
+        {quote?.halted ? <span className="lock-pill halt" title="IB reports this symbol halted">{state.symbol} halted</span> : null}
         <div className="metrics">
           <Metric label="Day P&L" value={money(account.dayPnl)} extra={`${signed(account.dayR)}R`} tone={tone(account.dayPnl)} />
           <Metric label="Unrealized" value={money(account.unrealized)} tone={tone(account.unrealized)} className="hide-md" />
