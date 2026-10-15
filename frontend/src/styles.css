@@ -167,8 +167,9 @@ body.resizing .plot { pointer-events: none; }
 .dot.ok { background: var(--up); box-shadow: 0 0 0 3px var(--up-soft); }
 .dot.warn { background: var(--stop); box-shadow: 0 0 0 3px var(--stop-soft); }
 .dot.bad { background: var(--down); box-shadow: 0 0 0 3px var(--down-soft); }
-.connect { display: flex; gap: 6px; }
-.connect input { width: 64px; }
+.connect { display: flex; gap: 6px; align-items: center; }
+.seg button:disabled { opacity: 0.4; cursor: not-allowed; }
+.seg button:disabled:hover { color: var(--muted); }
 
 /* Buttons */
 .btn {

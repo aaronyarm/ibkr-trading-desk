@@ -1,0 +1,20 @@
+[Unit]
+Description=Trading desk (paper)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=desk
+Group=desk
+WorkingDirectory=/opt/desk/backend
+EnvironmentFile=/opt/desk/desk.env
+ExecStart=/opt/desk/backend/.venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8787
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+ProtectHome=yes
+
+[Install]
+WantedBy=multi-user.target

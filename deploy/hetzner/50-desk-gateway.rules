@@ -1,0 +1,11 @@
+// The desk user may start, stop and restart the paper Gateway unit, and nothing else.
+polkit.addRule(function (action, subject) {
+  if (action.id == "org.freedesktop.systemd1.manage-units" &&
+      subject.user == "desk" &&
+      action.lookup("unit") == "ibgateway-paper.service") {
+    var verb = action.lookup("verb");
+    if (verb == "start" || verb == "stop" || verb == "restart") {
+      return polkit.Result.YES;
+    }
+  }
+});

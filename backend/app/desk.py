@@ -24,7 +24,8 @@ from app.book import (
 )
 from app.audit import Audit, ny_day
 from app.health import assess, in_regular_session
-from app.errors import DeskError
+from app.errors import DeskError, GatewayUnreachable
+from app import gateway
 from app.hotkeys import Intent, Modify, Plan, build_manual, build_plan, round_px
 from app.ib.session import assert_local_paper
 from app.news import NewsService
@@ -70,6 +71,9 @@ class Desk:
         self.ib = None
         self.mode = "demo"
         self.message = ""
+        # True while Connect waits for Gateway to start and log in.
+        self.connecting = False
+        self._connect_task: asyncio.Task | None = None
         self.lock = asyncio.Lock()
         self.seen: OrderedDict[str, None] = OrderedDict()
         self.sockets: set = set()
@@ -88,6 +92,7 @@ class Desk:
             payload["ready"] = self.mode == "demo"
             payload["message"] = self.message
         payload["type"] = "snapshot"
+        payload["gateway"] = {"modes": gateway.modes(), "connecting": self.connecting}
         payload["settings"]["hotkeys"] = self.hotkeys
         payload["drawings"] = self.drawings.get(payload["symbol"], [])
         payload["trails"] = self._trail_view(self._active().book)
@@ -207,12 +212,10 @@ class Desk:
             await self._watch(msg)
             return
         if kind == "connect":
-            port = int(_number(msg.get("port"), "Type a port"))
-            client_id = int(_number(msg.get("clientId", 1), "Client id looks wrong"))
-            await self.connect(str(msg.get("host", "127.0.0.1")), port, client_id)
+            self.start_connect(str(msg.get("mode", "")))
             return
         if kind == "disconnect":
-            await self.disconnect()
+            await self.disconnect_mode()
             return
         if kind == "demo":
             await self.use_demo()
@@ -367,7 +370,11 @@ class Desk:
             raise
         except Exception as exc:
             broker.close()
-            raise DeskError(f"Gateway did not connect. {exc}") from exc
+            raise GatewayUnreachable(f"Gateway did not connect. {exc}") from exc
+        except asyncio.CancelledError:
+            # Disconnect pressed mid-connect: never leave a half-open client id holding the Gateway.
+            broker.close()
+            raise
         async with self.lock:
             self.ib = broker
             self.mode = "paper"
@@ -377,6 +384,89 @@ class Desk:
         self._report_changes(json.loads(saved) if saved else None, _snapshot(broker.book), "since the desk last ran")
         await broker.open_streams()
         await self._send(self.state())
+
+    def start_connect(self, mode: str) -> None:
+        """Connect in the background: a Gateway login takes up to a minute and the socket must stay free."""
+        gateway.target(mode)
+        if self.connecting:
+            raise DeskError("Already connecting. Gateway is logging in.")
+        self.connecting = True
+        self._connect_task = asyncio.get_running_loop().create_task(self._connect_reporting(mode))
+
+    async def _connect_reporting(self, mode: str) -> None:
+        try:
+            await self.connect_mode(mode)
+        except DeskError as exc:
+            self.message = exc.message
+            await self._send({"type": "ack", "id": "", "ok": False, "message": exc.message})
+        except Exception:
+            log.exception("connect failed")
+            self.message = "Connect hit an error. Check the desk log."
+            await self._send({"type": "ack", "id": "", "ok": False, "message": self.message})
+        finally:
+            self.connecting = False
+            await self._send(self.state())
+
+    async def connect_mode(self, mode: str) -> None:
+        """Connect for a trading mode. Starts the server's Gateway first and waits for its login."""
+        target = gateway.target(mode)
+        if not target.unit:
+            await self.connect(target.host, target.port, target.client_id)
+            return
+        self.store.set_setting(gateway.WANT_KEY, target.mode)
+        if not await gateway.unit_active(target.unit):
+            self.message = "Starting Gateway and logging in to IB…"
+            await self._send(self.state())
+            await gateway.start_unit(target.unit)
+            self.audit.log("connect", target.mode, message=f"Started {target.unit}")
+        await self._connect_when_up(target)
+
+    async def _connect_when_up(self, target: gateway.Target) -> None:
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + gateway.LOGIN_WAIT_SECONDS
+        while True:
+            try:
+                await self.connect(target.host, target.port, target.client_id)
+                return
+            except GatewayUnreachable as exc:
+                if loop.time() >= deadline:
+                    self.message = f"Gateway did not finish logging in. Check the IBC log on the server. {exc.message}"
+                    raise
+                if not await gateway.unit_active(target.unit):
+                    self.message = "Gateway stopped while logging in. Check the IBC log on the server."
+                    raise DeskError(self.message) from exc
+                self.message = "Gateway is logging in to IB…"
+                await self._send(self.state())
+                await asyncio.sleep(gateway.RETRY_SECONDS)
+
+    async def disconnect_mode(self) -> None:
+        """Disconnect, and on the server stop Gateway too so it stays logged out until Connect."""
+        task = self._connect_task
+        if task is not None and not task.done():
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+        await self.disconnect()
+        target = gateway.target("paper")
+        if target.unit:
+            self.store.set_setting(gateway.WANT_KEY, "")
+            await gateway.stop_unit(target.unit)
+            self.audit.log("disconnect", "paper", message=f"Stopped {target.unit}")
+            async with self.lock:
+                self.message = "Disconnected. Gateway is stopped and logged out until you connect."
+            await self._send(self.state())
+
+    async def resume_gateway(self) -> None:
+        """After a desk or server restart, connect again if the trader left it connected."""
+        target = gateway.target("paper")
+        if not target.unit or self.store.get_setting(gateway.WANT_KEY) != target.mode:
+            return
+        if self.connecting:
+            return
+        self.connecting = True
+        await self._connect_reporting(target.mode)
 
     async def disconnect(self) -> None:
         async with self.lock:
@@ -432,6 +522,7 @@ class Desk:
             payload["ready"] = self.mode == "demo"
             payload["message"] = self.message
         payload["type"] = "book"
+        payload["gateway"] = {"modes": gateway.modes(), "connecting": self.connecting}
         payload["settings"]["hotkeys"] = self.hotkeys
         payload["drawings"] = self.drawings.get(payload["symbol"], [])
         payload.pop("panes", None)

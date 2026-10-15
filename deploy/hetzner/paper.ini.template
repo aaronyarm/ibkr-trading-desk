@@ -1,0 +1,37 @@
+# IBC settings for the paper Gateway. Owned by ibgw, mode 600.
+# Fill in IbLoginId and IbPassword with the PAPER username and password, then click Connect in the desk.
+# IBC documents every setting in /opt/ibc/config.ini.example.
+
+IbLoginId=
+IbPassword=
+
+TradingMode=paper
+FIX=no
+AcceptNonBrokerageAccountWarning=yes
+# This Gateway keeps the session; a login elsewhere with the same user cannot kick it off for good.
+ExistingSessionDetectedAction=primary
+LoginDialogDisplayTimeout=60
+ReloginAfterSecondFactorAuthenticationTimeout=no
+SecondFactorAuthenticationTimeout=180
+ExitAfterSecondFactorAuthenticationTimeout=no
+
+# API: paper port, trading allowed, only this machine may connect.
+OverrideTwsApiPort=4002
+ReadOnlyApi=no
+AcceptIncomingConnectionAction=reject
+TrustedTwsApiClientIPs=
+ReadOnlyLogin=no
+
+# Daily restart keeps the login all week without re-entering credentials (server clock is UTC; 06:00 UTC = 02:00 New York).
+AutoRestartTime=06:00 AM
+AutoLogoffTime=
+
+MinimizeMainWindow=no
+StoreSettingsOnServer=
+AllowBlindTrading=no
+DismissPasswordExpiryWarning=no
+DismissNSEComplianceNotice=yes
+CommandServerPort=0
+SuppressInfoMessages=yes
+LogStructureScope=known
+LogStructureWhen=never

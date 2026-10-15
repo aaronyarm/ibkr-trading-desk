@@ -30,7 +30,7 @@
 .metric small { margin-left: 6px; font-size: 11px; font-weight: 500; opacity: 0.85; }
 .appbar > .dot { margin-left: 4px; }
 .app-tools { display: flex; align-items: center; gap: 2px; padding-left: 10px; border-left: 1px solid var(--line); }
-.appbar .connect input { height: 30px; }
+.appbar .connect .seg { height: 30px; align-items: stretch; }
 .appbar .btn { min-height: 30px; }
 
 /* ---------- Body ---------- */
@@ -298,7 +298,7 @@
 .ws.phone .feed-pill { order: 10; flex-basis: 100%; max-width: none; font-size: 11px; }
 .ws.phone .lock-pill { order: 11; }
 .ws.phone .connect { order: 12; flex-basis: 100%; display: flex; gap: 8px; }
-.ws.phone .connect input { width: 72px; height: 36px; }
+.ws.phone .connect .seg { height: 36px; align-items: stretch; }
 .ws.phone .connect .btn { flex: 1; height: 36px; justify-content: center; }
 .ws.phone .appbar > .btn.ghost { height: 30px; padding: 0 10px; font-size: 12px; }
 .ws.phone input, .ws.phone select, .ws.phone textarea { font-size: 16px; }

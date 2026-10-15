@@ -66,6 +66,7 @@ async def lifespan(_app: FastAPI):
         asyncio.create_task(desk.run_trails()),
         asyncio.create_task(desk.run_news()),
         asyncio.create_task(desk.run_snapshots()),
+        asyncio.create_task(desk.resume_gateway()),
     ]
     try:
         yield

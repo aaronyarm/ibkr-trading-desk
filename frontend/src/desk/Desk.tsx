@@ -16,8 +16,12 @@ import { CHART_ONLY, CHART_PRESETS, IMMEDIATE, bindingFor, keymap, lookup } from
 import { TradePanel, entryAction, loadEntry, saveEntry, type Entry, type StopBasis, type TrailConfig } from "./TradePanel";
 import { BAR_SIZES, RANGES, type AuditEntry, type DeskState, type Pane, type Events, type NewsDetail, type Pending, type Preview, type Quote } from "./types";
 
-// The page and the API share a host. On this PC that is 127.0.0.1. Over Tailscale it is this PC's 100.x address.
-const DESK = import.meta.env.VITE_DESK ?? `${location.hostname}:8787`;
+// A built page is served by the desk itself, so the API is on the page's own host (and https behind Tailscale serve).
+// The Vite dev server is separate and talks to the desk on 8787.
+const DESK = import.meta.env.VITE_DESK ?? (import.meta.env.DEV ? `${location.hostname}:8787` : location.host);
+const SECURE = location.protocol === "https:";
+const HTTP = `${SECURE ? "https" : "http"}://${DESK}`;
+const WS = `${SECURE ? "wss" : "ws"}://${DESK}`;
 
 // crypto.randomUUID exists only on https or localhost. The phone opens the desk over plain http on the tailnet.
 function messageId(): string {
@@ -53,7 +57,6 @@ export function Desk(props: { popout?: string }) {
   const [price, setPrice] = useState("");
   const [side, setSide] = useState<"BUY" | "SELL">("BUY");
   const [orderType, setOrderType] = useState<"MKT" | "LMT" | "STP">("LMT");
-  const [port, setPort] = useState("4002");
   const [preview, setPreview] = useState<Preview | null>(null);
   const [confirm, setConfirm] = useState<{ order: Order; label: string } | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -129,7 +132,7 @@ export function Desk(props: { popout?: string }) {
     let closed = false;
     let retry: number | undefined;
     const open = () => {
-      const ws = new WebSocket(`ws://${DESK}/ws`);
+      const ws = new WebSocket(`${WS}/ws`);
       socket.current = ws;
       ws.onopen = () => {
         setConnected(true);
@@ -182,11 +185,11 @@ export function Desk(props: { popout?: string }) {
         }
       };
     };
-    fetch(`http://${DESK}/api/state`)
+    fetch(`${HTTP}/api/state`)
       .then((response) => response.json())
       .then((payload: DeskState) => takeSnapshot(payload))
       .catch(() => notify("The desk service is not running.", "error"));
-    fetch(`http://${DESK}/api/audit?limit=500`)
+    fetch(`${HTTP}/api/audit?limit=500`)
       .then((response) => response.json())
       .then((rows: AuditEntry[]) =>
         setAudit((current) => {
@@ -412,6 +415,8 @@ export function Desk(props: { popout?: string }) {
   const position = state.positions.find((item) => item.symbol === state.symbol);
   const trail = state.trails?.[state.symbol];
   const ready = state.ready && connected;
+  const gatewayModes = state.gateway?.modes;
+  const connecting = Boolean(state.gateway?.connecting);
   const feed = state.health;
   const health = !connected || state.mode === "down" || (feed && !feed.ok) ? "bad" : state.ready ? "ok" : "warn";
   const statusText = !connected ? "Desk service offline" : state.message || state.note;
@@ -599,16 +604,38 @@ export function Desk(props: { popout?: string }) {
             className="connect"
             onSubmit={(event) => {
               event.preventDefault();
-              control({ type: "connect", host: "127.0.0.1", port: Number(port), clientId: 1 });
+              control({ type: "connect", mode: "paper" });
             }}
           >
-            <input className="num" aria-label="Paper port" inputMode="numeric" value={port} onChange={(event) => setPort(event.target.value)} />
-            <button className="btn primary" type="submit">
-              Connect paper
+            <div className="seg" role="radiogroup" aria-label="Account">
+              <button type="button" role="radio" aria-checked="true" className="on">
+                Paper
+              </button>
+              <button
+                type="button"
+                role="radio"
+                aria-checked="false"
+                disabled={!gatewayModes?.live.enabled}
+                title={gatewayModes?.live.reason || "Live trading is off."}
+              >
+                Live
+              </button>
+            </div>
+            <button className="btn primary" type="submit" disabled={connecting}>
+              {connecting ? "Logging in…" : "Connect"}
             </button>
+            {connecting ? (
+              <button type="button" className="btn ghost" onClick={() => control({ type: "disconnect" })}>
+                Stop
+              </button>
+            ) : null}
           </form>
         ) : (
-          <button className="btn ghost" onClick={() => control({ type: "disconnect" })}>
+          <button
+            className="btn ghost"
+            title={gatewayModes?.paper.managed ? "Disconnect and stop Gateway. It stays logged out until you connect." : "Disconnect"}
+            onClick={() => control({ type: "disconnect" })}
+          >
             Disconnect
           </button>
         )}
@@ -784,7 +811,7 @@ export function Desk(props: { popout?: string }) {
                   if (next !== "news") setNewsFocus(null);
                 }}
                 newsCount={news.length}
-                log={<LogPanel entries={audit} exportUrl={`http://${DESK}/api/audit.csv`} onSymbol={pickSymbol} />}
+                log={<LogPanel entries={audit} exportUrl={`${HTTP}/api/audit.csv`} onSymbol={pickSymbol} />}
                 news={
                   <NewsPanel
                     symbol={state.symbol}
