@@ -118,7 +118,7 @@ export function LinkChip(props: { link: string; symbol: string; onLink: (link: s
         title={pinned ? `Pinned to ${props.link}. Click to change or follow the desk.` : "Follows the desk's symbol. Click to pin this chart to a symbol."}
       >
         <i />
-        {pinned ? props.link : "Linked"}
+        {pinned ? props.link : <span className="chip-text">Linked</span>}
       </button>
       {open ? (
         <div className="menu plain link-menu">
@@ -182,7 +182,10 @@ export function OverlayMenu(props: { on: OverlayKey[]; onChange: (next: OverlayK
   return (
     <div className="news-menu" ref={box}>
       <button className={`chip-toggle ${count ? "on" : ""}`} onClick={() => setOpen((value) => !value)} aria-haspopup="menu" aria-expanded={open} title="Levels and studies on every chart">
-        Levels <span className="faint">{count}</span>
+        <svg className="chip-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="m12 3 9 5-9 5-9-5 9-5zM3 13l9 5 9-5" />
+        </svg>
+        <span className="chip-text">Levels</span> <span className="faint">{count}</span>
         <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" aria-hidden="true">
           <path d="m6 9 6 6 6-6" />
         </svg>

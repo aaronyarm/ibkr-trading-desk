@@ -1151,7 +1151,7 @@ function NewsMenu(props: { mode: NewsMode; count: number; total: number; onMode:
         aria-expanded={open}
         title="News markers"
       >
-        <span className="dot-news" /> {on ? label : "News off"}
+        <span className="dot-news" /> <span className="chip-text">{on ? label : "News off"}</span>
         {on && props.count ? <span className="faint"> {props.count}</span> : null}
         <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" aria-hidden="true">
           <path d="m6 9 6 6 6-6" />

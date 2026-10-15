@@ -492,3 +492,11 @@
 .ws:not(.phone) .pane-head .ohlc > span, .ws:not(.phone) .pane-head .legend > span { white-space: nowrap; }
 .ws:not(.phone) .pane-head .spacer { flex: 1 0 0; min-width: 0; }
 .ws:not(.phone) .pane-head .pane-tools { margin-left: auto; }
+
+/* Narrow charts: header chips drop their words and keep the icon, count or symbol (hover for the name). */
+.chip-icon { display: none; }
+@container (max-width: 720px) {
+  .pane-head .chip-text { display: none; }
+  .pane-head .chip-icon { display: inline-block; }
+  .pane-tools { gap: 4px; }
+}
