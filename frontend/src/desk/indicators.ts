@@ -38,3 +38,15 @@ export function sma(bars: Bar[], period: number): { time: number; value: number 
   });
   return out;
 }
+
+/** Simple average of volume over the last `period` bars (50 on a daily chart = the 50-day average volume). */
+export function volumeSma(bars: Bar[], period = 50): { time: number; value: number }[] {
+  const out: { time: number; value: number }[] = [];
+  let sum = 0;
+  bars.forEach((bar, index) => {
+    sum += bar.volume;
+    if (index >= period) sum -= bars[index - period].volume;
+    if (index >= period - 1) out.push({ time: bar.time, value: sum / period });
+  });
+  return out;
+}

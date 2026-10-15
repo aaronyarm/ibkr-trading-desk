@@ -11,7 +11,7 @@ import {
   type Time,
   type UTCTimestamp,
 } from "lightweight-charts";
-import { ema, sma, vwap } from "./indicators";
+import { ema, sma, volumeSma, vwap } from "./indicators";
 import { SENTIMENT_COLOR, barDays, bucketNews, bucketTone, matchBar, newsTime, type Bucket } from "./news";
 import type { Bar, Drawing, NewsBrief, NewsDetail, WorkingOrder } from "./types";
 import { onCross, publishCross } from "./bus";
@@ -36,7 +36,9 @@ const C = {
   orh: "#b39dff",
   avg: "#98a9bf",
   line: "#b4c2d6",
+  volMa: "#f2d24b",
 };
+const VOL_MA = 50;
 const DAILY = ["1 day", "1 week", "1 month"];
 const HOLD_MS = 2500;
 // Daily bars are stamped at midnight UTC of their session date.
@@ -142,6 +144,7 @@ export function ChartPane(props: Props) {
   const chartRef = useRef<IChartApi | null>(null);
   const candleRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
   const volumeRef = useRef<ISeriesApi<"Histogram"> | null>(null);
+  const volMaRef = useRef<ISeriesApi<"Line"> | null>(null);
   const overlayRef = useRef<Map<string, ISeriesApi<"Line">>>(new Map());
   const lines = useRef<Map<string, IPriceLine>>(new Map());
   const trendSeries = useRef<Map<string, ISeriesApi<"Line">>>(new Map());
@@ -228,6 +231,15 @@ export function ChartPane(props: Props) {
     });
     const volume = chart.addHistogramSeries({ priceFormat: { type: "volume" }, priceScaleId: "vol" });
     chart.priceScale("vol").applyOptions({ scaleMargins: { top: 0.84, bottom: 0 } });
+    // Average volume over the last 50 bars, on the volume scale: on a daily chart, the 50-day average.
+    const volMa = chart.addLineSeries({
+      color: C.volMa,
+      lineWidth: 1,
+      priceScaleId: "vol",
+      priceLineVisible: false,
+      lastValueVisible: false,
+      crosshairMarkerVisible: false,
+    });
     overlayRef.current = new Map(
       overlays.map((overlay) => [
         overlay.key,
@@ -319,6 +331,7 @@ export function ChartPane(props: Props) {
     chartRef.current = chart;
     candleRef.current = candles;
     volumeRef.current = volume;
+    volMaRef.current = volMa;
     signature.current = "";
     return () => {
       chart.remove();
@@ -328,6 +341,7 @@ export function ChartPane(props: Props) {
       chartRef.current = null;
       candleRef.current = null;
       volumeRef.current = null;
+      volMaRef.current = null;
       overlayRef.current.clear();
       lines.current.clear();
     };
@@ -337,6 +351,8 @@ export function ChartPane(props: Props) {
     () => overlays.map((overlay) => ({ ...overlay, points: overlay.calc(props.bars) })),
     [overlays, props.bars],
   );
+  const volAvg = useMemo(() => volumeSma(props.bars, VOL_MA), [props.bars]);
+  const volAvgAt = useMemo(() => new Map(volAvg.map((point) => [point.time, point.value])), [volAvg]);
 
   // Pre- and post-market bars draw dimmed so the regular session stands out.
   const candle = (bar: Bar) => {
@@ -369,6 +385,7 @@ export function ChartPane(props: Props) {
     if (signature.current !== nextSig || grew < 0 || grew > 1 || !same) {
       candles.setData(props.bars.map(candle));
       volumeRef.current?.setData(props.bars.map((bar) => ({ time: bar.time as UTCTimestamp, value: bar.volume, color: volumeColor(bar) })));
+      volMaRef.current?.setData(volAvg.map((point) => ({ time: point.time as UTCTimestamp, value: point.value })));
       for (const overlay of computed) {
         overlayRef.current.get(overlay.key)?.setData(overlay.points.map((point) => ({ time: point.time as UTCTimestamp, value: point.value })));
       }
@@ -382,13 +399,15 @@ export function ChartPane(props: Props) {
     const time = bar.time as UTCTimestamp;
     candles.update(candle(bar));
     volumeRef.current?.update({ time, value: bar.volume, color: volumeColor(bar) });
+    const lastAvg = volAvg[volAvg.length - 1];
+    if (lastAvg && lastAvg.time === bar.time) volMaRef.current?.update({ time, value: lastAvg.value });
     for (const overlay of computed) {
       const last = overlay.points[overlay.points.length - 1];
       if (last) overlayRef.current.get(overlay.key)?.update({ time: last.time as UTCTimestamp, value: last.value });
     }
     shown.current = props.bars.length;
     settledRef.current = props.bars[props.bars.length - 2];
-  }, [props.bars, props.symbol, props.barSize, props.range, computed]);
+  }, [props.bars, props.symbol, props.barSize, props.range, computed, volAvg]);
 
   // News markers: one per bar, sized by how many stories, coloured by Massive's sentiment.
   const markerKey = useMemo(
@@ -704,6 +723,11 @@ export function ChartPane(props: Props) {
             <span>C <b className={shownBar.close >= shownBar.open ? "up" : "down"}>{px(shownBar.close)}</b></span>
             {change != null ? <span className={change >= 0 ? "up" : "down"}>{change >= 0 ? "+" : ""}{change.toFixed(2)}%</span> : null}
             <span className="hide-sm">V <b>{compact(shownBar.volume)}</b></span>
+            {volAvgAt.get(shownBar.time) != null ? (
+              <span className="hide-sm" title={`Average volume of the last ${VOL_MA} bars`}>
+                <i className="vol-ma-key" /> {props.barSize === "1 day" ? "50d avg" : `${VOL_MA}-bar avg`} <b>{compact(volAvgAt.get(shownBar.time) ?? null)}</b>
+              </span>
+            ) : null}
           </div>
         ) : null}
         <div className="legend">
