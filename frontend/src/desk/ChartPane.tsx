@@ -188,7 +188,8 @@ export function ChartPane(props: Props) {
         tallest = 0;
         head.style.minHeight = "";
       }
-      const natural = head.scrollHeight;
+      // Round up: a fractional height floored to the minimum would still shrink by a pixel.
+      const natural = Math.ceil(box.height);
       if (natural > tallest) {
         tallest = natural;
         head.style.minHeight = `${tallest}px`;
