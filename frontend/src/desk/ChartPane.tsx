@@ -968,6 +968,7 @@ export function ChartPane(props: Props) {
         </div>
         <span className="spacer" />
         {props.error ? <span className="pane-error" title={props.error}>{props.error}</span> : null}
+        <div className="pane-tools">
         <LinkChip link={props.link} symbol={props.symbol} onLink={props.onLink} />
         <OverlayMenu on={props.overlays} onChange={props.onOverlays} />
         <NewsMenu mode={props.newsMode} count={newsCount} total={props.news.length} onMode={props.onNewsMode} />
@@ -1042,6 +1043,7 @@ export function ChartPane(props: Props) {
           </svg>
         </button>
         )}
+        </div>
       </header>
       <div className="plot-wrap">
         <div
