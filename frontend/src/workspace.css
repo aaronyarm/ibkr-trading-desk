@@ -444,3 +444,10 @@
 .watch-meta-line { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ws.phone .watch-list li .watch-row { height: calc(var(--row-h, 46px) + 6px); }
 .watch-list li .watch-chg { align-self: start; }
+
+/* Watchlist row: symbol | last and change on the first line; metrics use the full width below */
+.watch-row { grid-template-columns: minmax(0, 1fr) auto auto; }
+.watch-row .watch-sym { grid-column: 1; grid-row: 1; }
+.watch-row .watch-last { grid-column: 2; grid-row: 1; }
+.watch-row .watch-chg { grid-column: 3; grid-row: 1; align-self: center; min-width: 48px; }
+.watch-row .watch-meta { grid-column: 1 / -1; grid-row: 2; }
