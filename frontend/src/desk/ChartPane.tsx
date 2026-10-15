@@ -977,11 +977,10 @@ export function ChartPane(props: Props) {
             <span>C <b className={shownBar.close >= shownBar.open ? "up" : "down"}>{px(shownBar.close)}</b></span>
             <span className={`chg ${change == null ? "" : change >= 0 ? "up" : "down"}`}>{change == null ? "—" : `${change >= 0 ? "+" : ""}${change.toFixed(2)}%`}</span>
             <span className="hide-sm">V <b className="vol">{compact(shownBar.volume)}</b></span>
-            {volAvgAt.get(shownBar.time) != null ? (
-              <span className="hide-sm" title={`Average volume of the last ${VOL_MA} bars`}>
-                <i className="vol-ma-key" /> {props.barSize === "1 day" ? "Avg 50d" : `Avg ${VOL_MA}`} <b className="vol">{compact(volAvgAt.get(shownBar.time) ?? null)}</b>
-              </span>
-            ) : null}
+            <span className="hide-sm" title={`Average volume of the last ${VOL_MA} bars`}>
+              <i className="vol-ma-key" /> {props.barSize === "1 day" ? "Avg 50d" : `Avg ${VOL_MA}`}{" "}
+              <b className="vol">{volAvgAt.get(shownBar.time) != null ? compact(volAvgAt.get(shownBar.time) ?? null) : "—"}</b>
+            </span>
           </div>
         ) : null}
         <div className="legend">
