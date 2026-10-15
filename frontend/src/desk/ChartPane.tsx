@@ -12,7 +12,7 @@ import {
   type UTCTimestamp,
 } from "lightweight-charts";
 import { ema, sma, volumeSma, vwap } from "./indicators";
-import { OverlayMenu, RS_COLOR, rsLeads, rsLine, tradeMarkers, type OverlayKey } from "./chartExtras";
+import { LinkChip, OverlayMenu, RS_COLOR, rsLeads, rsLine, tradeMarkers, type OverlayKey } from "./chartExtras";
 import { SENTIMENT_COLOR, barDays, bucketNews, bucketTone, matchBar, newsTime, type Bucket } from "./news";
 import type { Bar, ChartMark, Drawing, Levels, NewsBrief, NewsDetail, PriceAlert, WorkingOrder } from "./types";
 import { onCross, publishCross } from "./bus";
@@ -141,6 +141,8 @@ type Props = {
   // Avg cost minus stop for the open position, so the measure tool can show R.
   riskPerShare: number | null;
   alerts: PriceAlert[];
+  link: string;
+  onLink: (link: string) => void;
   onArmAlert: () => void;
   onAlertClick: (price: number) => void;
   onAlertDelete: (id: number) => void;
@@ -880,6 +882,7 @@ export function ChartPane(props: Props) {
         </div>
         <span className="spacer" />
         {props.error ? <span className="pane-error" title={props.error}>{props.error}</span> : null}
+        <LinkChip link={props.link} symbol={props.symbol} onLink={props.onLink} />
         <OverlayMenu on={props.overlays} onChange={props.onOverlays} />
         <NewsMenu mode={props.newsMode} count={newsCount} total={props.news.length} onMode={props.onNewsMode} />
         <button

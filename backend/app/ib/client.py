@@ -71,8 +71,10 @@ class IbBroker:
             name: [symbol for symbol in symbols if symbol] for name, symbols in store.lists().items()
         }
         ext = store.pane_ext()
+        links = store.pane_links()
         self.book.panes = [
-            Pane(pane_id, bar_size, range_key, ext=ext.get(pane_id, False)) for pane_id, bar_size, range_key in store.panes()
+            Pane(pane_id, bar_size, range_key, ext=ext.get(pane_id, False), link=links.get(pane_id, ""))
+            for pane_id, bar_size, range_key in store.panes()
         ]
         self.ready = False
         self.ib = None
@@ -363,8 +365,11 @@ class IbBroker:
             self.book.premarket[symbol] = span
         self.on_change()
 
-    async def reload_panes(self) -> None:
+    async def reload_panes(self, following_only: bool = False) -> None:
+        """Reload charts. On a symbol change only the panes that follow the desk's symbol need it."""
         for pane in list(self.book.panes):
+            if following_only and pane.link:
+                continue
             await self.set_pane(pane.id, pane.bar_size, pane.range_key)
 
     async def _contract(self, symbol: str):
@@ -495,7 +500,7 @@ class IbBroker:
         self.store.save_pane(pane_id, bar_size, range_key)
         gen = self._pane_gen.get(pane_id, 0) + 1
         self._pane_gen[pane_id] = gen
-        symbol = self.book.symbol
+        symbol = pane.target(self.book.symbol)
         try:
             bars, handle = await self._history(symbol, bar_size, range_key, pane.ext)
         except Exception as exc:
@@ -504,7 +509,7 @@ class IbBroker:
                 pane.symbol = symbol
                 pane.error = str(exc)
             return
-        if self._pane_gen.get(pane_id) != gen or symbol != self.book.symbol:
+        if self._pane_gen.get(pane_id) != gen or symbol != pane.target(self.book.symbol):
             # A newer load for this pane started while this one was in flight. Drop this one.
             if handle is not None:
                 try:

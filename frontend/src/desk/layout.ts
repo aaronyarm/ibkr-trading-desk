@@ -5,7 +5,9 @@ import { DEFAULT_OVERLAYS, type OverlayKey } from "./chartExtras";
 export type NewsMode = "all" | "positive" | "negative" | "off";
 
 export type Layout = {
-  charts: 1 | 2;
+  charts: 1 | 2 | 4;
+  // What a maximized chart returns to.
+  lastCharts?: 2 | 4;
   dir: "row" | "col";
   split: number;
   single: string;

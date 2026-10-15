@@ -420,3 +420,20 @@
 .alert-ep { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; font-size: 12px; color: var(--muted); cursor: pointer; }
 .alerts-panel .faint-row td { opacity: 0.65; }
 .alert-clear { align-self: flex-start; margin: 0 12px 8px; }
+
+/* Four charts, 2 x 2 */
+.ws .charts.grid { display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; gap: 6px; }
+.ws .charts.grid .pane-slot { min-width: 0; min-height: 0; display: flex; }
+.charts.grid .pane-slot > * { flex: 1; min-width: 0; }
+
+/* Chart link: follows the desk (green) or pinned to a symbol (blue) */
+.link-chip { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px; font-size: 11px; font-weight: 600; border-radius: 11px; border: 1px solid var(--line); background: transparent; color: var(--muted); cursor: pointer; }
+.link-chip i { width: 7px; height: 7px; border-radius: 50%; }
+.link-chip.linked i { background: var(--up); }
+.link-chip.pinned { color: var(--accent); border-color: rgba(138, 180, 255, 0.45); }
+.link-chip.pinned i { background: var(--accent); }
+.link-menu { left: 0; right: auto; width: 220px; padding: 6px; }
+.link-menu form { margin: 6px 0; }
+.link-menu input { width: 100%; height: 28px; }
+.link-quick { display: flex; gap: 4px; }
+.link-quick button { flex: 1; justify-content: center; text-align: center; }

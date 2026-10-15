@@ -85,6 +85,11 @@ class Pane:
     # The symbol the bars belong to. During a symbol switch it still names the old one,
     # so the page never draws one symbol's bars under another's name.
     symbol: str = ""
+    # Pinned symbol; empty follows the desk's symbol.
+    link: str = ""
+
+    def target(self, desk_symbol: str) -> str:
+        return self.link or desk_symbol
 
 
 @dataclass
@@ -345,8 +350,17 @@ class FakeBroker:
             for symbol in symbols:
                 self.ensure_quote(symbol)
         ext = self.store.pane_ext()
+        links = self.store.pane_links()
         self.book.panes = [
-            Pane(pane_id, bar_size, range_key, self.history(self.book.symbol, bar_size, range_key), ext=ext.get(pane_id, False), symbol=self.book.symbol)
+            Pane(
+                pane_id,
+                bar_size,
+                range_key,
+                self.history(links.get(pane_id) or self.book.symbol, bar_size, range_key),
+                ext=ext.get(pane_id, False),
+                symbol=links.get(pane_id) or self.book.symbol,
+                link=links.get(pane_id, ""),
+            )
             for pane_id, bar_size, range_key in self.store.panes()
         ]
         self._paint_opening(self.book.symbol)
@@ -396,6 +410,8 @@ class FakeBroker:
         self.ensure_quote(symbol)
         self.book.symbol = symbol
         for pane in self.book.panes:
+            if pane.link:
+                continue
             pane.bars = self.history(symbol, pane.bar_size, pane.range_key)
             pane.symbol = symbol
             pane.error = ""
@@ -411,8 +427,8 @@ class FakeBroker:
             self.store.set_pane_ext(pane_id, ext)
         pane.bar_size = bar_size
         pane.range_key = range_key
-        pane.bars = self.history(self.book.symbol, bar_size, range_key)
-        pane.symbol = self.book.symbol
+        pane.bars = self.history(pane.target(self.book.symbol), bar_size, range_key)
+        pane.symbol = pane.target(self.book.symbol)
         pane.error = ""
         self.store.save_pane(pane_id, bar_size, range_key)
 
@@ -964,6 +980,7 @@ def _pane_dict(pane: Pane) -> dict:
         "barSize": pane.bar_size,
         "range": pane.range_key,
         "symbol": pane.symbol,
+        "link": pane.link,
         "bars": [bar.as_dict() for bar in pane.bars],
         "error": pane.error,
         "ext": pane.ext,

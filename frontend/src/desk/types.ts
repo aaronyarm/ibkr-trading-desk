@@ -95,6 +95,8 @@ export type Pane = {
   bars: Bar[];
   error: string;
   ext: boolean;
+  // Pinned symbol; empty follows the desk's symbol.
+  link: string;
 };
 
 export type Account = {

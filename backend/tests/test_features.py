@@ -30,12 +30,13 @@ def _daily(count=60, start=10.0, step=0.1) -> list[Bar]:
     return bars
 
 
-def test_store_keeps_two_panes_and_drops_the_old_third():
+def test_store_keeps_its_panes_and_drops_an_old_one():
     store = Store()
     store.conn.execute("insert into panes (id, bar_size, range_key) values ('h', '4 hour', '6M')")
     store.conn.execute("update panes set bar_size = '1 min' where id = 'm'")
     store._seed()
-    assert store.panes() == [("d", "1 day", "1Y"), ("m", "1 min", "5D")]
+    assert store.panes() == [("d", "1 day", "1Y"), ("m", "1 min", "5D"), ("g3", "1 day", "1Y"), ("g4", "5 min", "5D")]
+    assert store.pane_links() == {"d": "", "m": "", "g3": "SPY", "g4": "QQQ"}
 
 
 def test_opening_range_waits_for_the_range_to_close():

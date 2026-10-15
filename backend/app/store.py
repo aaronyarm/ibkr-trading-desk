@@ -5,11 +5,15 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
-# Two charts: daily for the setup, 5 min for the entry.
+# Daily for the setup and 5 min for the entry follow the desk's symbol. The grid's third and
+# fourth charts start pinned to SPY and QQQ.
 DEFAULT_PANES = (
     ("d", "1 day", "1Y"),
     ("m", "5 min", "5D"),
+    ("g3", "1 day", "1Y"),
+    ("g4", "5 min", "5D"),
 )
+DEFAULT_LINKS = {"g3": "SPY", "g4": "QQQ"}
 DEFAULT_SETTINGS = {
     # Largest position a risk buy may build, as % of trading capital. 100 = no cap.
     "max_position_pct": "25",
@@ -51,6 +55,9 @@ class Store:
         columns = {row[1] for row in self.conn.execute("pragma table_info(panes)")}
         if "ext" not in columns:
             self.conn.execute("alter table panes add column ext integer default 0")
+        # The symbol a pane is pinned to; empty follows the desk's symbol.
+        if "link" not in columns:
+            self.conn.execute("alter table panes add column link text default ''")
         self.conn.execute(
             """create table if not exists drawings (
                 id text primary key, symbol text, kind text, bar_size text,
@@ -70,7 +77,10 @@ class Store:
         self.conn.execute(
             f"delete from panes where id not in ({','.join('?' * len(ids))})", ids
         )
-        self.conn.executemany("insert or ignore into panes (id, bar_size, range_key) values (?, ?, ?)", DEFAULT_PANES)
+        self.conn.executemany(
+            "insert or ignore into panes (id, bar_size, range_key, link) values (?, ?, ?, ?)",
+            [(pane_id, size, span, DEFAULT_LINKS.get(pane_id, "")) for pane_id, size, span in DEFAULT_PANES],
+        )
         if self.conn.execute("select count(*) from symbols").fetchone()[0] == 0:
             rows = [
                 (name, symbol, index)
@@ -188,6 +198,13 @@ class Store:
 
     def pane_ext(self) -> dict[str, bool]:
         return {pane_id: bool(ext) for pane_id, ext in self.conn.execute("select id, coalesce(ext, 0) from panes")}
+
+    def pane_links(self) -> dict[str, str]:
+        return {pane_id: link or "" for pane_id, link in self.conn.execute("select id, coalesce(link, '') from panes")}
+
+    def set_pane_link(self, pane_id: str, link: str) -> None:
+        self.conn.execute("update panes set link = ? where id = ?", (link, pane_id))
+        self.conn.commit()
 
     def set_pane_ext(self, pane_id: str, ext: bool) -> None:
         self.conn.execute("update panes set ext = ? where id = ?", (1 if ext else 0, pane_id))

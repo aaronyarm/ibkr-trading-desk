@@ -246,6 +246,8 @@ class Desk:
             return
         if kind == "pane":
             ext = msg.get("ext")
+            if "link" in msg:
+                self._set_link(_required(msg, "paneId"), str(msg.get("link") or ""))
             await self._set_pane(
                 _required(msg, "paneId"),
                 _required(msg, "barSize"),
@@ -979,7 +981,7 @@ class Desk:
         if ib is not None:
             # Quotes, depth, tape, every chart and the daily context move to the new symbol.
             await ib.resubscribe()
-            await ib.reload_panes()
+            await ib.reload_panes(following_only=True)
             ib.load_daily([symbol])
         await self._send(self.state())
         await self._send_raw(await self.news.payload_json(symbol))
@@ -1035,7 +1037,7 @@ class Desk:
             alert = self.price_alerts.add(symbol, str(msg.get("kind", "")), value, str(msg.get("note", ""))[:60])
             self.audit.log("alert", self.mode, symbol, str(alert.id), f"Alert set: {describe(alert)}")
         elif op == "delete":
-            self.price_alerts.delete(int(_number(msg.get("id"), "Alert id looks wrong")))
+            self.price_alerts.delete(int(_number(msg.get("alertId"), "Alert id looks wrong")))
         elif op == "clear-fired":
             self.price_alerts.clear_fired()
         elif op == "epOrh":
@@ -1178,6 +1180,18 @@ class Desk:
         if not isinstance(ids, list):
             raise DeskError("News ids look wrong")
         return self.news.details(self._active().book.symbol, ids)
+
+    def _set_link(self, pane_id: str, link: str) -> None:
+        """Pin a chart to a symbol, or let it follow the desk's symbol again (empty)."""
+        link = link.strip().upper()
+        if link and not SYMBOL.fullmatch(link):
+            raise DeskError("Symbol looks wrong")
+        for broker in self._brokers():
+            pane = next((item for item in broker.book.panes if item.id == pane_id), None)
+            if pane is None:
+                raise DeskError("Unknown chart pane")
+            pane.link = link
+        self.store.set_pane_link(pane_id, link)
 
     async def _set_pane(self, pane_id: str, bar_size: str, range_key: str, ext: bool | None = None) -> None:
         if bar_size not in STEP_SECONDS or range_key not in RANGE_DAYS:

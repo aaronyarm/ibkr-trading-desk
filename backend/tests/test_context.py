@@ -86,3 +86,20 @@ def test_held_symbols_get_quotes_even_when_in_no_list():
     broker.book.positions["SOXL"] = Position("SOXL", 42, 107.01)
     wanted = broker._wanted()
     assert wanted[0] == broker.book.symbol and "SOXL" in wanted
+
+
+def test_pinned_panes_keep_their_symbol_when_the_desk_switches():
+    async def go():
+        desk = Desk()
+        await desk.control({"type": "symbol", "symbol": "NVDL"})
+        panes = {p["id"]: p for p in desk.state()["panes"]}
+        assert panes["d"]["symbol"] == "NVDL" and panes["g3"]["symbol"] == "SPY" and panes["g3"]["link"] == "SPY"
+        await desk.control({"type": "pane", "paneId": "d", "barSize": "1 day", "range": "1Y", "link": "qqq"})
+        await desk.control({"type": "symbol", "symbol": "AMDL"})
+        panes = {p["id"]: p for p in desk.state()["panes"]}
+        assert panes["d"]["symbol"] == "QQQ" and panes["m"]["symbol"] == "AMDL"
+        await desk.control({"type": "pane", "paneId": "d", "barSize": "1 day", "range": "1Y", "link": ""})
+        assert {p["id"]: p for p in desk.state()["panes"]}["d"]["symbol"] == "AMDL"
+        assert desk.store.pane_links()["d"] == ""
+
+    asyncio.run(go())

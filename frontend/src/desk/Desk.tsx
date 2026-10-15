@@ -16,7 +16,7 @@ import { CHART_ONLY, CHART_PRESETS, IMMEDIATE, bindingFor, keymap, lookup } from
 import { AlertsPanel } from "./AlertsPanel";
 import { SessionClock } from "./SessionClock";
 import { TradePanel, entryAction, loadEntry, saveEntry, type Entry, type StopBasis, type TrailConfig } from "./TradePanel";
-import { BAR_SIZES, RANGES, type AuditEntry, type DeskState, type Pane, type Events, type NewsDetail, type Pending, type Preview, type Quote } from "./types";
+import { BAR_SIZES, RANGES, type AuditEntry, type ChartMark, type Drawing, type NewsBrief, type WorkingOrder, type DeskState, type Pane, type Events, type NewsDetail, type Pending, type Preview, type Quote } from "./types";
 
 // A built page is served by the desk itself, so the API is on the page's own host (and https behind Tailscale serve).
 // The Vite dev server is separate and talks to the desk on 8787.
@@ -34,6 +34,12 @@ function messageId(): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 const NO_BARS: Pane["bars"] = [];
+// Stable empties for a chart pinned to another symbol, so its effects do not rerun every render.
+const NO_ORDERS: WorkingOrder[] = [];
+const NO_RANGE = { m1: null, m5: null };
+const NO_NEWS: NewsBrief[] = [];
+const NO_DRAWINGS: Drawing[] = [];
+const NO_MARKS: ChartMark[] = [];
 const TOAST_MS = 4000;
 const ARM = new Set(["arm_trim", "arm_move"]);
 const PREVIEW_MS = 1000;
@@ -439,7 +445,9 @@ export function Desk(props: { popout?: string }) {
     ? state.panes.filter((pane) => pane.id === mobilePane)
     : layout.charts === 1
       ? state.panes.filter((pane) => pane.id === single)
-      : state.panes;
+      : layout.charts === 2
+        ? state.panes.slice(0, 2)
+        : state.panes.slice(0, 4);
   const range = quote && quote.high > quote.low ? Math.min(100, Math.max(0, ((quote.last - quote.low) / (quote.high - quote.low)) * 100)) : null;
 
   function popOut(paneId: string) {
@@ -468,23 +476,28 @@ export function Desk(props: { popout?: string }) {
 
   function chartView(pane: Pane, fitKey: string, maximized: boolean) {
     if (!state) return null;
+    // A pinned chart shows another symbol: no orders, position, levels or lines of the desk's symbol on it.
+    const target = pane.link || state.symbol;
+    const own = target === state.symbol;
     return (
       <ChartGuard name={pane.id} key={pane.id}>
       <ChartPane
         paneId={pane.id}
-        symbol={state.symbol}
+        symbol={target}
+        link={pane.link}
+        onLink={(link) => control({ type: "pane", paneId: pane.id, barSize: pane.barSize, range: pane.range, link })}
         barSize={pane.barSize}
         range={pane.range}
         // Bars still from the previous symbol show as loading, never under the new name.
-        bars={pane.symbol === state.symbol ? pane.bars : NO_BARS}
+        bars={pane.symbol === target ? pane.bars : NO_BARS}
         error={pane.error}
         ext={pane.ext}
         fitKey={fitKey}
-        orders={orders}
-        avgCost={position?.avgCost ?? null}
-        openingRange={state.openingRange}
-        trailLevel={position && trail ? trail.level : null}
-        news={news}
+        orders={own ? orders : NO_ORDERS}
+        avgCost={own ? position?.avgCost ?? null : null}
+        openingRange={own ? state.openingRange : NO_RANGE}
+        trailLevel={own && position && trail ? trail.level : null}
+        news={own ? news : NO_NEWS}
         newsMode={layout.newsMode[pane.id] ?? "off"}
         details={details}
         focused={focused === pane.id}
@@ -492,7 +505,7 @@ export function Desk(props: { popout?: string }) {
         popout={Boolean(props.popout)}
         onPopOut={props.popout ? undefined : () => popOut(pane.id)}
         armed={focused === pane.id || armed !== "trend" ? armed : null}
-        drawings={state.drawings ?? []}
+        drawings={own ? state.drawings ?? [] : NO_DRAWINGS}
         onDrawing={(message) => control({ type: "drawing", ...message })}
         onArmTrend={() => {
           setFocused(pane.id);
@@ -503,7 +516,7 @@ export function Desk(props: { popout?: string }) {
         barSizes={BAR_SIZES}
         ranges={RANGES}
         levels={state.levels ?? null}
-        marks={state.marks ?? []}
+        marks={own ? state.marks ?? [] : NO_MARKS}
         benchmark={state.benchmark ?? []}
         overlays={layout.overlays}
         onOverlays={(next) => setLayout((current) => ({ ...current, overlays: next }))}
@@ -518,8 +531,8 @@ export function Desk(props: { popout?: string }) {
           control({ type: "alert", op: "add", symbol: state.symbol, kind: last && level < last ? "below" : "above", value: level });
           notify(`Alert set: ${state.symbol} ${last && level < last ? "at or under" : "at or over"} ${level}`, "ok");
         }}
-        onAlertDelete={(id) => control({ type: "alert", op: "delete", id })}
-        riskPerShare={position && position.stop != null && position.avgCost > position.stop ? position.avgCost - position.stop : null}
+        onAlertDelete={(id) => control({ type: "alert", op: "delete", alertId: id })}
+        riskPerShare={own && position && position.stop != null && position.avgCost > position.stop ? position.avgCost - position.stop : null}
         onFocus={() => setFocused(pane.id)}
         onRange={(barSize, nextRange, ext) => control({ type: "pane", paneId: pane.id, barSize, range: nextRange, ...(ext === undefined ? {} : { ext }) })}
         onModify={(orderId, next, onRefused) => {
@@ -535,7 +548,7 @@ export function Desk(props: { popout?: string }) {
         onNewsMode={(mode) => setLayout((current) => ({ ...current, newsMode: { ...current.newsMode, [pane.id]: mode } }))}
         onMaximize={() =>
           setLayout((current) =>
-            current.charts === 2 ? { ...current, charts: 1, single: pane.id } : { ...current, charts: 2 },
+            current.charts === 1 ? { ...current, charts: current.lastCharts ?? 2 } : { ...current, charts: 1, single: pane.id, lastCharts: current.charts },
           )
         }
         onNewsHover={requestDetails}
@@ -749,6 +762,9 @@ export function Desk(props: { popout?: string }) {
               <button className={!narrow && layout.charts === 2 && layout.dir === "col" ? "on" : ""} onClick={() => setLayout((current) => ({ ...current, charts: 2, dir: "col" }))} title="Two charts stacked">
                 <Icon path="M4 5h16v14H4zM4 12h16" />
               </button>
+              <button className={!narrow && layout.charts === 4 ? "on" : ""} onClick={() => setLayout((current) => ({ ...current, charts: 4 }))} title="Four charts, 2 × 2. Each chart follows the desk or is pinned to a symbol.">
+                <Icon path="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z" />
+              </button>
               <span className="tool-gap" />
               <LayoutMenu
                 current={layout}
@@ -786,12 +802,12 @@ export function Desk(props: { popout?: string }) {
             ))}
           </div>
 
-          <div className={`charts ${layout.dir}`} ref={chartsRef}>
+          <div className={`charts ${shownPanes.length > 2 ? "grid" : layout.dir}`} ref={chartsRef}>
             {shownPanes.map((pane, index) => {
-              const first = index === 0 && shownPanes.length > 1;
+              const first = index === 0 && shownPanes.length === 2;
               return (
                 <Fragment key={pane.id}>
-                  <div className="pane-slot" style={first ? { flex: `0 0 ${layout.split * 100}%` } : { flex: "1 1 0" }}>
+                  <div className="pane-slot" style={shownPanes.length > 2 ? undefined : first ? { flex: `0 0 ${layout.split * 100}%` } : { flex: "1 1 0" }}>
                     {chartView(pane, fitKey, shownPanes.length === 1 && !narrow)}
                   </div>
                   {first ? (
@@ -841,7 +857,7 @@ export function Desk(props: { popout?: string }) {
                     symbol={state.symbol}
                     epOrh={Boolean(state.epOrhAlerts)}
                     onAdd={(symbol, kind, value) => control({ type: "alert", op: "add", symbol, kind, value })}
-                    onDelete={(id) => control({ type: "alert", op: "delete", id })}
+                    onDelete={(id) => control({ type: "alert", op: "delete", alertId: id })}
                     onClearFired={() => control({ type: "alert", op: "clear-fired" })}
                     onEpOrh={(on) => control({ type: "alert", op: "epOrh", on })}
                     onSymbol={pickSymbol}

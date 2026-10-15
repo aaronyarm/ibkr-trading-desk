@@ -87,7 +87,7 @@ def test_extended_hours_is_saved_per_pane_and_survives_restart():
         desk = Desk(store)
         await desk.control({"type": "pane", "paneId": "m", "barSize": "5 min", "range": "5D", "ext": True})
         assert next(p for p in desk.state()["panes"] if p["id"] == "m")["ext"] is True
-        assert store.pane_ext() == {"d": False, "m": True}
+        assert store.pane_ext() == {"d": False, "m": True, "g3": False, "g4": False}
         await desk.control({"type": "pane", "paneId": "m", "barSize": "1 min", "range": "session"})
         assert store.pane_ext()["m"] is True
 

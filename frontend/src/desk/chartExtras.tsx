@@ -93,6 +93,77 @@ export function tradeMarkers(bars: Bar[], marks: ChartMark[], daily: boolean): S
   return [...out.values()].map(({ qty: _qty, ...marker }) => marker);
 }
 
+/** Which symbol a chart shows: the desk's (linked, green) or one it is pinned to (blue). */
+export function LinkChip(props: { link: string; symbol: string; onLink: (link: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const [draft, setDraft] = useState("");
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const close = (event: PointerEvent) => {
+      if (!box.current?.contains(event.target as Node)) setOpen(false);
+    };
+    window.addEventListener("pointerdown", close);
+    return () => window.removeEventListener("pointerdown", close);
+  }, [open]);
+  const pinned = Boolean(props.link);
+  return (
+    <div className="news-menu" ref={box}>
+      <button
+        className={`link-chip ${pinned ? "pinned" : "linked"}`}
+        onClick={() => setOpen((value) => !value)}
+        title={pinned ? `Pinned to ${props.link}. Click to change or follow the desk.` : "Follows the desk's symbol. Click to pin this chart to a symbol."}
+      >
+        <i />
+        {pinned ? props.link : "Linked"}
+      </button>
+      {open ? (
+        <div className="menu link-menu">
+          <button
+            className={!pinned ? "on" : ""}
+            onClick={() => {
+              props.onLink("");
+              setOpen(false);
+            }}
+          >
+            <span>
+              Follow the desk
+              <small>Shows {pinned ? "the desk's symbol" : props.symbol}</small>
+            </span>
+            {!pinned ? <span className="check">✓</span> : null}
+          </button>
+          <form
+            onSubmit={(event) => {
+              event.preventDefault();
+              const next = draft.trim().toUpperCase();
+              if (!next) return;
+              props.onLink(next);
+              setDraft("");
+              setOpen(false);
+            }}
+          >
+            <input aria-label="Pin this chart to a symbol" placeholder="Pin to symbol, e.g. SPY" value={draft} spellCheck={false} onChange={(event) => setDraft(event.target.value.toUpperCase())} autoFocus />
+          </form>
+          <div className="link-quick">
+            {["SPY", "QQQ", "IWM"].map((item) => (
+              <button
+                key={item}
+                className={props.link === item ? "on" : ""}
+                onClick={() => {
+                  props.onLink(item);
+                  setOpen(false);
+                }}
+              >
+                {item}
+              </button>
+            ))}
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 export function OverlayMenu(props: { on: OverlayKey[]; onChange: (next: OverlayKey[]) => void }) {
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
