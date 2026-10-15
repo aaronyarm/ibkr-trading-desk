@@ -266,11 +266,11 @@ function ColumnMenu(props: { prefs: WatchPrefs; onChange: (next: WatchPrefs) => 
             return (
               <li key={column.key}>
                 <button role="menuitemcheckbox" aria-checked={checked} className={checked ? "on" : ""} onClick={() => toggle(column.key)}>
+                  <span className={`menu-box ${checked ? "on" : ""}`} aria-hidden="true" />
                   <span>
                     {column.label}
                     <small>{column.title}</small>
                   </span>
-                  {checked ? <span className="check">✓</span> : null}
                 </button>
               </li>
             );
@@ -279,8 +279,8 @@ function ColumnMenu(props: { prefs: WatchPrefs; onChange: (next: WatchPrefs) => 
           {HEATS.map((item) => (
             <li key={item.key}>
               <button role="menuitemradio" aria-checked={props.prefs.heat === item.key} className={props.prefs.heat === item.key ? "on" : ""} onClick={() => props.onChange({ ...props.prefs, heat: item.key })}>
+                <span className={`menu-box round ${props.prefs.heat === item.key ? "on" : ""}`} aria-hidden="true" />
                 <span>{item.label}</span>
-                {props.prefs.heat === item.key ? <span className="check">✓</span> : null}
               </button>
             </li>
           ))}

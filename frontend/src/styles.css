@@ -261,6 +261,12 @@ body.resizing .plot { pointer-events: none; }
 .menu-dot.positive { background: var(--up); }
 .menu-dot.negative { background: var(--down); }
 .menu-dot.off { background: transparent; border: 1px solid var(--faint); }
+/* Checkbox and radio marks for menus with on/off items */
+.menu-box { width: 10px; height: 10px; border-radius: 2px; border: 1px solid var(--faint); }
+.menu-box.round { border-radius: 50%; }
+.menu-box.on { background: var(--accent); border-color: var(--accent); box-shadow: inset 0 0 0 2px var(--raised); }
+/* Menus whose items carry no leading mark */
+.menu.plain button { grid-template-columns: 1fr auto; }
 .menu-foot { padding: 6px 8px 4px; color: var(--faint); font-size: 11px; border-top: 1px solid var(--line); margin-top: 4px; }
 @container (max-width: 780px) { .pane .legend { display: none; } }
 @container (max-width: 560px) { .pane .ohlc .hide-sm { display: none; } }

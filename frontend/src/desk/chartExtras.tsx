@@ -5,12 +5,12 @@ import type { Bar, ChartMark } from "./types";
 // Chart extras the trader can switch on and off for every chart at once.
 export type OverlayKey = "prev" | "open" | "pm" | "h52" | "rs" | "trades";
 export const OVERLAYS: { key: OverlayKey; label: string; hint: string }[] = [
-  { key: "trades", label: "My trades", hint: "Buy and sell arrows at each fill, and stop placements" },
-  { key: "rs", label: "RS line vs SPY", hint: "Daily charts. Blue dot: RS at a 1-year high before price" },
-  { key: "prev", label: "Prior day H / L / C", hint: "Intraday charts" },
-  { key: "open", label: "Today's open", hint: "Intraday charts" },
-  { key: "pm", label: "Premarket H / L", hint: "Intraday charts" },
-  { key: "h52", label: "52-week high", hint: "Every chart" },
+  { key: "trades", label: "My trades", hint: "Fill arrows and stop placements" },
+  { key: "rs", label: "RS line vs SPY", hint: "Daily · dot = RS high before price" },
+  { key: "prev", label: "Prior day H / L / C", hint: "Intraday" },
+  { key: "open", label: "Today's open", hint: "Intraday" },
+  { key: "pm", label: "Premarket H / L", hint: "Intraday" },
+  { key: "h52", label: "52-week high", hint: "All charts" },
 ];
 export const DEFAULT_OVERLAYS: OverlayKey[] = ["trades", "rs", "prev", "open", "pm", "h52"];
 
@@ -118,7 +118,7 @@ export function LinkChip(props: { link: string; symbol: string; onLink: (link: s
         {pinned ? props.link : "Linked"}
       </button>
       {open ? (
-        <div className="menu link-menu">
+        <div className="menu plain link-menu">
           <button
             className={!pinned ? "on" : ""}
             onClick={() => {
@@ -196,11 +196,11 @@ export function OverlayMenu(props: { on: OverlayKey[]; onChange: (next: OverlayK
                   className={checked ? "on" : ""}
                   onClick={() => props.onChange(checked ? props.on.filter((key) => key !== item.key) : [...props.on, item.key])}
                 >
+                  <span className={`menu-box ${checked ? "on" : ""}`} aria-hidden="true" />
                   <span>
                     {item.label}
                     <small>{item.hint}</small>
                   </span>
-                  {checked ? <span className="check">✓</span> : null}
                 </button>
               </li>
             );

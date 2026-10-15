@@ -436,4 +436,4 @@
 .link-menu form { margin: 6px 0; }
 .link-menu input { width: 100%; height: 28px; }
 .link-quick { display: flex; gap: 4px; }
-.link-quick button { flex: 1; justify-content: center; text-align: center; }
+.link-quick button { flex: 1; display: block; text-align: center; }
