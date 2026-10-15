@@ -114,7 +114,7 @@ The buttons in the top bar switch between one chart, two side by side, or two st
 
 Charts show news from Massive (`/v2/reference/news`). Set `MASSIVE_API_KEY` in the environment; on Windows the desk also reads it from your user environment variables. Each marker sits on the bar its stories came out in (or the next bar, when they came out while the market was closed). It is coloured by Massive's own sentiment for the ticker: green positive, red negative, grey neutral, amber when Massive scored the stories on that bar both ways, blue when it gave no score. Hover a bar for the headlines and Massive's reasoning. Click it to open those stories in the News tab, where each headline links to the article and jumps the chart to its bar.
 
-The News chip on each chart shows all stories, positive only, negative only, or hides the markers. N toggles markers on the focused chart.
+The News chip on each chart shows all stories, positive only, negative only, or hides the markers. Markers start hidden; N toggles them on the focused chart.
 
 Earnings are not shown. Massive's earnings data is not on the current plan, and the desk does not guess dates.
 

@@ -350,7 +350,7 @@ export function Desk(props: { popout?: string }) {
     if (id === "help") setKeysOpen(true);
     else if (id === "news")
       setLayout((current) => {
-        const now = current.newsMode[focused] ?? "all";
+        const now = current.newsMode[focused] ?? "off";
         return { ...current, newsMode: { ...current.newsMode, [focused]: now === "off" ? "all" : "off" } };
       });
     else if (id === "focus") {
@@ -483,7 +483,7 @@ export function Desk(props: { popout?: string }) {
         openingRange={state.openingRange}
         trailLevel={position && trail ? trail.level : null}
         news={news}
-        newsMode={layout.newsMode[pane.id] ?? "all"}
+        newsMode={layout.newsMode[pane.id] ?? "off"}
         details={details}
         focused={focused === pane.id}
         maximized={maximized}
