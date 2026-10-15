@@ -13,11 +13,11 @@ import { SymbolSearch } from "./SymbolSearch";
 import { KeysDialog, SettingsDialog } from "./Dialogs";
 import { money, num, pct, px, signed, tone } from "./format";
 import { CHART_ONLY, CHART_PRESETS, IMMEDIATE, bindingFor, comboOf, keymap, lookup, typing } from "./keys";
-import { AlertsPanel } from "./AlertsPanel";
+import { AlertsPanel, chime } from "./AlertsPanel";
 import { MacroButtons } from "./Macros";
 import { SessionClock } from "./SessionClock";
 import { TradePanel, entryAction, loadEntry, saveEntry, type Entry, type StopBasis, type TrailConfig } from "./TradePanel";
-import { BAR_SIZES, RANGES, type AuditEntry, type ChartMark, type Drawing, type NewsBrief, type WorkingOrder, type DeskState, type Pane, type Events, type NewsDetail, type Pending, type Preview, type Quote } from "./types";
+import { BAR_SIZES, RANGES, type AuditEntry, type ChartMark, type Drawing, type NewsBrief, type PendingAction, type WorkingOrder, type DeskState, type Pane, type Events, type NewsDetail, type Pending, type Preview, type Quote } from "./types";
 
 // A built page is served by the desk itself, so the API is on the page's own host (and https behind Tailscale serve).
 // The Vite dev server is separate and talks to the desk on 8787.
@@ -186,6 +186,7 @@ export function Desk(props: { popout?: string }) {
           const onRefused = refused.current.get(message.id);
           refused.current.delete(message.id);
           if (!message.ok) onRefused?.();
+          if (typeof message.message === "string" && (message.message.startsWith("Alert:") || message.message.startsWith("Alert action"))) chime();
           if (!message.ok && message.message) notify(message.message, "error");
           else if (message.ok && message.message) {
             const took = typeof message.latencyUs === "number" ? ` · ${(message.latencyUs / 1000).toFixed(2)} ms` : "";
@@ -890,7 +891,8 @@ export function Desk(props: { popout?: string }) {
                     alerts={state.alerts ?? []}
                     symbol={state.symbol}
                     epOrh={Boolean(state.epOrhAlerts)}
-                    onAdd={(symbol, kind, value) => control({ type: "alert", op: "add", symbol, kind, value })}
+                    onAdd={(alert) => control({ type: "alert", op: "add", ...alert })}
+                    macros={state.macros ?? []}
                     onDelete={(id) => control({ type: "alert", op: "delete", alertId: id })}
                     onClearFired={() => control({ type: "alert", op: "clear-fired" })}
                     onEpOrh={(on) => control({ type: "alert", op: "epOrh", on })}
@@ -1063,6 +1065,7 @@ export function Desk(props: { popout?: string }) {
         </div>
       ) : null}
       <Toasts items={toasts} />
+      <PendingActions items={state.pendingActions ?? []} onAnswer={(alertId, send) => control({ type: "alertConfirm", alertId, send })} />
     </main>
   );
 }
@@ -1141,6 +1144,37 @@ function PreviewCard(props: {
           </button>
         </div>
       ) : null}
+    </div>
+  );
+}
+
+/** Alert actions waiting for an OK: one card each, with the time left. */
+function PendingActions(props: { items: PendingAction[]; onAnswer: (alertId: number, send: boolean) => void }) {
+  const [now, setNow] = useState(() => Date.now() / 1000);
+  const count = props.items.length;
+  useEffect(() => {
+    if (!count) return;
+    chime();
+    const timer = window.setInterval(() => setNow(Date.now() / 1000), 1000);
+    return () => window.clearInterval(timer);
+  }, [count]);
+  if (!count) return null;
+  return (
+    <div className="pending-actions" role="alertdialog" aria-label="Alert actions waiting for your OK">
+      {props.items.map((item) => (
+        <div key={item.alertId} className="pending-card">
+          <p>{item.text}</p>
+          <div className="pending-row">
+            <span className="faint">{Math.max(0, Math.round(item.expires - now))} s left</span>
+            <button className="btn ghost" onClick={() => props.onAnswer(item.alertId, false)}>
+              Drop
+            </button>
+            <button className="btn primary" onClick={() => props.onAnswer(item.alertId, true)}>
+              Send
+            </button>
+          </div>
+        </div>
+      ))}
     </div>
   );
 }

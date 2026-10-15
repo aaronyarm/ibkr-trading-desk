@@ -108,3 +108,72 @@ def test_telegram_categories_can_be_switched_off_and_survive_a_restart():
             await desk.control({"type": "telegram", "off": ["nonsense"]})
 
     asyncio.run(go())
+
+
+def test_repeating_alert_rearms_only_after_the_condition_clears():
+    alerts = PriceAlerts(sqlite3.connect(":memory:"))
+    alert = alerts.add("RKLB", "above", 105, repeat=True)
+    assert len(alerts.check(_quotes(106), {}, {})) == 1
+    assert alerts.check(_quotes(107), {}, {}) == []  # still over: no repeat yet
+    assert alerts.check(_quotes(104), {}, {}) == []  # clears
+    assert len(alerts.check(_quotes(105.5), {}, {})) == 1
+    assert alerts.items[alert.id].active
+
+
+def test_time_alert_fires_once_a_weekday():
+    alerts = PriceAlerts(sqlite3.connect(":memory:"))
+    alerts.add("", "time", 15 * 60 + 50, repeat=True, action="close_check")
+    assert alerts.check({}, {}, {}, clock=("2026-10-16", 15 * 60 + 49, 4)) == []
+    assert len(alerts.check({}, {}, {}, clock=("2026-10-16", 15 * 60 + 50, 4))) == 1
+    assert alerts.check({}, {}, {}, clock=("2026-10-16", 15 * 60 + 55, 4)) == []
+    assert alerts.check({}, {}, {}, clock=("2026-10-17", 16 * 60, 5)) == []  # Saturday
+    assert len(alerts.check({}, {}, {}, clock=("2026-10-19", 15 * 60 + 51, 0))) == 1
+
+
+def test_trading_alert_needs_a_symbol_and_a_known_action():
+    alerts = PriceAlerts(sqlite3.connect(":memory:"))
+    with pytest.raises(DeskError):
+        alerts.add("RKLB", "above", 5, action="sell_the_farm")
+    with pytest.raises(DeskError):
+        alerts.add("", "time", 600, action="buy_orh_5")
+    with pytest.raises(DeskError):
+        alerts.add("RKLB", "above", 5, action="close_check")
+
+
+def test_alert_action_waits_for_ok_then_buys():
+    async def go():
+        desk = Desk()
+        await desk.control({"type": "symbol", "symbol": "SOUN"})
+        await desk.control({"type": "alert", "op": "add", "symbol": "SOUN", "kind": "above", "value": 1, "action": "buy_100_lod", "confirm": True})
+        fired = desk.alert_pass()
+        assert len(fired) == 1
+        pending = desk.state()["pendingActions"]
+        assert pending and pending[0]["action"] == "buy_100_lod"
+        assert "Waiting for your OK" in desk.alerts.queue[-1]
+        assert "SOUN" not in desk.fake.book.positions
+        await desk.control({"type": "alertConfirm", "alertId": pending[0]["alertId"], "send": True})
+        assert desk.fake.book.positions["SOUN"].qty > 0
+        assert desk.state()["pendingActions"] == []
+
+    asyncio.run(go())
+
+
+def test_alert_action_without_confirm_runs_at_once_and_a_drop_does_nothing():
+    async def go():
+        desk = Desk()
+        await desk.control({"type": "alert", "op": "add", "symbol": "SOUN", "kind": "above", "value": 1, "action": "buy_100_lod", "confirm": False})
+        await desk.control({"type": "alert", "op": "add", "symbol": "TSLL", "kind": "above", "value": 1, "action": "buy_100_lod", "confirm": True})
+        desk.alert_pass()
+        await asyncio.sleep(0.2)
+        assert desk.fake.book.positions["SOUN"].qty > 0
+        tsll = next(item for item in desk.state()["pendingActions"] if item["symbol"] == "TSLL")
+        await desk.control({"type": "alertConfirm", "alertId": tsll["alertId"], "send": False})
+        assert "TSLL" not in desk.fake.book.positions
+
+    asyncio.run(go())
+
+
+def test_position_check_lists_positions_and_warnings():
+    desk = Desk()
+    text = desk.position_check()
+    assert text.startswith("Position check:") and "RKLB" in text

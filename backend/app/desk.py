@@ -9,12 +9,15 @@ import re
 import time
 from collections import OrderedDict
 
-from app.bars import RANGE_DAYS, STEP_SECONDS
+from datetime import datetime
+
+from app.bars import NY, RANGE_DAYS, STEP_SECONDS
 from app.book import (
     SETTINGS,
     WORKING,
     apply_risk,
     FakeBroker,
+    _positions as _positions_view,
     _primary_stop,
     describe_plan,
     fit_sells,
@@ -34,7 +37,7 @@ from app import ep_feed
 from app.fundamentals import Fundamentals
 from app import macros
 from app.held import Held
-from app.price_alerts import PriceAlerts, describe
+from app.price_alerts import PriceAlerts, describe, describe_action
 from app.news import NewsService
 from app.store import Store
 from app.trail import Trail, make_trail, next_stop, trail_level
@@ -54,6 +57,8 @@ BENCHMARK = "SPY"
 EP_ORH_KEY = "ep_orh_alerts"
 LOCK_DAY_KEY = "kill_switch_day"
 TELEGRAM_OFF_KEY = "telegram_off"
+# How long an alert's action waits for the trader's OK.
+ACTION_WAIT = 120
 # "SELL 42 SOXL STP @ 95.22 GTC" and "Move 34 stop to 53.72" in a sent order's lines.
 STOP_SENT = re.compile(r"(?:SELL \d+ \S+ STP @ |Move \d+ stop to )([0-9]+(?:\.[0-9]+)?)")
 TRAIL_TO = re.compile(r"to ([0-9]+(?:\.[0-9]+)?)")
@@ -110,6 +115,8 @@ class Desk:
         self._or_alert: dict[str, dict[int, float]] = {}
         self._or_alert_day = ""
         self._alert_symbols: list[str] = []
+        # Alert actions waiting for the trader's OK: alert id -> {symbol, action, text, expires}.
+        self.pending_actions: dict[int, dict] = {}
         self.ib = None
         self.mode = "demo"
         self.message = ""
@@ -134,6 +141,7 @@ class Desk:
             payload["ready"] = self.mode == "demo"
             payload["message"] = self.message
         payload["type"] = "snapshot"
+        payload["pendingActions"] = list(self.pending_actions.values())
         payload["macros"] = self.macro_list()
         payload["telegram"] = {"enabled": self.alerts.enabled, "categories": CATEGORIES, "off": sorted(self.alerts.off)}
         payload["alerts"] = self.price_alerts.view()
@@ -297,6 +305,9 @@ class Desk:
             return
         if kind == "macro":
             await self._macro_control(msg)
+            return
+        if kind == "alertConfirm":
+            await self.confirm_alert_action(int(_number(msg.get("alertId"), "Alert id looks wrong")), bool(msg.get("send")))
             return
         if kind == "epRefresh":
             self.start_ep_refresh()
@@ -596,6 +607,7 @@ class Desk:
             payload["ready"] = self.mode == "demo"
             payload["message"] = self.message
         payload["type"] = "book"
+        payload["pendingActions"] = list(self.pending_actions.values())
         payload["macros"] = self.macro_list()
         payload["telegram"] = {"enabled": self.alerts.enabled, "categories": CATEGORIES, "off": sorted(self.alerts.off)}
         payload["alerts"] = self.price_alerts.view()
@@ -1068,11 +1080,26 @@ class Desk:
         op = msg.get("op")
         if op == "add":
             symbol = str(msg.get("symbol") or self._active().book.symbol).strip().upper()
-            if not SYMBOL.fullmatch(symbol):
+            if str(msg.get("kind", "")) != "time" and not SYMBOL.fullmatch(symbol):
                 raise DeskError("Symbol looks wrong")
+            kind = str(msg.get("kind", ""))
             raw = msg.get("value")
-            value = None if raw in (None, "") else _number(raw, "Alert value looks wrong")
-            alert = self.price_alerts.add(symbol, str(msg.get("kind", "")), value, str(msg.get("note", ""))[:60])
+            if kind == "time":
+                value = _clock_minutes(raw)
+                symbol = str(msg.get("symbol") or "").strip().upper()
+                if symbol and not SYMBOL.fullmatch(symbol):
+                    raise DeskError("Symbol looks wrong")
+            else:
+                value = None if raw in (None, "") else _number(raw, "Alert value looks wrong")
+            alert = self.price_alerts.add(
+                symbol,
+                kind,
+                value,
+                str(msg.get("note", ""))[:60],
+                repeat=bool(msg.get("repeat")),
+                action=str(msg.get("action") or ""),
+                confirm=msg.get("confirm", True) is not False,
+            )
             self.audit.log("alert", self.mode, symbol, str(alert.id), f"Alert set: {describe(alert)}")
         elif op == "delete":
             self.price_alerts.delete(int(_number(msg.get("alertId"), "Alert id looks wrong")))
@@ -1111,6 +1138,12 @@ class Desk:
             try:
                 if self.mode != "paper" or self.ib is None or not self.ib.ready:
                     continue
+                if self.pending_actions:
+                    expired = [key for key, item in self.pending_actions.items() if item["expires"] < time.time()]
+                    for key in expired:
+                        self.pending_actions.pop(key, None)
+                    if expired:
+                        self._on_ib()
                 if tick % 15 == 1:
                     await self._sync_alert_quotes()
                     await self._load_alert_ranges()
@@ -1124,9 +1157,25 @@ class Desk:
         for symbol, quote in book.quotes.items():
             stats = book.stats.get(symbol)
             rvol[symbol] = quote.volume / stats.avg_volume if stats and stats.avg_volume else None
-        fired = self.price_alerts.check(book.quotes, self._or_alert, rvol)
+        now_ny = datetime.now(NY)
+        clock = (ny_day(), now_ny.hour * 60 + now_ny.minute, now_ny.weekday())
+        fired = self.price_alerts.check(book.quotes, self._or_alert, rvol, clock=clock)
         for alert in fired:
-            text = f"Alert: {describe(alert)}. Last {alert.fired_price:g}." + (f" ({alert.note})" if alert.note else "")
+            last = f" Last {alert.fired_price:g}." if alert.fired_price else ""
+            text = f"Alert: {describe(alert)}.{last}" + (f" ({alert.note})" if alert.note else "")
+            if alert.action:
+                if alert.confirm:
+                    self.pending_actions[alert.id] = {
+                        "alertId": alert.id,
+                        "symbol": alert.symbol,
+                        "action": alert.action,
+                        "text": f"{text} Then: {describe_action(alert.action)}.",
+                        "expires": time.time() + ACTION_WAIT,
+                    }
+                    text += f" Waiting for your OK on the desk to {describe_action(alert.action)} (2 min)."
+                else:
+                    text += f" Running: {describe_action(alert.action)}."
+                    self._spawn(self.run_alert_action(alert.id, alert.symbol, alert.action))
             self.alerts.notify(text, category="prices")
             self.audit.log("alert", self.mode, alert.symbol, str(alert.id), text)
             try:
@@ -1137,6 +1186,73 @@ class Desk:
         if fired:
             self._on_ib()
         return fired
+
+    def _spawn(self, coro) -> None:
+        try:
+            asyncio.get_running_loop().create_task(coro)
+        except RuntimeError:
+            coro.close()
+
+    async def confirm_alert_action(self, alert_id: int, send: bool) -> None:
+        pending = self.pending_actions.pop(alert_id, None)
+        if pending is None:
+            raise DeskError("That alert action has expired")
+        if send:
+            await self.run_alert_action(alert_id, pending["symbol"], pending["action"])
+        await self.push_book()
+
+    async def run_alert_action(self, alert_id: int, symbol: str, action: str) -> None:
+        """Run an alert's action through the normal order path. Entries and buttons work on the alert's symbol."""
+        label = describe_action(action)
+        try:
+            if action == "close_check":
+                text = self.position_check()
+            elif action == "cancel_entries":
+                book = self._active().book
+                count = 0
+                for order in [o for o in book.orders if o.side == "BUY" and o.status in WORKING and (not symbol or o.symbol == symbol)]:
+                    await self.submit({"type": "cancel", "id": f"alert{alert_id}-{time.time_ns()}", "orderId": order.id})
+                    count += 1
+                text = f"Cancelled {count} unfilled {'entry' if count == 1 else 'entries'}" + (f" on {symbol}" if symbol else "")
+            else:
+                if symbol and self._active().book.symbol != symbol:
+                    await self._set_symbol(symbol)
+                if action.startswith("macro:"):
+                    item = next((entry for entry in macros.load(self.store.get_setting(macros.KEY)) if entry["id"] == action[6:]), None)
+                    if item is None:
+                        raise DeskError("That button is gone")
+                    text = await self.run_macro(item, f"alert{alert_id}-{time.time_ns()}")
+                else:
+                    ack = await self.submit({"type": "order", "id": f"alert{alert_id}-{time.time_ns()}", "action": action})
+                    text = f"{symbol}: {label}. {ack.get('message', '')}".strip()
+            self.alerts.notify(text, category="prices")
+            await self._send({"type": "ack", "id": "", "ok": True, "message": text})
+        except DeskError as exc:
+            text = f"Alert action refused ({label}): {exc.message}"
+            self.alerts.notify(text, category="prices")
+            await self._send({"type": "ack", "id": "", "ok": False, "message": text})
+
+    def position_check(self) -> str:
+        """A short Telegram check of every open position: day in trade, stop, and warning signs."""
+        book = self._active().book
+        rows = _positions_view(book)
+        self.held.annotate(self.mode, rows)
+        if not rows:
+            return "Position check: no open positions."
+        lines = []
+        for row in rows:
+            flags = []
+            if row["stop"] is None:
+                flags.append("NO STOP")
+            if row.get("belowEma20"):
+                flags.append("under 20 EMA")
+            elif row.get("belowEma10"):
+                flags.append("under 10 EMA")
+            if row.get("breakeven"):
+                flags.append("at breakeven" if not row.get("lockedR") else f"locks +{row['lockedR']}R")
+            day = f"day {row['daysHeld']}" if row.get("daysHeld") else ""
+            lines.append(f"{row['symbol']} {day} {row['openR']:+.2f}R, stop {row['stop'] if row['stop'] is not None else '-'}" + (f" ({', '.join(flags)})" if flags else ""))
+        return "Position check:\n" + "\n".join(lines)
 
     async def _load_alert_ranges(self) -> None:
         """Opening range highs for symbols with ORH alerts, once each per day after the range is set."""
@@ -1527,3 +1643,18 @@ def _load_off(raw: str | None) -> set[str]:
     except ValueError:
         return set()
     return {item for item in items if item in CATEGORIES} if isinstance(items, list) else set()
+
+
+def _clock_minutes(raw) -> float:
+    """"15:50" (New York) or a number of minutes after midnight."""
+    if isinstance(raw, str) and ":" in raw:
+        hours, _, minutes = raw.partition(":")
+        try:
+            value = int(hours) * 60 + int(minutes)
+        except ValueError:
+            raise DeskError("Time looks wrong. Use HH:MM, New York time") from None
+    else:
+        value = int(_number(raw, "Time looks wrong. Use HH:MM, New York time"))
+    if not 0 <= value < 24 * 60:
+        raise DeskError("Time looks wrong. Use HH:MM, New York time")
+    return float(value)

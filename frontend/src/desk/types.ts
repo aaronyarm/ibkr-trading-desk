@@ -125,14 +125,20 @@ export type EpFeed = { enabled: boolean; list: string; refreshing: boolean };
 export type PriceAlert = {
   id: number;
   symbol: string;
-  kind: "above" | "below" | "orh1" | "orh5" | "chg_up" | "chg_down" | "rvol";
+  kind: "above" | "below" | "orh1" | "orh5" | "chg_up" | "chg_down" | "rvol" | "time";
   value: number | null;
   note: string;
   text: string;
   created: number;
   fired: number | null;
   firedPrice: number | null;
+  repeat: boolean;
+  action: string;
+  actionText: string;
+  confirm: boolean;
 };
+
+export type PendingAction = { alertId: number; symbol: string; action: string; text: string; expires: number };
 
 export type TelegramPrefs = { enabled: boolean; categories: Record<string, string>; off: string[] };
 
@@ -145,6 +151,7 @@ export type MacroStep =
 export type Macro = { id: string; name: string; key: string; steps: MacroStep[]; lines: string[] };
 
 export type DeskState = {
+  pendingActions?: PendingAction[];
   macros?: Macro[];
   telegram?: TelegramPrefs;
   alerts?: PriceAlert[];
