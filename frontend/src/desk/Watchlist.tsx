@@ -22,6 +22,7 @@ type Props = {
   quotes: Map<string, Quote>;
   onSymbol: (symbol: string) => void;
   onWatch: (op: string, name: string, symbol?: string) => void;
+  onEpRefresh: () => void;
   onClose?: () => void;
 };
 
@@ -123,6 +124,15 @@ export function Watchlist(props: Props) {
         <input aria-label={`Add a symbol to ${shownList}`} placeholder={`Add to ${shownList}`} value={adding} spellCheck={false} onChange={(event) => setAdding(event.target.value.toUpperCase())} />
       </form>
       <div className="watch-actions">
+        {props.state.epFeed?.enabled && shownList === props.state.epFeed.list ? (
+          <button
+            disabled={props.state.epFeed.refreshing}
+            title="Ask EP Desk to rescan and add any new passing gappers"
+            onClick={props.onEpRefresh}
+          >
+            {props.state.epFeed.refreshing ? "Refreshing…" : "Refresh"}
+          </button>
+        ) : null}
         <button
           className={armed === "clear" ? "armed" : ""}
           disabled={!rows.length}

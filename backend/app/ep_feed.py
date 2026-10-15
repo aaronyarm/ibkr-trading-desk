@@ -34,8 +34,24 @@ def passing(payload: dict) -> list[str]:
     return [str(item["symbol"]).upper() for item in picked]
 
 
+# A rescan scrapes and enriches the whole universe; give it time.
+REFRESH_TIMEOUT = 180
+
+
 async def fetch(url: str, client: httpx.AsyncClient) -> list[str]:
     response = await client.get(url, timeout=15)
+    response.raise_for_status()
+    return passing(response.json())
+
+
+def refresh_url(url: str) -> str:
+    """/api/movers -> /api/refresh on the same EP Desk."""
+    return url.rsplit("/api/", 1)[0] + "/api/refresh"
+
+
+async def fetch_fresh(url: str, client: httpx.AsyncClient) -> list[str]:
+    """Ask EP Desk to rescan. It returns its latest snapshot as is when that is still fresh."""
+    response = await client.post(refresh_url(url), timeout=REFRESH_TIMEOUT)
     response.raise_for_status()
     return passing(response.json())
 

@@ -95,8 +95,11 @@ export type LastBar = { paneId: string; symbol: string; bar: Bar };
 export type GatewayMode = { enabled: boolean; managed: boolean; reason: string };
 export type GatewayInfo = { modes: { paper: GatewayMode; live: GatewayMode }; connecting: boolean };
 
+export type EpFeed = { enabled: boolean; list: string; refreshing: boolean };
+
 export type DeskState = {
   gateway?: GatewayInfo;
+  epFeed?: EpFeed;
   mode: "demo" | "paper" | "down";
   ready: boolean;
   accountId: string;

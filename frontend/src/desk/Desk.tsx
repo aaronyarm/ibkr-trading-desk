@@ -559,6 +559,7 @@ export function Desk(props: { popout?: string }) {
       quotes={quotes}
       onSymbol={pickSymbol}
       onWatch={(op, name, next) => control({ type: "watch", op, name, symbol: next })}
+      onEpRefresh={() => control({ type: "epRefresh" })}
       onClose={drawer ? () => setDrawer(false) : undefined}
     />
   );

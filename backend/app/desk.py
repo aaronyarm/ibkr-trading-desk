@@ -74,6 +74,7 @@ class Desk:
         self._unprotected_alerted: set[str] = set()
         self._feed_bad_since: float | None = None
         self._feed_alerted = False
+        self.ep_refreshing = False
         self._locked_day = ""
         # Reconnect check: what the desk last saw, and what changed while it was away.
         self._last_snapshot: dict | None = None
@@ -110,6 +111,7 @@ class Desk:
             payload["ready"] = self.mode == "demo"
             payload["message"] = self.message
         payload["type"] = "snapshot"
+        payload["epFeed"] = {"enabled": bool(ep_feed.feed_url()), "list": ep_feed.LIST_NAME, "refreshing": self.ep_refreshing}
         self.held.annotate(self.mode, payload["positions"], settled=bool(payload.get("ready")))
         payload["gateway"] = {"modes": gateway.modes(), "connecting": self.connecting}
         payload["settings"]["hotkeys"] = self.hotkeys
@@ -248,6 +250,9 @@ class Desk:
         if kind == "drawing":
             self.change_drawing(msg)
             await self.push_book()
+            return
+        if kind == "epRefresh":
+            self.start_ep_refresh()
             return
         if kind == "reconcileAck":
             self.reconcile = None
@@ -542,6 +547,7 @@ class Desk:
             payload["ready"] = self.mode == "demo"
             payload["message"] = self.message
         payload["type"] = "book"
+        payload["epFeed"] = {"enabled": bool(ep_feed.feed_url()), "list": ep_feed.LIST_NAME, "refreshing": self.ep_refreshing}
         self.held.annotate(self.mode, payload["positions"], settled=bool(payload.get("ready")))
         payload["gateway"] = {"modes": gateway.modes(), "connecting": self.connecting}
         payload["settings"]["hotkeys"] = self.hotkeys
@@ -892,6 +898,35 @@ class Desk:
                 except Exception as exc:
                     log.warning("EP feed pass failed: %s", exc)
                 await asyncio.sleep(ep_feed.EVERY_SECONDS)
+
+    def start_ep_refresh(self) -> None:
+        """The Refresh button: rescan in the background, so the socket stays free while EP Desk scrapes."""
+        if not ep_feed.feed_url():
+            raise DeskError("The EP gapper feed is not set up on this desk.")
+        if self.ep_refreshing:
+            raise DeskError("Already refreshing the EP gappers.")
+        self.ep_refreshing = True
+        asyncio.get_running_loop().create_task(self._ep_refresh())
+
+    async def _ep_refresh(self) -> None:
+        import httpx
+
+        await self.push_book()
+        try:
+            async with httpx.AsyncClient() as client:
+                symbols = await ep_feed.fetch_fresh(ep_feed.feed_url(), client)
+            new = await self.take_ep(symbols)
+            if new:
+                text = f"EP gappers: {len(new)} new ({', '.join(new)})"
+            else:
+                text = f"EP gappers: nothing new. {len(symbols)} passing now."
+            await self._send({"type": "ack", "id": "", "ok": True, "message": text})
+        except Exception as exc:
+            log.warning("EP refresh failed: %s", exc)
+            await self._send({"type": "ack", "id": "", "ok": False, "message": f"EP Desk refresh failed: {type(exc).__name__}"})
+        finally:
+            self.ep_refreshing = False
+            await self.push_book()
 
     async def take_ep(self, symbols: list[str]) -> list[str]:
         day = ny_day()

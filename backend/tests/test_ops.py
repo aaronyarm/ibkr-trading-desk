@@ -248,3 +248,48 @@ def test_short_gateway_drop_is_silent_and_long_one_alerts(monkeypatch):
         assert slow.alerts.queue[-1] == "Desk · Gateway is back. Reconnected after 9 tries"
 
     _run(go())
+
+
+def test_refresh_url_targets_the_same_ep_desk():
+    assert ep_feed.refresh_url("http://127.0.0.1:8000/api/movers") == "http://127.0.0.1:8000/api/refresh"
+
+
+def test_ep_refresh_adds_new_names_and_reports(monkeypatch):
+    monkeypatch.setenv("DESK_EP_URL", "http://127.0.0.1:8000/api/movers")
+
+    async def fresh(url, client):
+        return ["NEWA", "NEWB"]
+
+    monkeypatch.setattr(ep_feed, "fetch_fresh", fresh)
+
+    async def go():
+        desk = Desk()
+        sent = []
+
+        async def capture(message):
+            sent.append(message)
+
+        desk._send = capture
+        desk.start_ep_refresh()
+        assert desk.state()["epFeed"]["refreshing"] is True
+        with pytest.raises(DeskError, match="Already refreshing"):
+            desk.start_ep_refresh()
+        for _ in range(50):
+            await asyncio.sleep(0.01)
+            if not desk.ep_refreshing:
+                break
+        assert desk.state()["lists"][ep_feed.LIST_NAME] == ["NEWA", "NEWB"]
+        assert any(m.get("type") == "ack" and m["message"] == "EP gappers: 2 new (NEWA, NEWB)" for m in sent)
+        assert desk.state()["epFeed"]["refreshing"] is False
+
+    _run(go())
+
+
+def test_ep_refresh_needs_the_feed(monkeypatch):
+    monkeypatch.delenv("DESK_EP_URL", raising=False)
+
+    async def go():
+        with pytest.raises(DeskError, match="not set up"):
+            Desk().start_ep_refresh()
+
+    _run(go())
