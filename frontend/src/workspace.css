@@ -513,3 +513,10 @@
 .studies-row { padding: 5px 0; font-size: 12px; }
 .studies-head > :first-child, .studies-row > span { justify-self: start; }
 .studies-foot { display: flex; justify-content: space-between; padding-top: 6px; border-top: 1px solid var(--line); }
+
+/* Phone: book tables scroll sideways when the columns do not fit; the symbol column stays put */
+.ws.phone .book .fit { overflow-x: auto; overflow-y: hidden; -webkit-overflow-scrolling: touch; }
+.ws.phone .book table { width: max-content; min-width: 100%; }
+.ws.phone .book th, .ws.phone .book td { white-space: nowrap; }
+.ws.phone .book th:first-child, .ws.phone .book td:first-child { position: sticky; left: 0; z-index: 1; background: var(--surface); }
+.ws.phone .book tr.active td:first-child { background: var(--raised); }

@@ -487,6 +487,12 @@ export function Desk(props: { popout?: string }) {
     setTab("book");
   }
 
+  // A row in the book (positions, orders, alerts) opens the trade panel on a phone, not the chart.
+  function pickFromBook(next: string) {
+    control({ type: "symbol", symbol: next });
+    if (phone) setTab("trade");
+  }
+
   function pickSymbol(next: string) {
     control({ type: "symbol", symbol: next });
     setDrawer(false);
@@ -876,7 +882,7 @@ export function Desk(props: { popout?: string }) {
               />
               <BookPanel
                 state={state}
-                onSymbol={pickSymbol}
+                onSymbol={pickFromBook}
                 onFlatten={() => act("flatten")}
                 onPanic={() => act("panic")}
                 ready={ready}
