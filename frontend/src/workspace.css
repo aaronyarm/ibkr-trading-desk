@@ -495,7 +495,7 @@
 
 /* Narrow charts: header chips drop their words and keep the icon, count or symbol (hover for the name). */
 .chip-icon { display: none; }
-@container (max-width: 720px) {
+@container (max-width: 1080px) {
   .pane-head .chip-text { display: none; }
   .pane-head .chip-icon { display: inline-block; }
   .pane-tools { gap: 4px; }
