@@ -18,6 +18,7 @@ export const BINDINGS: Binding[] = [
   { id: "stop_lod", label: "Stop under the low of day", group: "Stop", defaultKey: "Ctrl+7" },
   { id: "stop_mid", label: "Stop at half the day's range", group: "Stop", defaultKey: "Ctrl+X" },
   { id: "stop_l3", label: "Stop under the 3-day low", group: "Stop", defaultKey: "Alt+3" },
+  { id: "stop_be", label: "Stop to breakeven (your cost)", group: "Stop", defaultKey: "" },
   { id: "sell_33", label: "Sell 33%", group: "Exit", defaultKey: "Ctrl+5" },
   { id: "sell_50_last", label: "Sell 50% near the last", group: "Exit", defaultKey: "Ctrl+6" },
   { id: "sell_70", label: "Sell 70%, stop the rest at cost", group: "Exit", defaultKey: "Ctrl+4" },

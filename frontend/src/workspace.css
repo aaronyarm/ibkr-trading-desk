@@ -520,3 +520,6 @@
 .ws.phone .book th, .ws.phone .book td { white-space: nowrap; }
 .ws.phone .book th:first-child, .ws.phone .book td:first-child { position: sticky; left: 0; z-index: 1; background: var(--surface); }
 .ws.phone .book tr.active td:first-child { background: var(--raised); }
+
+/* Four keys sit 2 by 2 instead of 3 + 1 */
+.trade .keys:has(> :nth-child(4):last-child) { grid-template-columns: repeat(2, minmax(0, 1fr)); }

@@ -287,7 +287,7 @@ export function KeysDialog(props: {
                     className="key-reset"
                     disabled={combo === item.defaultKey}
                     onClick={() => setDraft((current) => ({ ...current, [item.id]: item.defaultKey }))}
-                    title={`Back to ${item.defaultKey}`}
+                    title={item.defaultKey ? `Back to ${item.defaultKey}` : "Back to no key"}
                     aria-label={`Reset ${item.label}`}
                   >
                     ↺

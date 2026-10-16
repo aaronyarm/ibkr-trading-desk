@@ -265,6 +265,14 @@ export function TradePanel(props: Props) {
                   </button>
                 }
               >
+                <Key
+                  action="stop_be"
+                  label="Breakeven"
+                  sub={px(position?.avgCost ?? null)}
+                  kind="stop"
+                  disabled={flat}
+                  title="Move the stop to your average cost. Price has to be above cost."
+                />
                 <Key action="stop_lod" label="Low of day" sub={px(stops.lod)} kind="stop" disabled={flat} />
                 <Key action="stop_mid" label="Half range" sub={px(stops.mid)} kind="stop" disabled={flat} title="Half the day's range, one cent under" />
                 <Key action="stop_l3" label="3-day low" sub={px(stops.l3)} kind="stop" disabled={flat} title="Lowest low of the last three sessions, today included" />
