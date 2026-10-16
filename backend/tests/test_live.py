@@ -168,7 +168,7 @@ def test_live_buy_with_a_confirm_goes_out(monkeypatch):
     desk, sent = _live_desk(monkeypatch)
     reply = _run(desk.submit({"type": "order", "id": "a", "action": "buy_10", "confirmed": True}))
     assert reply["ok"]
-    assert [intent.side for intent in sent.plans[0].intents][0] == "BUY"
+    assert "BUY" in [intent.side for intent in sent.plans[0].intents]
 
 
 def test_live_sells_and_stops_never_wait_for_a_confirm(monkeypatch):

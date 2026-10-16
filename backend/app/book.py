@@ -354,6 +354,28 @@ def plan_modify(book: Book, order_id: str, price: float) -> Modify:
     raise DeskError("That order has no price to move")
 
 
+def plan_moves(book: Book, order_id: str, price: float) -> list[Modify]:
+    """A drag of a sell stop moves every live sell stop on that symbol at the same price.
+
+    An add to a held long leaves two stops at one level (the old long's and the new shares');
+    they are one stop to the trader and must move as one.
+    """
+    first = plan_modify(book, order_id, price)
+    order = next(item for item in book.orders if item.id == order_id)
+    if order.side != "SELL" or order.order_type not in STOP_TYPES or order.stop_price is None:
+        return [first]
+    moves = [first]
+    for other in book.orders:
+        if other.id != order.id and _sell_stop(book, other, order.symbol) and other.stop_price == order.stop_price:
+            moves.append(plan_modify(book, other.id, price))
+    return moves
+
+
+def sell_stops(book: Book, symbol: str) -> list[Order]:
+    """Live sell stops on a symbol, attached stops still waiting on their entry left out."""
+    return [order for order in book.orders if _sell_stop(book, order, symbol) and order.stop_price is not None]
+
+
 class FakeBroker:
     def __init__(self, store: Store):
         self.store = store

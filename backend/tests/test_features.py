@@ -322,9 +322,9 @@ def test_three_stop_levels_and_orh_stop_choice():
     plan = build_plan(view, "stop_l3", None, None)
     assert plan.intents[0].stop_price == 9.19 and plan.intents[0].qty == 100
     buy = build_plan(view, "buy_100_l3", None, None)
-    assert buy.intents[1].stop_price == 9.19
+    assert all(i.stop_price == 9.19 for i in buy.intents if i.side == "SELL")
     orh = build_plan(_view(low3=9.2, orh_stop="mid"), "buy_orh_5", None, None)
-    assert orh.intents[1].stop_price == 9.99
+    assert [i.stop_price for i in orh.intents if i.side == "SELL"] == [9.99]
 
 
 def test_three_day_low_reaches_the_page_and_orh_stop_saves():

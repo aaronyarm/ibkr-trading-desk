@@ -152,6 +152,21 @@ def _ask_buy(view: View) -> float:
     return round_px(_ask(view) + 0.10)
 
 
+def _with_stops(view: View, buy: Intent, stop: float, label: str) -> list[Intent]:
+    """The entry plus its stops. The attached stop covers only the shares this buy adds.
+
+    A long already held gets its own GTC stop, sent first and not attached: IB cancels an
+    attached stop with its parent, so a buy that never fills must not take the old long's
+    protection with it.
+    """
+    intents = []
+    if view.qty > 0:
+        intents.append(Intent(view.symbol, "SELL", view.qty, "STP", stop_price=stop, tif="GTC", label=label))
+    intents.append(buy)
+    intents.append(Intent(view.symbol, "SELL", buy.qty, "STP", stop_price=stop, tif="GTC", attach=True, label=label))
+    return intents
+
+
 def _risk_buy(view: View, risk: float, stop_raw: float) -> Plan:
     stop = _resting_stop(view.last, stop_raw)
     if stop >= _ask(view):
@@ -166,17 +181,7 @@ def _risk_buy(view: View, risk: float, stop_raw: float) -> Plan:
         label="risk buy",
     )
     _buy_cap(view, buy)
-    guard = Intent(
-        view.symbol,
-        "SELL",
-        view.qty + qty,
-        "STP",
-        stop_price=stop,
-        tif="GTC",
-        attach=True,
-        label="protective stop",
-    )
-    return Plan(cancel="symbol", intents=[buy, guard])
+    return Plan(cancel="symbol", intents=_with_stops(view, buy, stop, "protective stop"))
 
 
 STOP_BASES = {"lod", "mid", "l3"}
@@ -216,17 +221,8 @@ def _orh_buy(view: View, minutes: int) -> Plan:
         label=f"orh {minutes}m",
     )
     _buy_cap(view, buy)
-    guard = Intent(
-        view.symbol,
-        "SELL",
-        view.qty + qty,
-        "STP",
-        stop_price=stop,
-        tif="GTC",
-        attach=True,
-        label="orh stop",
-    )
-    return Plan(intents=[buy, guard])
+    # No cancel here: a stop already on the long stays, and fit_sells drops the duplicate.
+    return Plan(intents=_with_stops(view, buy, stop, "orh stop"))
 
 
 def build_plan(view: View, action: str, price: float | None, shares: int | None) -> Plan:
@@ -349,17 +345,7 @@ def build_plan(view: View, action: str, price: float | None, shares: int | None)
         qty = max(1, int(min(10, round(5000 / view.ask))))
         buy = Intent(symbol, "BUY", qty, "LMT", limit_price=limit, label="buy 10")
         _buy_cap(view, buy)
-        guard = Intent(
-            symbol,
-            "SELL",
-            view.qty + qty,
-            "STP",
-            stop_price=stop,
-            tif="DAY",
-            attach=True,
-            label="dollar stop",
-        )
-        return Plan(cancel="symbol", intents=[buy, guard])
+        return Plan(cancel="symbol", intents=_with_stops(view, buy, stop, "dollar stop"))
 
     if action == "freeroll":
         if view.qty <= 0:
@@ -383,16 +369,7 @@ def build_plan(view: View, action: str, price: float | None, shares: int | None)
             label="freeroll",
         )
         _buy_cap(view, buy)
-        guard = Intent(
-            symbol,
-            "SELL",
-            view.qty + qty,
-            "STP",
-            stop_price=_resting_stop(view.last, price),
-            attach=True,
-            label="freeroll stop",
-        )
-        return Plan(cancel="symbol", intents=[buy, guard])
+        return Plan(cancel="symbol", intents=_with_stops(view, buy, _resting_stop(view.last, price), "freeroll stop"))
 
     if action == "test_open":
         if price is None:
@@ -405,17 +382,7 @@ def build_plan(view: View, action: str, price: float | None, shares: int | None)
             raise DeskError("Risk does not cover one share")
         buy = Intent(symbol, "BUY", qty, "MKT", tif="OPG", outside_rth=False, label="test open")
         _buy_cap(view, buy)
-        guard = Intent(
-            symbol,
-            "SELL",
-            view.qty + qty,
-            "STP",
-            stop_price=_resting_stop(view.last, price),
-            tif="DAY",
-            attach=True,
-            label="test stop",
-        )
-        return Plan(cancel="symbol", intents=[buy, guard])
+        return Plan(cancel="symbol", intents=_with_stops(view, buy, _resting_stop(view.last, price), "test stop"))
 
     if action == "trim_at_click":
         if price is None:

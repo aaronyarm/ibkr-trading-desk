@@ -25,7 +25,8 @@ from app.book import (
     load_settings,
     setting_key,
     make_view,
-    plan_modify,
+    plan_moves,
+    sell_stops,
 )
 from app.alerts import CATEGORIES, Alerts
 from app.audit import Audit, ny_day
@@ -200,7 +201,7 @@ class Desk:
                 order_id = _required(msg, "orderId")
                 price = round_px(_number(msg.get("price"), "Type a price"))
                 if paper:
-                    outbound = Plan(modifies=[plan_modify(broker.book, order_id, price)])
+                    outbound = Plan(modifies=plan_moves(broker.book, order_id, price))
                 else:
                     broker.modify_price(order_id, price)
             else:
@@ -423,7 +424,12 @@ class Desk:
                 if target is None:
                     continue
                 if stop is not None:
-                    plan = Plan(modifies=[Modify(stop.id, stop_price=target)])
+                    # Every stop on the long rises, not only the largest: an add leaves two.
+                    plan = Plan(modifies=[
+                        Modify(item.id, stop_price=target)
+                        for item in sell_stops(book, symbol)
+                        if item.stop_price < target
+                    ])
                 else:
                     plan = Plan(
                         intents=[

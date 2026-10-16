@@ -40,8 +40,10 @@ def test_risk_buy_while_long_grows_the_stop():
     book.positions["RKLB"] = Position("RKLB", 400, 17.8)
     plan = build_plan(make_view(book), "buy_50_lod", None, None)
     fit_sells(book, plan)
-    buy, guard = plan.intents
-    assert guard.qty == 400 + buy.qty
+    held, buy, guard = plan.intents
+    # The held long keeps its own stop; the attached one covers only the shares this buy adds.
+    assert (held.qty, held.attach) == (400, False)
+    assert (guard.qty, guard.attach) == (buy.qty, True)
 
 
 def test_manual_stop_refused_when_stops_cover_the_long():
