@@ -51,7 +51,7 @@ Sections: **Added** (new features), **Changed** (behaviour changes), **Fixed** (
 - **Order-safety gaps that could leave or hide a short.** ([8873a51], PR #3)
 
 ### Fixed
-- **Desk would not start once RKLB was off every watchlist.** The demo book priced only listed symbols, then read RKLB's price for its demo position and crashed. The server tests caught it and the deploy stopped before restarting the desk. The demo symbols and the active symbol now always get a price. ([demo-fix])
+- **Desk would not start once RKLB was off every watchlist.** The demo book priced only listed symbols, then read RKLB's price for its demo position and crashed. The server tests caught it and the deploy stopped before restarting the desk. The demo symbols and the active symbol now always get a price. ([cc24866])
 - **Settings could not be closed on the phone.** Dialogs now keep their title bar (with ✕) and their Save / Cancel buttons fixed on screen, clear of the iPhone status bar and home indicator; only the middle scrolls. ([5063976])
 - **Bracket trim cut too deep.** The first trim cut an add's stop down to the fill, leaving the shares held before the add unprotected. Now it subtracts only the unfilled shares. ([c4fd4a0])
 - **Reconnect after the nightly Gateway restart.** The reconnect could take the socket while Gateway was still logging in and wait forever; each attempt is now bounded to 60 s and retried. ([378a789]) The drop handler starts the reconnect before any cleanup, and the 5 s watch loop restarts one if none is running. ([5efeb6a]) A missing audit message on connect/disconnect events crashed the reconnect. ([2e099dd])
@@ -140,6 +140,7 @@ Sections: **Added** (new features), **Changed** (behaviour changes), **Fixed** (
 
 ---
 
+[cc24866]: https://github.com/aaronyarm/trading-tool-v2/commit/cc24866
 [a6f90a6]: https://github.com/aaronyarm/trading-tool-v2/commit/a6f90a6
 [5063976]: https://github.com/aaronyarm/trading-tool-v2/commit/5063976
 [8063b55]: https://github.com/aaronyarm/trading-tool-v2/commit/8063b55
