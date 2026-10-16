@@ -33,6 +33,7 @@ const C = {
   up: "#4fc49d",
   down: "#ef7f8c",
   stop: "#e7bb73",
+  ext: "#f5a524",
   accent: "#8ab4ff",
   orh: "#b39dff",
   avg: "#98a9bf",
@@ -152,6 +153,8 @@ type Props = {
   onArmAvwap: () => void;
   onAlertClick: (price: number) => void;
   onAlertDelete: (id: number) => void;
+  // Last trade from the live quote. Daily bars hold regular hours only, so outside them this shows as a Pre/Post line.
+  extPrice: number | null;
 };
 
 type MeasurePoint = { x: number; y: number; price: number; logical: number };
@@ -678,6 +681,23 @@ export function ChartPane(props: Props) {
       if (intraday && on("mid") && lv.dayHigh && lv.dayLow) level("mid", (lv.dayHigh + lv.dayLow) / 2, "Mid", C.line, LineStyle.SparseDotted);
     }
   }, [orderKey, props.avgCost, props.barSize, orh1, orh5, props.trailLevel, drawingKey, heldTick, levelKey, props.overlays, alertKey]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Daily, weekly and monthly bars end at the regular close. Outside 9:30-16:00 the latest trade
+  // shows as its own line, labelled Pre or Post, the way TradingView does.
+  const extLine = useRef<{ series: unknown; line: ReturnType<NonNullable<typeof candleRef.current>["createPriceLine"]> } | null>(null);
+  useEffect(() => {
+    const candles = candleRef.current;
+    const label = !intraday && props.extPrice && props.extPrice > 0 ? extendedLabel(Date.now() / 1000) : null;
+    const current = extLine.current;
+    if (current && (current.series !== candles || !label)) {
+      if (current.series === candles) candles?.removePriceLine(current.line);
+      extLine.current = null;
+    }
+    if (!candles || !label || !props.extPrice) return;
+    const options = { price: props.extPrice, color: C.ext, title: label, lineStyle: LineStyle.Dotted, lineWidth: 1 as const, axisLabelVisible: true };
+    if (extLine.current) extLine.current.line.applyOptions(options);
+    else extLine.current = { series: candles, line: candles.createPriceLine(options) };
+  }, [props.extPrice, intraday, props.symbol, props.bars.length]);
 
   // Trendlines live on the bar size they were drawn on.
   useEffect(() => {
@@ -1240,6 +1260,19 @@ function resetView(chart: IChartApi): void {
 }
 
 const SESSION = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", hour: "numeric", minute: "numeric", hourCycle: "h23" });
+
+const WEEKDAY = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", weekday: "short" });
+
+/** "Pre" before the 9:30 New York open, "Post" after the 16:00 close and at weekends, null in regular hours. */
+function extendedLabel(stamp: number): "Pre" | "Post" | null {
+  const day = WEEKDAY.format(new Date(stamp * 1000));
+  if (day === "Sat" || day === "Sun") return "Post";
+  const [hour, minute] = SESSION.format(new Date(stamp * 1000)).split(":").map(Number);
+  const minutes = hour * 60 + minute;
+  if (minutes < 570) return "Pre";
+  if (minutes >= 960) return "Post";
+  return null;
+}
 
 function inSession(stamp: number): boolean {
   const [hour, minute] = SESSION.format(new Date(stamp * 1000)).split(":").map(Number);

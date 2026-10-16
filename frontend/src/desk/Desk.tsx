@@ -594,6 +594,7 @@ export function Desk(props: { popout?: string }) {
         studies={layout.studies ?? {}}
         onStudies={(next) => setLayout((current) => ({ ...current, studies: next }))}
         alerts={state.alerts ?? []}
+        extPrice={state.quotes.find((quote) => quote.symbol === target)?.last ?? null}
         onArmAvwap={() => {
           setFocused(pane.id);
           setArmed((current) => (current === "avwap" ? null : "avwap"));
