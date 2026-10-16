@@ -742,23 +742,29 @@ class IbBroker:
 
     def _trim_children(self, parent) -> None:
         """A buy that stopped part-filled leaves its attached exits sized for the whole order.
-        Cut them to the shares actually bought, so a stop can never sell more than is held."""
+        Take off only the shares that never came: an attached stop also covers the long held
+        before the buy, so it is cut by the unfilled part, never down to the fill."""
         filled = int(_filled(parent))
         total = int(float(parent.order.totalQuantity))
-        if filled <= 0 or filled >= total:
+        unfilled = total - filled
+        if filled <= 0 or unfilled <= 0:
             return
         parent_id = int(parent.order.orderId)
         for child in list(self._trades.values()):
             if int(getattr(child.order, "parentId", 0) or 0) != parent_id:
                 continue
             status = child.orderStatus.status
-            if status not in WORKING or status == "PendingCancel" or int(float(child.order.totalQuantity)) <= filled:
+            if status not in WORKING or status == "PendingCancel":
                 continue
-            child.order.totalQuantity = filled
+            size = int(float(child.order.totalQuantity))
+            target = size - unfilled
+            if target < 1 or target >= size:
+                continue
+            child.order.totalQuantity = target
             self.ib.placeOrder(child.contract, child.order)
             self._sent_at[int(child.order.orderId)] = time.perf_counter()
-            log.warning("trimmed order %s to %s shares after a part-filled buy", child.order.orderId, filled)
-            self.book.note = f"{child.contract.symbol}: buy part-filled, exit cut to {filled} shares"
+            log.warning("trimmed order %s from %s to %s shares after a part-filled buy", child.order.orderId, size, target)
+            self.book.note = f"{child.contract.symbol}: buy part-filled, exit cut to {target} shares"
 
     async def _wait_cancelled(self, trades: list, timeout: float) -> bool:
         """True once every trade is done. IB updates each trade's status in place."""

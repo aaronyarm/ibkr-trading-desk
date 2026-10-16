@@ -67,6 +67,17 @@ def test_part_filled_buy_cuts_its_stop_to_the_shares_bought():
     assert "cut to 40" in broker.book.note
 
 
+def test_part_filled_add_keeps_the_shares_already_held_covered():
+    """Held 100, added 50 with one stop for 150; 20 filled. The stop must cover 120, not 20."""
+    broker = _broker(_IB())
+    parent = _trade(10, "BUY", 50, "LMT", "Cancelled", filled=20)
+    stop = _trade(11, "SELL", 150, "STP", "PreSubmitted", parent=10)
+    broker._trades = {10: parent, 11: stop}
+    broker._on_status(parent)
+    assert stop.order.totalQuantity == 120
+    assert broker.ib.placed == [("RKLB", 11, 120)]
+
+
 @pytest.mark.parametrize("filled", [0, 100])
 def test_unfilled_or_fully_filled_buy_leaves_its_stop_alone(filled):
     broker = _broker(_IB())
