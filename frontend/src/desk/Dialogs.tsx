@@ -137,6 +137,7 @@ export function SettingsDialog(props: {
           {field("maxLosers", "Max losing trades", "Per day. 0 turns it off")}
         </div>
       </div>
+      <p className="quiet viewport-info">{viewportInfo()}</p>
       <div className="dialog-section">
         <span className="label">Stops trigger</span>
         <p className="quiet">
@@ -306,4 +307,16 @@ export function KeysDialog(props: {
       ) : null}
     </Dialog>
   );
+}
+
+// Screen and window sizes, to diagnose layout gaps on a phone.
+function viewportInfo(): string {
+  const standalone = (navigator as Navigator & { standalone?: boolean }).standalone ? "home-screen app" : "browser";
+  const probe = document.createElement("div");
+  probe.style.cssText = "position:fixed;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom);visibility:hidden";
+  document.body.appendChild(probe);
+  const style = getComputedStyle(probe);
+  const safe = `${parseFloat(style.paddingTop)}/${parseFloat(style.paddingBottom)}`;
+  probe.remove();
+  return `Screen ${screen.width}×${screen.height} · window ${window.innerWidth}×${window.innerHeight} · safe ${safe} · ${standalone}`;
 }
