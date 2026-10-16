@@ -523,3 +523,13 @@
 
 /* Four keys sit 2 by 2 instead of 3 + 1 */
 .trade .keys:has(> :nth-child(4):last-child) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+
+/* iPhone: pin the desk to the screen edges. 100dvh comes up short in a home-screen
+   app on recent iOS and leaves a band under the tab bar. */
+.ws.phone { position: fixed; inset: 0; height: auto; padding-top: calc(env(safe-area-inset-top) + 4px); }
+/* Notices sit just above the tab bar, so they never cover the top bar. */
+.ws.phone .toasts {
+  top: auto; bottom: calc(env(safe-area-inset-bottom) + 56px);
+  left: 12px; right: 12px; transform: none; justify-items: center;
+}
+.ws.phone .toast { min-width: 0; width: 100%; max-width: 420px; }
