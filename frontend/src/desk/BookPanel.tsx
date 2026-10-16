@@ -139,6 +139,7 @@ function Positions(props: { rows: Position[]; active: string; open: Map<string, 
           <thead>
             <tr>
               <th>Symbol</th>
+              <th title="Date the position was opened (New York). From the desk's own fills; a position bought elsewhere shows the day the desk first saw it">Bought</th>
               <th title="Sessions in the trade; the entry day is day 1">Day</th>
               <th>Qty</th>
               <th>Avg</th>
@@ -158,6 +159,7 @@ function Positions(props: { rows: Position[]; active: string; open: Map<string, 
                   {row.symbol}
                   <OpenMark count={props.open.get(row.symbol)} />
                 </td>
+                <td title={row.openedDay ?? undefined}>{boughtLabel(row.openedDay)}</td>
                 <td title={row.openedDay ? `Opened ${row.openedDay}` : undefined}>{row.daysHeld ?? "—"}</td>
                 <td>{row.qty.toLocaleString("en-US")}</td>
                 <td>{px(row.avgCost)}</td>
@@ -443,4 +445,15 @@ export function BeMark({ row }: { row: Position }) {
       {locked > 0.004 ? `+${num(locked, 1)}R` : "BE"}
     </span>
   );
+}
+
+const SHORT_DATE = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
+const LONG_DATE = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "2-digit", timeZone: "UTC" });
+
+/** "Oct 14" this year, "Oct 14, 25" for an earlier year, "—" when unknown. openedDay is a New York date (YYYY-MM-DD). */
+function boughtLabel(openedDay?: string): string {
+  if (!openedDay) return "—";
+  const day = new Date(`${openedDay}T00:00:00Z`);
+  if (Number.isNaN(day.getTime())) return "—";
+  return day.getUTCFullYear() === new Date().getFullYear() ? SHORT_DATE.format(day) : LONG_DATE.format(day);
 }
