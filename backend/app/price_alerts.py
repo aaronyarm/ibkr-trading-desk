@@ -27,6 +27,8 @@ NEEDS_VALUE = {"above", "below", "chg_up", "chg_down", "rvol"}
 ENTRY_ACTIONS = {"buy_orh_1", "buy_orh_5", "buy_100_lod", "buy_50_lod", "buy_100_mid", "buy_100_l3"}
 OTHER_ACTIONS = {"cancel_entries", "close_check"}
 MAX_ACTIVE = 200
+# A restart during the alert minute still catches it. Hours later does not.
+TIME_GRACE_MINUTES = 2
 
 
 @dataclass
@@ -182,7 +184,8 @@ class PriceAlerts:
                 if clock is None:
                     continue
                 day, minutes, trading = clock
-                if not trading or minutes < alert.value or self._time_day.get(alert.id) == day:
+                late = minutes - int(alert.value)
+                if not trading or late < 0 or late > TIME_GRACE_MINUTES or self._time_day.get(alert.id) == day:
                     continue
                 if alert.fired and _same_day(alert.fired, day):
                     self._time_day[alert.id] = day

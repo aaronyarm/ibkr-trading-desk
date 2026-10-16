@@ -558,11 +558,11 @@ class IbBroker:
             if plan.cancel == "symbol":
                 symbol = plan.intents[0].symbol if plan.intents else self.book.symbol
             trades = self._cancel_working(symbol)
-            # An old stop must be gone before a new sell, or both can fill and leave a short.
-            if sells or plan.wait_cancel:
-                await self._confirm_cancelled(trades, sells)
-                if sells:
-                    self._check_held(plan)
+            # An old order must be gone before its replacement, or both can fill and leave a short.
+            # A new stop waits too: the old stop can fill while its cancel is still in flight.
+            if trades and (sells or plan.wait_cancel or plan.intents):
+                await self._confirm_cancelled(trades, True)
+                self._check_held(plan)
         for change in plan.modifies:
             self._modify(change)
         parent = 0
@@ -678,14 +678,15 @@ class IbBroker:
         if sold:
             raise DeskError(
                 f"{sold[0].contract.symbol}: an old sell filled while it was being cancelled, "
-                "so the new sell was not sent. Check the position and try again."
+                "so the new order was not sent. Check the position and try again."
             )
 
     def _check_held(self, plan: Plan) -> None:
         """After the wait, the long may have changed. Sells must still fit inside it."""
         selling: dict[str, int] = {}
         for intent in plan.intents:
-            if intent.side == "SELL" and intent.order_type != "STP" and intent.qty >= 1:
+            # An attached stop belongs to a buy in this same plan, so it is not sized off the old long.
+            if intent.side == "SELL" and not intent.attach and intent.qty >= 1:
                 selling[intent.symbol] = selling.get(intent.symbol, 0) + intent.qty
         for symbol, qty in selling.items():
             position = self.book.positions.get(symbol)
@@ -734,10 +735,10 @@ class IbBroker:
 
     def _modify(self, change) -> None:
         if not str(change.order_id).isdigit():
-            return
+            raise DeskError("That order is gone")
         trade = self._trades.get(int(change.order_id))
         if trade is None:
-            return
+            raise DeskError("That order is gone")
         if change.qty == 0:
             self.ib.cancelOrder(trade.order)
             return
@@ -757,7 +758,7 @@ class IbBroker:
         if self.book.account_id and position.account != self.book.account_id:
             return
         qty = int(position.position)
-        if qty <= 0:
+        if qty == 0:
             self.book.positions.pop(contract.symbol, None)
             return
         self.book.positions[contract.symbol] = Position(contract.symbol, qty, float(position.avgCost))

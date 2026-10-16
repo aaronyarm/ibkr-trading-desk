@@ -128,6 +128,8 @@ def test_time_alert_fires_once_a_weekday():
     assert alerts.check({}, {}, {}, clock=("2026-10-16", 15 * 60 + 55, True)) == []
     assert alerts.check({}, {}, {}, clock=("2026-10-17", 16 * 60, False)) == []  # Saturday or a holiday
     assert len(alerts.check({}, {}, {}, clock=("2026-10-19", 15 * 60 + 51, True))) == 1
+    # A desk that was down at 15:50 does not buy when it comes back hours later.
+    assert alerts.check({}, {}, {}, clock=("2026-10-20", 18 * 60, True)) == []
 
 
 def test_trading_alert_needs_a_symbol_and_a_known_action():

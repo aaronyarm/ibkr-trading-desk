@@ -160,6 +160,111 @@ def test_sell_is_rechecked_against_the_long_after_the_wait():
     _run(go())
 
 
+def _stop_replace():
+    return Plan(cancel="symbol", intents=[Intent("RKLB", "SELL", 100, "STP", stop_price=17.5, tif="GTC")])
+
+
+def test_stop_replacement_waits_for_the_old_stop(monkeypatch):
+    monkeypatch.setattr(ib_client, "CANCEL_WAIT_SECONDS", 0.05)
+
+    async def go():
+        broker = _sell_broker(lambda ib: None)
+        with pytest.raises(DeskError, match="not confirmed"):
+            await broker.send(_stop_replace())
+        assert broker.ib.placed == []
+
+    _run(go())
+
+
+def test_confirmed_cancel_sends_the_replacement_stop():
+    async def go():
+        broker = _sell_broker(lambda ib: _later(ib, "Cancelled"))
+        await broker.send(_stop_replace())
+        assert [(order.action, order.totalQuantity, order.orderType) for order in broker.ib.placed] == [("SELL", 100, "STP")]
+
+    _run(go())
+
+
+def test_replacement_stop_is_rechecked_against_the_long():
+    async def go():
+        broker = _sell_broker(lambda ib: _later(ib, "Cancelled"))
+        broker.book.positions["RKLB"] = Position("RKLB", 30, 17.8)
+        with pytest.raises(DeskError, match="long is now 30"):
+            await broker.send(_stop_replace())
+        assert broker.ib.placed == []
+
+    _run(go())
+
+
+def test_a_missing_order_is_not_reported_as_moved():
+    from app.hotkeys import Modify
+
+    broker = IbBroker(Store(), lambda: None)
+    with pytest.raises(DeskError, match="gone"):
+        broker._modify(Modify("150", stop_price=10))
+
+
+def test_a_short_stays_on_the_book():
+    broker = IbBroker(Store(), lambda: None)
+    broker.book.account_id = "DU1"
+    short = SimpleNamespace(
+        contract=SimpleNamespace(secType="STK", symbol="RKLB"),
+        account="DU1",
+        position=-40,
+        avgCost=18.2,
+    )
+    broker._take_position(short)
+    assert broker.book.positions["RKLB"].qty == -40
+    flat = SimpleNamespace(
+        contract=SimpleNamespace(secType="STK", symbol="RKLB"),
+        account="DU1",
+        position=0,
+        avgCost=18.2,
+    )
+    broker._take_position(flat)
+    assert "RKLB" not in broker.book.positions
+
+
+class _Gate:
+    def __init__(self, book):
+        self.book = book
+        self.ready = True
+        self.entered = 0
+        self.started = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def send(self, _plan):
+        self.entered += 1
+        if self.entered == 1:
+            self.started.set()
+            await self.release.wait()
+
+
+def test_second_order_waits_until_the_first_send_finishes():
+    async def go():
+        from app.desk import Desk
+
+        desk = Desk()
+        await desk.control({"type": "symbol", "symbol": "SOUN"})
+        book = desk.fake.book
+        book.quotes["SOUN"] = Quote(10, 10.02, 10.01, 9.8, 10.5, 9.5, 1000)
+        book.positions["SOUN"] = Position("SOUN", 100, 9.5)
+        gate = _Gate(book)
+        desk.ib = gate
+        desk.mode = "paper"
+        first = asyncio.create_task(desk.submit({"type": "order", "id": "a", "action": "sell_100"}))
+        await asyncio.wait_for(gate.started.wait(), 1)
+        second = asyncio.create_task(desk.submit({"type": "order", "id": "b", "action": "sell_100"}))
+        await asyncio.sleep(0.05)
+        assert gate.entered == 1
+        gate.release.set()
+        results = await asyncio.gather(first, second)
+        assert gate.entered == 2
+        assert all(item["ok"] for item in results)
+
+    _run(go())
+
+
 def test_confirmed_cancel_sends_the_sell():
     async def go():
         broker = _sell_broker(lambda ib: _later(ib, "Cancelled"))

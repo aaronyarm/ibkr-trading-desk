@@ -209,23 +209,25 @@ class Desk:
                     self.audit.log("sent", self.mode, broker.book.symbol, str(msg.get("id", "")), "; ".join(lines), lines=lines)
                     self._forget_marks(broker.book.symbol)
                     broker.apply(plan, str(msg.get("id", "")))
-        if outbound is not None:
-            try:
-                if isinstance(outbound, tuple):
-                    ib.send_cancel(outbound[1])
-                else:
-                    await ib.send(outbound)
-            except DeskError:
-                raise
-            except Exception as exc:
-                raise DeskError(f"The order did not reach IB. {exc}") from exc
-            elapsed = int((time.perf_counter() - started) * 1_000_000)
-            # Paper: logged only once IB took it, with the time from request to the socket write.
-            sent = [f"Cancel {outbound[1]}"] if isinstance(outbound, tuple) else describe_plan(ib.book, outbound)["lines"]
-            self.audit.log("sent", "paper", ib.book.symbol, str(msg.get("id", "")), "; ".join(sent), lines=sent, latency_us=elapsed)
-            self._forget_marks(ib.book.symbol)
-        else:
-            elapsed = int((time.perf_counter() - started) * 1_000_000)
+            # Send before releasing the lock. A cancel confirm waits on IB, and the phone
+            # and the PC must not size a second order off the same long during that wait.
+            if outbound is not None:
+                try:
+                    if isinstance(outbound, tuple):
+                        ib.send_cancel(outbound[1])
+                    else:
+                        await ib.send(outbound)
+                except DeskError:
+                    raise
+                except Exception as exc:
+                    raise DeskError(f"The order did not reach IB. {exc}") from exc
+                elapsed = int((time.perf_counter() - started) * 1_000_000)
+                # Paper: logged only once IB took it, with the time from request to the socket write.
+                sent = [f"Cancel {outbound[1]}"] if isinstance(outbound, tuple) else describe_plan(ib.book, outbound)["lines"]
+                self.audit.log("sent", "paper", ib.book.symbol, str(msg.get("id", "")), "; ".join(sent), lines=sent, latency_us=elapsed)
+                self._forget_marks(ib.book.symbol)
+            else:
+                elapsed = int((time.perf_counter() - started) * 1_000_000)
         log.info("order %s %dus", msg.get("action") or msg.get("type"), elapsed)
         # The ack goes out now; the book follows on the next push.
         self._on_ib()
@@ -401,7 +403,7 @@ class Desk:
             for symbol, trail in self.trails.items():
                 position = book.positions.get(symbol)
                 quote = book.quotes.get(symbol)
-                if position is None or quote is None or quote.last <= 0:
+                if position is None or position.qty <= 0 or quote is None or quote.last <= 0:
                     continue
                 level = trail_level(trail, book.daily.get(symbol, []), quote.last, quote.high)
                 stop = _primary_stop(book, symbol)
@@ -436,8 +438,8 @@ class Desk:
                 else:
                     broker.apply(plan, f"trail-{symbol}-{int(time.time())}")
             ib = self.ib if self.mode == "paper" else None
-        for plan in moves:
-            await ib.send(plan)
+            for plan in moves:
+                await ib.send(plan)
         if changed:
             await self.push_book()
 
@@ -956,20 +958,21 @@ class Desk:
             self._feed_bad_since = None
             return
         book = self.ib.book
-        bare = {symbol for symbol, position in book.positions.items() if position.qty > 0 and _primary_stop(book, symbol) is None}
+        bare = {symbol for symbol, position in book.positions.items() if position.qty != 0 and _primary_stop(book, symbol) is None}
         for symbol in list(self._unprotected_since):
             if symbol not in bare:
                 del self._unprotected_since[symbol]
                 if symbol in self._unprotected_alerted:
                     self._unprotected_alerted.discard(symbol)
                     held = book.positions.get(symbol)
-                    self.alerts.notify(f"{symbol} is protected again." if held and held.qty > 0 else f"{symbol} closed.", category="protection")
+                    self.alerts.notify(f"{symbol} is protected again." if held and held.qty != 0 else f"{symbol} closed.", category="protection")
         for symbol in bare:
             since = self._unprotected_since.setdefault(symbol, now)
             if now - since >= UNPROTECTED_GRACE and symbol not in self._unprotected_alerted:
                 self._unprotected_alerted.add(symbol)
                 qty = book.positions[symbol].qty
-                self.alerts.notify(f"{symbol}: {qty} shares held with NO protective stop.", category="protection")
+                held_text = f"short {abs(qty)}" if qty < 0 else str(qty)
+                self.alerts.notify(f"{symbol}: {held_text} shares held with NO protective stop.", category="protection")
         health = self.health()
         if health["ok"]:
             if self._feed_alerted:

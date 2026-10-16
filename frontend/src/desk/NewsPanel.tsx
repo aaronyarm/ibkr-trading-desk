@@ -69,6 +69,13 @@ export function NewsPanel(props: Props) {
   );
 }
 
+function articleHref(url: string | undefined): string | null {
+  if (!url) return null;
+  const text = url.trim();
+  if (text.startsWith("https://") || text.startsWith("http://")) return text;
+  return null;
+}
+
 function NewsRows(props: {
   items: NewsBrief[];
   details: Map<string, NewsDetail>;
@@ -85,6 +92,7 @@ function NewsRows(props: {
     <ul className="news-list">
       {props.items.map((item) => {
         const detail = props.details.get(item.id);
+        const href = articleHref(detail?.url);
         return (
           <li
             key={item.id}
@@ -98,8 +106,8 @@ function NewsRows(props: {
             <span className="news-pub">{item.publisher}</span>
             <span className="news-title">{item.title}</span>
             <span className={`tag ${item.sentiment ?? ""}`}>{item.sentiment ?? "—"}</span>
-            {detail?.url ? (
-              <a className="news-open" href={detail.url} target="_blank" rel="noreferrer noopener" onClick={(event) => event.stopPropagation()} title="Open the article">
+            {href ? (
+              <a className="news-open" href={href} target="_blank" rel="noreferrer noopener" onClick={(event) => event.stopPropagation()} title="Open the article">
                 ↗
               </a>
             ) : (
