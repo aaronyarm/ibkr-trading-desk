@@ -66,7 +66,7 @@ def _view(**extra):
 def test_orh_is_a_buy_stop_limit_bracket_sized_to_one_r():
     plan = build_plan(_view(), "buy_orh_5", None, None)
     buy, stop = plan.intents
-    assert buy.order_type == "STP LMT" and buy.stop_price == 10.41 and buy.limit_price == 10.46
+    assert buy.order_type == "STP LMT" and buy.stop_price == 10.41 and buy.limit_price == 10.47  # 10.462 rounds up for a buy
     assert buy.outside_rth is False
     assert stop.attach and stop.stop_price == 9.49
     assert buy.qty == int(50 / (10.41 - 9.49))
@@ -292,7 +292,7 @@ def test_position_cap_is_a_setting():
     # $50 risk, 1 cent stop wants 5,000 shares ($500k). The cap decides.
     assert size_for_risk(50, 100, 99.99, 100, 30_000, 25) == 72
     assert size_for_risk(50, 100, 99.99, 100, 30_000, 50) == 145
-    assert size_for_risk(50, 100, 99.99, 100, 30_000, 100) == 4_999  # rounds down, never over 1R
+    assert size_for_risk(50, 100, 99.99, 100, 30_000, 100) == 5_000  # exactly 1R; float drift used to make it 4,999
 
     async def go():
         desk = Desk()

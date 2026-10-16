@@ -269,3 +269,47 @@ def test_desk_sends_a_reject_to_telegram_and_the_log():
     desk.audit.flush()
     kinds = [row[0] for row in desk.store.conn.execute("select kind from audit").fetchall()]
     assert "reject" in kinds
+
+
+# Fix 6: prices land on a valid tick, rounded the safe way, with no float artifacts.
+
+
+def test_directional_rounding_on_the_tick():
+    from app.hotkeys import round_down, round_up
+
+    assert round_up(12.341) == 12.35
+    assert round_down(12.349) == 12.34
+    assert round_down(12.34 - 0.01) == 12.33  # 12.329999999999998 in float
+    assert round_up(0.1 + 0.2) == 0.3  # 0.30000000000000004 in float
+    assert round_up(0.51234) == 0.5124 and round_down(0.51236) == 0.5123
+    assert round_up(18.42) == 18.42 and round_down(18.42) == 18.42
+
+
+def test_entry_limit_rounds_up_and_stop_rounds_down():
+    plan = build_plan(_view(qty=0, avg=0, ask=18.4212, low=17.5061), "buy_100_lod", None, None)
+    buy = next(i for i in plan.intents if i.side == "BUY")
+    stop = next(i for i in plan.intents if i.side == "SELL")
+    assert buy.limit_price == 18.43
+    assert stop.stop_price == 17.49
+
+
+def test_sub_dollar_stock_keeps_four_decimals():
+    plan = build_plan(_view(qty=0, avg=0, bid=0.5121, ask=0.5123, last=0.5122, high=0.55, low=0.48016, r_dollars=50),
+                      "buy_100_lod", None, None)
+    stop = next(i for i in plan.intents if i.side == "SELL")
+    assert stop.stop_price == 0.4701
+
+
+def test_risk_shares_are_floored_without_float_drift():
+    from app.hotkeys import size_for_risk
+
+    # 10 / (1.07 - 1.06) is 1000 exactly; raw float gives 999.9999999999...
+    assert size_for_risk(10, 1.07, 1.06, 1.07, 1_000_000, 100) == 1000
+    assert size_for_risk(10, 1.07, 1.03, 1.07, 1_000_000, 100) == 250
+
+
+def test_cap_binds_before_risk():
+    from app.hotkeys import size_for_risk
+
+    shares = size_for_risk(1000, 10.0, 9.9, 10.0, 10_000, 25)
+    assert shares * 10.0 <= 2500

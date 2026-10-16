@@ -3,12 +3,33 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 
 from app.errors import DeskError
 
 
 def round_px(price: float) -> float:
     return round(float(price), 2 if abs(price) >= 1 else 4)
+
+
+def _clean(value: float) -> Decimal:
+    """The float as a decimal with its binary noise dropped (12.34 - 0.01 is 12.329999999999998)."""
+    return Decimal(repr(float(value))).quantize(Decimal("1e-8"))
+
+
+def _tick(price: float) -> Decimal:
+    """US stock minimum tick: a cent from $1 up, a hundredth of a cent below."""
+    return Decimal("0.01") if abs(price) >= 1 else Decimal("0.0001")
+
+
+def round_up(price: float) -> float:
+    """Onto the tick, never lower: buy limits, so the entry is not priced under the ask."""
+    return float(_clean(price).quantize(_tick(price), ROUND_CEILING))
+
+
+def round_down(price: float) -> float:
+    """Onto the tick, never higher: stops and sell limits, so a stop never lands above its level."""
+    return float(_clean(price).quantize(_tick(price), ROUND_FLOOR))
 
 
 @dataclass
@@ -80,10 +101,11 @@ def fraction_qty(qty: int, frac: float) -> int:
 
 def size_for_risk(risk: float, ask: float, stop: float, last: float, account: float, cap_pct: float = 25) -> int:
     """Shares for the risk, held under cap_pct of trading capital in value (100 = no cap)."""
-    distance = ask - stop
+    distance = float(_clean(ask) - _clean(stop))
     if distance <= 1e-9:
         raise DeskError("Stop is not below the ask")
-    want = risk / distance
+    # Cleaned before the floor: 10 / (1.07 - 1.06) must be 1000 shares, not 999.
+    want = float(_clean(risk / distance))
     cap = account * cap_pct / 100
     if cap_pct < 100 and cap <= want * last:
         amount = round(cap * 0.97 / last) - 1
@@ -116,7 +138,7 @@ def _require_long(qty_held: int, qty: int) -> None:
 
 
 def _resting_stop(last: float, raw: float) -> float:
-    stop = round_px(raw)
+    stop = round_down(raw)
     if stop <= 0:
         raise DeskError("Stop has to be above zero")
     if stop >= last:
@@ -145,11 +167,11 @@ def _day_range(view: View) -> tuple[float, float]:
 def _bid_sell(view: View) -> float:
     """DAS style: ten cents through the bid, never at or below zero."""
     bid = _bid(view)
-    return round_px(max(bid - 0.10, 0.0001))
+    return round_down(max(bid - 0.10, 0.0001))
 
 
 def _ask_buy(view: View) -> float:
-    return round_px(_ask(view) + 0.10)
+    return round_up(_ask(view) + 0.10)
 
 
 def _with_stops(view: View, buy: Intent, stop: float, label: str) -> list[Intent]:
@@ -177,7 +199,7 @@ def _risk_buy(view: View, risk: float, stop_raw: float) -> Plan:
         "BUY",
         qty,
         "LMT",
-        limit_price=round_px(view.ask),
+        limit_price=round_up(view.ask),
         label="risk buy",
     )
     _buy_cap(view, buy)
@@ -204,12 +226,12 @@ def _orh_buy(view: View, minutes: int) -> Plan:
     orh = view.or_high_1 if minutes == 1 else view.or_high_5
     if not orh:
         raise DeskError(f"The {minutes} min opening range is not set yet")
-    entry = round_px(orh + 0.01)
+    entry = round_up(orh + 0.01)
     if entry <= view.last:
         raise DeskError("Price is already over the opening range high")
     stop = _resting_stop(view.last, stop_level(view, view.orh_stop if view.orh_stop in STOP_BASES else "lod"))
     qty = size_for_risk(view.r_dollars, entry, stop, entry, view.account_size, view.max_position_pct)
-    limit = round_px(max(entry * (1 + ORH_SLIP), entry + 0.05))
+    limit = round_up(max(entry * (1 + ORH_SLIP), entry + 0.05))
     buy = Intent(
         view.symbol,
         "BUY",
@@ -268,7 +290,7 @@ def build_plan(view: View, action: str, price: float | None, shares: int | None)
         return Plan(
             cancel="symbol",
             intents=[
-                Intent(symbol, "SELL", qty, "LMT", limit_price=round_px(view.last * 0.99), label="sell 33")
+                Intent(symbol, "SELL", qty, "LMT", limit_price=round_down(view.last * 0.99), label="sell 33")
             ],
         )
 
@@ -278,7 +300,7 @@ def build_plan(view: View, action: str, price: float | None, shares: int | None)
         return Plan(
             cancel="symbol",
             intents=[
-                Intent(symbol, "SELL", qty, "LMT", limit_price=round_px(view.last * 0.99), label="sell 50 last")
+                Intent(symbol, "SELL", qty, "LMT", limit_price=round_down(view.last * 0.99), label="sell 50 last")
             ],
         )
 
@@ -340,7 +362,7 @@ def build_plan(view: View, action: str, price: float | None, shares: int | None)
         )
 
     if action == "buy_10":
-        limit = round_px(_ask(view) + 0.01)
+        limit = round_up(_ask(view) + 0.01)
         stop = _resting_stop(view.last, limit - 1)
         qty = max(1, int(min(10, round(5000 / view.ask))))
         buy = Intent(symbol, "BUY", qty, "LMT", limit_price=limit, label="buy 10")
@@ -365,7 +387,7 @@ def build_plan(view: View, action: str, price: float | None, shares: int | None)
             "BUY",
             qty,
             "LMT",
-            limit_price=round_px(view.ask * 1.003),
+            limit_price=round_up(view.ask * 1.003),
             label="freeroll",
         )
         _buy_cap(view, buy)
