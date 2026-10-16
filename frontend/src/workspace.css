@@ -533,5 +533,4 @@
   left: 12px; right: 12px; transform: none; justify-items: center;
 }
 .ws.phone .toast { pointer-events: none; min-width: 0; width: 100%; max-width: 420px; }
-.ws.phone { bottom: auto; height: var(--app-h, 100%); }
 .viewport-info { font-size: 10px; font-family: var(--mono); }
