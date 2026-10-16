@@ -105,7 +105,7 @@ def _shares(shares: int | None) -> int:
 def _buy_cap(view: View, intent: Intent) -> None:
     ref = intent.limit_price or intent.stop_price or view.ask or view.last
     if intent.qty > view.max_shares or intent.qty * float(ref) > view.max_notional:
-        raise DeskError("Order is over the size cap")
+        raise DeskError(f"Order is over the size cap ({view.max_shares:,} shares or ${view.max_notional:,.0f})")
 
 
 def _require_long(qty_held: int, qty: int) -> None:

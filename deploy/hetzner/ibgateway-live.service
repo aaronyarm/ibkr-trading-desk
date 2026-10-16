@@ -1,0 +1,30 @@
+# IB Gateway, LIVE login (real money), kept logged in by IBC under a virtual display.
+# Not enabled at boot: the desk starts it on Connect (and again after a restart if it was left connected)
+# and stops it on Disconnect, which logs out of IB.
+[Unit]
+Description=IB Gateway live (IBC)
+After=network-online.target
+Wants=network-online.target
+# Only one Gateway runs at a time: the desk stops paper before it starts this one.
+# A wrong password must not hammer IB's login server: give up after 3 failed starts in 10 minutes.
+StartLimitIntervalSec=600
+StartLimitBurst=3
+
+[Service]
+User=ibgw
+Group=ibgw
+WorkingDirectory=/home/ibgw
+Environment=HOME=/home/ibgw
+ExecStart=/usr/bin/xvfb-run -a -s "-screen 0 1280x1024x24 -nolisten tcp" /opt/ibc/scripts/ibcstart.sh 1050 --gateway --tws-path=/opt/ibgw-root --tws-settings-path=/home/ibgw/Jts-live --ibc-path=/opt/ibc --ibc-ini=/opt/ibc/live.ini --mode=live --java-path=/opt/ibgateway/jre/bin
+Restart=on-failure
+RestartSec=30
+TimeoutStopSec=30
+KillMode=control-group
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+ProtectHome=tmpfs
+BindPaths=/home/ibgw
+
+[Install]
+# Intentionally empty: started and stopped by the desk.

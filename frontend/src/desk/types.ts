@@ -117,7 +117,7 @@ export type DepthLevel = { price: number; size: number };
 export type Print = { time: string; price: number; size: number; side: "buy" | "sell" | "mid" };
 export type LastBar = { paneId: string; symbol: string; bar: Bar };
 
-export type GatewayMode = { enabled: boolean; managed: boolean; reason: string };
+export type GatewayMode = { enabled: boolean; managed: boolean; reason: string; account?: string };
 export type GatewayInfo = { modes: { paper: GatewayMode; live: GatewayMode }; connecting: boolean };
 
 export type EpFeed = { enabled: boolean; list: string; refreshing: boolean };
@@ -164,7 +164,7 @@ export type DeskState = {
   benchmark?: [number, number][];
   gateway?: GatewayInfo;
   epFeed?: EpFeed;
-  mode: "demo" | "paper" | "down";
+  mode: "demo" | "paper" | "live" | "down";
   ready: boolean;
   accountId: string;
   symbol: string;

@@ -38,6 +38,8 @@ class Alerts:
         self._wake = asyncio.Event()
         self.sent: list[str] = []
         self.off: set[str] = set()
+        # "LIVE · " while the desk trades real money, so no live message reads like a paper one.
+        self.tag = ""
 
     @property
     def enabled(self) -> bool:
@@ -52,7 +54,7 @@ class Alerts:
             return False
         if key:
             self._last[key] = now
-        self.queue.append(PREFIX + text)
+        self.queue.append(PREFIX + self.tag + text)
         self._wake.set()
         return True
 

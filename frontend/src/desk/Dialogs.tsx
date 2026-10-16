@@ -36,6 +36,8 @@ function Dialog(props: { open: boolean; title: string; onClose: () => void; chil
 export function SettingsDialog(props: {
   open: boolean;
   settings: Settings;
+  // Connected to live: sizing and loss limits below are the live account's own.
+  live?: boolean;
   onClose: () => void;
   onSave: (values: Settings) => void;
 }) {
@@ -98,6 +100,9 @@ export function SettingsDialog(props: {
       }
     >
       <div className="dialog-section first">
+        {props.live ? (
+          <p className="live-note">Live account. Risk, size caps and the kill switch here apply to real money only; paper keeps its own.</p>
+        ) : null}
         <span className="label">Risk per trade</span>
         <div className="balance-row">
           <span>Account balance</span>
@@ -126,7 +131,7 @@ export function SettingsDialog(props: {
         <span className="label">Size caps</span>
         <div className="grid-2">
           {field("maxShares", "Max shares", "Per buy order")}
-          {field("maxNotional", "Max order value", "Per buy order, in dollars")}
+          {field("maxNotional", "Max order value", props.live ? "Live cap per buy order, in dollars" : "Per buy order, in dollars")}
         </div>
       </div>
       <div className="dialog-section">

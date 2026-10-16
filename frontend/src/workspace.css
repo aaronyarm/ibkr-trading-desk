@@ -534,3 +534,13 @@
 }
 .ws.phone .toast { pointer-events: none; min-width: 0; width: 100%; max-width: 420px; }
 .viewport-info { font-size: 10px; font-family: var(--mono); }
+
+/* Live: real money. A red rule across the top, a solid red pill and a red confirm card. */
+.ws.live { box-shadow: inset 0 3px 0 var(--down); }
+.mode.live { color: #fff; background: var(--down); border-color: var(--down); font-weight: 700; letter-spacing: 0.04em; }
+.seg button.on.live { background: var(--down); color: #fff; }
+.connect .live-word { width: 86px; height: 28px; padding: 0 8px; border: 1px solid var(--down); border-radius: 6px; background: transparent; color: var(--text); font: inherit; font-size: 12px; letter-spacing: 0.08em; }
+.btn.primary.danger { background: var(--down); border-color: var(--down); }
+.preview.live.confirm { border-color: var(--down); box-shadow: 0 0 0 3px var(--down-soft); }
+.preview.live.confirm .label { color: var(--down); }
+.live-note { margin: 0 0 10px; padding: 8px 10px; border: 1px solid var(--down); border-radius: 6px; color: var(--down); font-size: 12px; line-height: 1.45; }

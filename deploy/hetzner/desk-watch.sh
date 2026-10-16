@@ -37,3 +37,4 @@ check desk "desk_up" \
 check gateway "! systemctl is-failed --quiet ibgateway-paper.service" \
   "IB Gateway (paper) failed to start 3 times and systemd stopped retrying. Check the login: journalctl -u ibgateway-paper" \
   "IB Gateway (paper) is no longer in a failed state."
+check gateway-live "! systemctl is-failed --quiet ibgateway-live.service"   "IB Gateway (LIVE) failed to start 3 times and systemd stopped retrying. Live orders are off; stops already at IB still work. Check the login or the IBKR Mobile approval: journalctl -u ibgateway-live"   "IB Gateway (LIVE) is no longer in a failed state."

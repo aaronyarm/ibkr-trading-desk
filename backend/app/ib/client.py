@@ -15,7 +15,7 @@ from app.book import STOP_TYPES, WORKING, Book, Fill, Order, Pane, Position, Quo
 from app.errors import DeskError
 from app.health import in_regular_session
 from app.hotkeys import Intent, Plan
-from app.ib.session import assert_local_paper, reconnect_delay
+from app.ib.session import assert_local, reconnect_delay
 from app.store import Store
 
 log = logging.getLogger("desk")
@@ -64,11 +64,18 @@ def is_paper_account(account: str) -> bool:
 
 
 class IbBroker:
-    def __init__(self, store: Store, on_change):
+    def __init__(self, store: Store, on_change, mode: str = "paper", live_account: str = ""):
+        if mode not in {"paper", "live"}:
+            raise DeskError("Pick Paper or Live.")
+        if mode == "live" and not live_account:
+            raise DeskError("Live needs the one account it may trade.")
         self.store = store
         self.on_change = on_change
-        self.book = Book(account_id="", note="Paper")
-        load_settings(self.book, store)
+        self.mode = mode
+        self.live_account = live_account.strip().upper()
+        self.label = "Live" if mode == "live" else "Paper"
+        self.book = Book(account_id="", note=self.label)
+        load_settings(self.book, store, mode)
         self.book.lists = {
             name: [symbol for symbol in symbols if symbol] for name, symbols in store.lists().items()
         }
@@ -116,7 +123,7 @@ class IbBroker:
         self.revives = 0
 
     async def connect(self, host: str, port: int, client_id: int) -> None:
-        assert_local_paper(host, port)
+        assert_local(host, port, self.mode)
         from ib_async import IB
 
         self._endpoint = (host, port, client_id)
@@ -217,8 +224,17 @@ class IbBroker:
         self.ib.accountSummaryEvent += self._on_account_value
 
     def _check_accounts(self) -> None:
-        """Every connection, first or reconnect, must be a paper login and nothing else."""
-        accounts = list(self.ib.managedAccounts())
+        """Every connection, first or reconnect, must show exactly the accounts this mode allows.
+
+        Paper: paper accounts only. Live: the one account named on the server and nothing else, so a
+        live link can never land on a paper login or on somebody else's account.
+        """
+        accounts = [str(account).strip().upper() for account in self.ib.managedAccounts()]
+        if self.mode == "live":
+            if accounts != [self.live_account]:
+                self.ready = False
+                raise DeskError("That Gateway login is not the live account set up for this desk.")
+            return
         live = [account for account in accounts if not is_paper_account(account)]
         if not accounts or live:
             self.ready = False
@@ -620,7 +636,7 @@ class IbBroker:
         self.book.lists.pop(list_name, None)
 
     def snapshot(self, message: str) -> dict:
-        return public_state(self.book, "paper", self.ready, message)
+        return public_state(self.book, self.mode, self.ready, message)
 
     def _place(self, intent: Intent, parent_id: int, transmit: bool = True) -> int:
         from ib_async import LimitOrder, MarketOrder, Stock, StopLimitOrder, StopOrder
@@ -936,7 +952,7 @@ class IbBroker:
             if self._delayed and getattr(ticker, "marketDataType", 1) == 1:
                 self._delayed = False
                 self.book.delayed = False
-                self.book.note = "Paper"
+                self.book.note = self.label
         if last and last > 0:
             quote.last = last
         if bid and bid > 0:
@@ -1061,7 +1077,7 @@ class IbBroker:
             if resubscribe:
                 self._forget_streams()
                 await self.open_streams()
-            self.book.note = "Paper"
+            self.book.note = self.label
             if self.on_resync is not None:
                 self.on_resync()
         except Exception as exc:
@@ -1118,7 +1134,7 @@ class IbBroker:
                     # A Gateway that is still logging in can take the socket and then never answer
                     # (account summary has no timeout of its own). Bound the whole attempt and retry.
                     await asyncio.wait_for(self._resume(host, port, client_id), RESUME_SECONDS)
-                    self.book.note = "Paper"
+                    self.book.note = self.label
                     log.warning("Gateway reconnected after %s tries", self._attempt)
                     self._emit("connect", "", "", status=f"Reconnected after {self._attempt} tries")
                     if self.on_resync is not None:
@@ -1127,7 +1143,7 @@ class IbBroker:
                     self.on_change()
                     return
                 except DeskError as exc:
-                    # Not paper: stop for good instead of retrying into a live account.
+                    # Wrong account for this mode: stop for good instead of retrying into it.
                     log.error("reconnect refused: %s", exc)
                     self.want = False
                     self.ready = False

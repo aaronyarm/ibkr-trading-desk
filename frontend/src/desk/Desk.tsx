@@ -68,6 +68,14 @@ export function Desk(props: { popout?: string }) {
   const [orderType, setOrderType] = useState<"MKT" | "LMT" | "STP">("LMT");
   const [preview, setPreview] = useState<Preview | null>(null);
   const [confirm, setConfirm] = useState<{ order: Order; label: string } | null>(null);
+  // Connect picker: Live needs the word LIVE typed before Connect works.
+  const [pickMode, setPickMode] = useState<"paper" | "live">("paper");
+  const [liveWord, setLiveWord] = useState("");
+  // Real money shows in the tab name too, so a live window is never mistaken for paper.
+  useEffect(() => {
+    const base = document.title.replace(/^LIVE · /, "");
+    document.title = state?.mode === "live" ? `LIVE · ${base}` : base;
+  }, [state?.mode]);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [keysOpen, setKeysOpen] = useState(false);
   const [layout, setLayout] = useState<Layout>(loadLayout);
@@ -256,9 +264,11 @@ export function Desk(props: { popout?: string }) {
   }
 
   // Every order goes through here. Confirm mode shows the plan first; exits never wait.
+  // Live: every buy shows the confirm card, whatever the setting. The server refuses a live buy without it.
   function place(order: Order, label: string) {
     const action = String(order.action ?? "");
-    if (state?.settings.confirmOrders && !IMMEDIATE.has(action)) {
+    const liveBuy = state?.mode === "live" && isBuy(order);
+    if (liveBuy || (state?.settings.confirmOrders && !IMMEDIATE.has(action))) {
       setConfirm({ order, label });
       setPreview(null);
       requestPreview(order, `confirm:${Date.now()}`);
@@ -278,8 +288,9 @@ export function Desk(props: { popout?: string }) {
       notify("Drag the stop on the chart. Esc drops it.");
       return;
     }
-    if (!state?.settings.confirmOrders || IMMEDIATE.has(action)) closePreview();
-    place(orderFor(action), action);
+    const order = orderFor(action);
+    if (!(state?.mode === "live" && isBuy(order)) && (!state?.settings.confirmOrders || IMMEDIATE.has(action))) closePreview();
+    place(order, action);
   }
 
   function closePreview() {
@@ -342,7 +353,7 @@ export function Desk(props: { popout?: string }) {
 
   function sendConfirm() {
     if (!confirm) return;
-    send(confirm.order);
+    send({ ...confirm.order, confirmed: true });
     setConfirm(null);
     setPreview(null);
     previewKey.current = "";
@@ -456,6 +467,7 @@ export function Desk(props: { popout?: string }) {
   const trail = state.trails?.[state.symbol];
   const ready = state.ready && connected;
   const gatewayModes = state.gateway?.modes;
+  const broker = state.mode === "paper" || state.mode === "live";
   const connecting = Boolean(state.gateway?.connecting);
   const feed = state.health;
   const health = !connected || state.mode === "down" || (feed && !feed.ok) ? "bad" : state.ready ? "ok" : "warn";
@@ -509,7 +521,7 @@ export function Desk(props: { popout?: string }) {
 
   const previewCard =
     confirm || preview ? (
-      <PreviewCard preview={preview} confirming={Boolean(confirm)} label={confirm?.label ?? preview?.action ?? ""} onSend={sendConfirm} onDrop={dropConfirm} onClose={closePreview} />
+      <PreviewCard preview={preview} live={state.mode === "live"} confirming={Boolean(confirm)} label={confirm?.label ?? preview?.action ?? ""} onSend={sendConfirm} onDrop={dropConfirm} onClose={closePreview} />
     ) : null;
 
   function chartView(pane: Pane, fitKey: string, maximized: boolean) {
@@ -643,7 +655,7 @@ export function Desk(props: { popout?: string }) {
 
   return (
     <main
-      className={`ws ${railOpen ? "" : "no-rail"} ${dockOpen ? "" : "no-dock"} ${watchColumn ? "" : "no-watch"} ${phone ? "phone" : ""}`}
+      className={`ws ${state.mode === "live" ? "live" : ""} ${railOpen ? "" : "no-rail"} ${dockOpen ? "" : "no-dock"} ${watchColumn ? "" : "no-watch"} ${phone ? "phone" : ""}`}
       data-tab={tab}
       style={style}
     >
@@ -656,7 +668,9 @@ export function Desk(props: { popout?: string }) {
           </span>
           desk
         </div>
-        <span className={`mode ${state.mode}`}>{state.mode === "paper" ? "Paper" : state.mode === "down" ? "Offline" : "Demo"}</span>
+        <span className={`mode ${state.mode}`} title={state.mode === "live" ? "Real money. Every buy asks for a confirm." : undefined}>
+          {state.mode === "live" ? `LIVE · ${state.accountId}` : state.mode === "paper" ? "Paper" : state.mode === "down" ? "Offline" : "Demo"}
+        </span>
         <SymbolSearch symbol={state.symbol} lists={state.lists} quotes={quotes} onPick={pickSymbol} />
         {guard?.locked ? (
           <span className="lock-pill" title={`${guard.reason}. Exits and stops still work.`}>
@@ -664,7 +678,7 @@ export function Desk(props: { popout?: string }) {
             Entries locked
           </span>
         ) : null}
-        {connected && feed && !feed.ok && state.mode === "paper" ? (
+        {connected && feed && !feed.ok && broker ? (
           <span className="feed-pill" title={`${feed.reason}. New entries are refused until it recovers. Exits still work.`}>
             <Icon path="M12 9v4M12 17h.01M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z" />
             {feed.reason} · entries blocked
@@ -679,30 +693,45 @@ export function Desk(props: { popout?: string }) {
           <Metric label="Buying power" value={money(account.buyingPower)} className="hide-md" />
         </div>
         <span className={`dot ${health}`} title={healthTitle ? `${statusText} · ${healthTitle}` : statusText} />
-        {state.mode !== "paper" ? (
+        {!broker ? (
           <form
             className="connect"
             onSubmit={(event) => {
               event.preventDefault();
-              control({ type: "connect", mode: "paper" });
+              if (pickMode === "live" && liveWord !== "LIVE") return;
+              control({ type: "connect", mode: pickMode });
+              setLiveWord("");
             }}
           >
             <div className="seg" role="radiogroup" aria-label="Account">
-              <button type="button" role="radio" aria-checked="true" className="on">
+              <button type="button" role="radio" aria-checked={pickMode === "paper"} className={pickMode === "paper" ? "on" : ""} onClick={() => setPickMode("paper")}>
                 Paper
               </button>
               <button
                 type="button"
                 role="radio"
-                aria-checked="false"
+                aria-checked={pickMode === "live"}
+                className={pickMode === "live" ? "on live" : ""}
                 disabled={!gatewayModes?.live.enabled}
-                title={gatewayModes?.live.reason || "Live trading is off."}
+                title={gatewayModes?.live.enabled ? `Real money: account ${gatewayModes.live.account ?? ""}` : gatewayModes?.live.reason || "Live trading is off."}
+                onClick={() => setPickMode("live")}
               >
                 Live
               </button>
             </div>
-            <button className="btn primary" type="submit" disabled={connecting}>
-              {connecting ? "Logging in…" : "Connect"}
+            {pickMode === "live" ? (
+              <input
+                className="live-word"
+                value={liveWord}
+                onChange={(event) => setLiveWord(event.target.value.toUpperCase())}
+                placeholder="Type LIVE"
+                aria-label="Type LIVE to connect to the real-money account"
+                autoComplete="off"
+                spellCheck={false}
+              />
+            ) : null}
+            <button className={`btn primary ${pickMode === "live" ? "danger" : ""}`} type="submit" disabled={connecting || (pickMode === "live" && liveWord !== "LIVE")}>
+              {connecting ? "Logging in…" : pickMode === "live" ? "Connect live" : "Connect"}
             </button>
             {connecting ? (
               <button type="button" className="btn ghost" onClick={() => control({ type: "disconnect" })}>
@@ -713,7 +742,7 @@ export function Desk(props: { popout?: string }) {
         ) : (
           <button
             className="btn ghost"
-            title={gatewayModes?.paper.managed ? "Disconnect and stop Gateway. It stays logged out until you connect." : "Disconnect"}
+            title={gatewayModes?.[state.mode === "live" ? "live" : "paper"]?.managed ? "Disconnect and stop Gateway. It stays logged out until you connect." : "Disconnect"}
             onClick={() => control({ type: "disconnect" })}
           >
             Disconnect
@@ -1033,6 +1062,7 @@ export function Desk(props: { popout?: string }) {
       <SettingsDialog
         open={settingsOpen}
         settings={state.settings}
+        live={state.mode === "live"}
         onClose={() => setSettingsOpen(false)}
         onSave={(values) => {
           if (control({ type: "settings", values })) {
@@ -1104,6 +1134,7 @@ function Metric(props: { label: string; value: string; extra?: string; tone?: st
 
 function PreviewCard(props: {
   preview: Preview | null;
+  live?: boolean;
   confirming: boolean;
   label: string;
   onSend: () => void;
@@ -1113,9 +1144,9 @@ function PreviewCard(props: {
   const p = props.preview;
   const failed = p && !p.ok;
   return (
-    <div className={`preview ${props.confirming ? "confirm" : ""} ${failed ? "error" : ""}`} role={props.confirming ? "alertdialog" : "status"}>
+    <div className={`preview ${props.confirming ? "confirm" : ""} ${props.live ? "live" : ""} ${failed ? "error" : ""}`} role={props.confirming ? "alertdialog" : "status"}>
       <div className="section-head" style={{ margin: 0 }}>
-        <span className="label">{props.confirming ? "Confirm order" : "Preview"}</span>
+        <span className="label">{props.confirming ? (props.live ? "Confirm LIVE order · real money" : "Confirm order") : "Preview"}</span>
         <span className="preview-tag">
           <span className="faint" style={{ fontSize: 11 }}>{props.label.replace(/_/g, " ")}</span>
           {props.confirming ? null : (
@@ -1225,6 +1256,12 @@ function Icon(props: { path: string }) {
       <path d={props.path} />
     </svg>
   );
+}
+
+// Opens or adds to a long: the ones that need a confirm on live.
+function isBuy(order: Order): boolean {
+  if (order.type === "manual") return order.side === "BUY";
+  return String(order.action ?? "").startsWith("buy");
 }
 
 function canHover(): boolean {

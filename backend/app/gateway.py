@@ -1,7 +1,9 @@
 """Which Gateway each trading mode uses, and starting or stopping it when the desk runs beside it.
 
 The trader picks Paper or Live; host and port come from here, never from the page.
-Live is refused until paper QA is done.
+Live stays off until the server names both its Gateway unit and the one live account it may trade
+(DESK_LIVE_UNIT and DESK_LIVE_ACCOUNT). Only one mode is logged in at a time: IB shares market data
+between paper and live, and a second login starves the first of quotes.
 
 On the server, IB Gateway runs as a systemd unit that logs itself in (IBC). Connect starts the unit
 and waits for the login; Disconnect stops it, which logs out of IB. The IB password lives only in
@@ -19,7 +21,8 @@ from app.errors import DeskError
 
 log = logging.getLogger("desk")
 
-LIVE_OFF = "Live trading is off until paper QA is done."
+LIVE_OFF = "Live trading is not set up on this server."
+MODES = ("paper", "live")
 # Gateway takes 20-60 s to log in after a start; leave room for a slow IB login server.
 LOGIN_WAIT_SECONDS = 150.0
 RETRY_SECONDS = 3.0
@@ -33,11 +36,30 @@ class Target:
     port: int
     client_id: int
     unit: str
+    # Live only: the one account this login must show. Anything else is refused.
+    account: str = ""
+
+
+def live_account() -> str:
+    return os.environ.get("DESK_LIVE_ACCOUNT", "").strip().upper()
+
+
+def live_ready() -> bool:
+    return bool(os.environ.get("DESK_LIVE_UNIT", "").strip()) and bool(live_account())
 
 
 def target(mode: str) -> Target:
     if mode == "live":
-        raise DeskError(LIVE_OFF)
+        if not live_ready():
+            raise DeskError(LIVE_OFF)
+        return Target(
+            mode="live",
+            host=os.environ.get("DESK_LIVE_HOST", "127.0.0.1"),
+            port=int(os.environ.get("DESK_LIVE_PORT", "4001")),
+            client_id=int(os.environ.get("DESK_LIVE_CLIENT_ID", "1")),
+            unit=os.environ.get("DESK_LIVE_UNIT", "").strip(),
+            account=live_account(),
+        )
     if mode != "paper":
         raise DeskError("Pick Paper or Live.")
     return Target(
@@ -49,12 +71,27 @@ def target(mode: str) -> Target:
     )
 
 
+def other(mode: str) -> Target | None:
+    """The mode that has to be logged out before this one logs in, when the server runs it."""
+    name = "live" if mode == "paper" else "paper"
+    if name == "live" and not live_ready():
+        return None
+    found = target(name)
+    return found if found.unit else None
+
+
 def modes() -> dict:
-    """What the Connect control shows. Live stays visible but disabled."""
+    """What the Connect control shows. Live stays visible but disabled until the server sets it up."""
     paper = target("paper")
+    ready = live_ready()
     return {
         "paper": {"enabled": True, "managed": bool(paper.unit), "reason": ""},
-        "live": {"enabled": False, "managed": False, "reason": LIVE_OFF},
+        "live": {
+            "enabled": ready,
+            "managed": ready,
+            "reason": "" if ready else LIVE_OFF,
+            "account": live_account() if ready else "",
+        },
     }
 
 

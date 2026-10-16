@@ -1,4 +1,4 @@
-"""Connect by trading mode: Live refused, Paper starts the server's Gateway and waits for its login."""
+"""Connect by trading mode: Live only when the server sets it up; each mode starts its Gateway and waits for its login."""
 
 import asyncio
 
@@ -32,6 +32,8 @@ def unit(monkeypatch):
         state["active"] = False
 
     monkeypatch.setenv("DESK_PAPER_UNIT", "ibgateway-paper")
+    monkeypatch.delenv("DESK_LIVE_UNIT", raising=False)
+    monkeypatch.delenv("DESK_LIVE_ACCOUNT", raising=False)
     monkeypatch.setattr(gateway, "unit_active", unit_active)
     monkeypatch.setattr(gateway, "start_unit", start_unit)
     monkeypatch.setattr(gateway, "stop_unit", stop_unit)
@@ -42,23 +44,41 @@ def unit(monkeypatch):
 def _fake_connect(desk, failures, error=GatewayUnreachable):
     seen = []
 
-    async def connect(host, port, client_id):
+    async def connect(host, port, client_id, mode="paper", account=""):
         seen.append((host, port, client_id))
         if len(seen) <= failures:
             raise error("Gateway did not connect. Connection refused")
-        desk.mode = "paper"
+        desk.mode = mode
 
     desk.connect = connect
     return seen
 
 
-def test_live_is_refused_and_shown_disabled():
-    with pytest.raises(DeskError, match="Live trading is off"):
+def test_live_is_refused_and_shown_disabled_until_the_server_sets_it_up(monkeypatch):
+    monkeypatch.delenv("DESK_LIVE_UNIT", raising=False)
+    monkeypatch.delenv("DESK_LIVE_ACCOUNT", raising=False)
+    with pytest.raises(DeskError, match="not set up"):
         gateway.target("live")
     modes = gateway.modes()
     assert modes["paper"]["enabled"] is True
     assert modes["live"]["enabled"] is False
-    assert "paper QA" in modes["live"]["reason"]
+    assert "not set up" in modes["live"]["reason"]
+    # A unit with no account, or an account with no unit, is still off.
+    monkeypatch.setenv("DESK_LIVE_UNIT", "ibgateway-live")
+    assert gateway.modes()["live"]["enabled"] is False
+    monkeypatch.delenv("DESK_LIVE_UNIT")
+    monkeypatch.setenv("DESK_LIVE_ACCOUNT", "U1234567")
+    assert gateway.modes()["live"]["enabled"] is False
+
+
+def test_live_target_comes_from_the_server(monkeypatch):
+    monkeypatch.setenv("DESK_LIVE_UNIT", "ibgateway-live")
+    monkeypatch.setenv("DESK_LIVE_ACCOUNT", " u1234567 ")
+    live = gateway.target("live")
+    assert (live.mode, live.port, live.unit, live.account) == ("live", 4001, "ibgateway-live", "U1234567")
+    modes = gateway.modes()
+    assert modes["live"]["enabled"] is True
+    assert modes["live"]["account"] == "U1234567"
 
 
 def test_live_connect_message_is_refused_before_anything_starts(unit):
@@ -66,7 +86,7 @@ def test_live_connect_message_is_refused_before_anything_starts(unit):
     desk = Desk()
 
     async def go():
-        with pytest.raises(DeskError, match="Live trading is off"):
+        with pytest.raises(DeskError, match="not set up"):
             await desk.control({"type": "connect", "mode": "live"})
 
     _run(go())
@@ -190,3 +210,74 @@ def test_state_carries_the_mode_picker():
     payload = Desk().state()
     assert payload["gateway"]["modes"]["live"]["enabled"] is False
     assert payload["gateway"]["connecting"] is False
+
+
+@pytest.fixture
+def both(unit, monkeypatch):
+    """Paper and live Gateways on the server, each its own recorded unit."""
+    calls, _ = unit
+    active: set[str] = set()
+
+    async def unit_active(name):
+        calls.append(f"is-active {name}")
+        return name in active
+
+    async def start_unit(name):
+        calls.append(f"start {name}")
+        active.add(name)
+
+    async def stop_unit(name):
+        calls.append(f"stop {name}")
+        active.discard(name)
+
+    monkeypatch.setenv("DESK_LIVE_UNIT", "ibgateway-live")
+    monkeypatch.setenv("DESK_LIVE_ACCOUNT", "U1234567")
+    monkeypatch.setattr(gateway, "unit_active", unit_active)
+    monkeypatch.setattr(gateway, "start_unit", start_unit)
+    monkeypatch.setattr(gateway, "stop_unit", stop_unit)
+    return calls, active
+
+
+def test_switching_to_live_logs_paper_out_first(both):
+    calls, active = both
+    desk = Desk()
+    _fake_connect(desk, failures=0)
+    _run(desk.connect_mode("paper"))
+    assert active == {"ibgateway-paper"}
+    _run(desk.connect_mode("live"))
+    assert active == {"ibgateway-live"}
+    assert calls.index("stop ibgateway-paper") < calls.index("start ibgateway-live")
+    assert desk.mode == "live"
+    assert desk.store.get_setting(gateway.WANT_KEY) == "live"
+
+
+def test_disconnect_from_live_stops_the_live_gateway(both):
+    calls, active = both
+    desk = Desk()
+    _fake_connect(desk, failures=0)
+    _run(desk.connect_mode("live"))
+    _run(desk.disconnect_mode())
+    assert "stop ibgateway-live" in calls
+    assert active == set()
+    assert desk.store.get_setting(gateway.WANT_KEY) == ""
+
+
+def test_restart_resumes_live_when_left_on_live(both):
+    calls, _ = both
+    desk = Desk()
+    seen = _fake_connect(desk, failures=0)
+    desk.store.set_setting(gateway.WANT_KEY, "live")
+    _run(desk.resume_gateway())
+    assert "start ibgateway-live" in calls
+    assert seen == [("127.0.0.1", 4001, 1)]
+    assert desk.mode == "live"
+
+
+def test_restart_does_not_resume_live_once_the_server_turns_it_off(unit):
+    calls, _ = unit
+    desk = Desk()
+    seen = _fake_connect(desk, failures=0)
+    desk.store.set_setting(gateway.WANT_KEY, "live")
+    _run(desk.resume_gateway())
+    assert seen == []
+    assert not any(call.startswith("start") for call in calls)

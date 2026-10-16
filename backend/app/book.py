@@ -145,9 +145,32 @@ class Book:
     or_high: dict[int, float] = field(default_factory=dict)
 
 
-def load_settings(book: Book, store: Store) -> None:
+# Sizing and loss limits are kept apart for live, so paper's numbers never size a real-money order.
+PER_MODE = frozenset({
+    "trading_capital", "risk_pct", "max_position_pct", "max_shares", "max_notional", "max_loss_r", "max_losers",
+})
+# Live starts small and on the real balance: capital 0 means "use the account's net liquidation".
+LIVE_DEFAULTS = {
+    "trading_capital": "0",
+    "risk_pct": "0.25",
+    "max_position_pct": "25",
+    "max_shares": "2000",
+    "max_notional": "5000",
+    "max_loss_r": "3",
+    "max_losers": "0",
+}
+
+
+def setting_key(key: str, mode: str) -> str:
+    """Where a setting lives for this mode. Shared settings ignore the mode."""
+    return f"live.{key}" if mode == "live" and key in PER_MODE else key
+
+
+def load_settings(book: Book, store: Store, mode: str = "paper") -> None:
     for key, attr, parse in SETTINGS:
-        value = store.get_setting(key)
+        value = store.get_setting(setting_key(key, mode))
+        if value is None and mode == "live":
+            value = LIVE_DEFAULTS.get(key)
         if value is not None:
             setattr(book, attr, parse(value))
     apply_risk(book)

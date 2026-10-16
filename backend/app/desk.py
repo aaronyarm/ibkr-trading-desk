@@ -23,6 +23,7 @@ from app.book import (
     fit_sells,
     last_bars,
     load_settings,
+    setting_key,
     make_view,
     plan_modify,
 )
@@ -32,7 +33,7 @@ from app.health import assess, before_open, in_regular_session, minutes_into_ses
 from app.errors import DeskError, GatewayUnreachable
 from app import gateway
 from app.hotkeys import Intent, Modify, Plan, build_manual, build_plan, fraction_qty, round_px
-from app.ib.session import assert_local_paper
+from app.ib.session import assert_local
 from app import ep_feed
 from app.fundamentals import Fundamentals
 from app import calendar as market_calendar
@@ -57,6 +58,8 @@ PROTECTED_LISTS = {"Markets", "Main"}
 BENCHMARK = "SPY"
 EP_ORH_KEY = "ep_orh_alerts"
 LOCK_DAY_KEY = "kill_switch_day"
+# Modes that trade through IB. Anything else (demo, down) uses the made-up book.
+BROKER_MODES = frozenset({"paper", "live"})
 TELEGRAM_OFF_KEY = "telegram_off"
 # How long an alert's action waits for the trader's OK.
 ACTION_WAIT = 120
@@ -134,7 +137,7 @@ class Desk:
         }
 
     def state(self) -> dict:
-        if self.mode == "paper" and self.ib is not None:
+        if self.mode in BROKER_MODES and self.ib is not None:
             payload = self.ib.snapshot(self.message)
         else:
             payload = self.fake.snapshot()
@@ -180,7 +183,7 @@ class Desk:
                 raise DeskError("Duplicate order")
             self._require_ready()
             broker = self._active()
-            paper = self.mode == "paper"
+            paper = self.mode in BROKER_MODES  # an IB link, paper or live; the rest is the demo book
             ib = self.ib if paper else None
             kind = msg.get("type")
             if kind == "cancel":
@@ -201,6 +204,7 @@ class Desk:
                 fit_sells(broker.book, plan)
                 self._enforce_guard(plan)
                 self._enforce_health(plan)
+                self._enforce_live(broker.book, plan, msg)
                 lines = describe_plan(broker.book, plan)["lines"]
                 if paper:
                     outbound = plan
@@ -224,7 +228,7 @@ class Desk:
                 elapsed = int((time.perf_counter() - started) * 1_000_000)
                 # Paper: logged only once IB took it, with the time from request to the socket write.
                 sent = [f"Cancel {outbound[1]}"] if isinstance(outbound, tuple) else describe_plan(ib.book, outbound)["lines"]
-                self.audit.log("sent", "paper", ib.book.symbol, str(msg.get("id", "")), "; ".join(sent), lines=sent, latency_us=elapsed)
+                self.audit.log("sent", self.mode, ib.book.symbol, str(msg.get("id", "")), "; ".join(sent), lines=sent, latency_us=elapsed)
                 self._forget_marks(ib.book.symbol)
             else:
                 elapsed = int((time.perf_counter() - started) * 1_000_000)
@@ -249,7 +253,7 @@ class Desk:
             return {**reply, "ok": False, "message": exc.message}
 
     async def _ensure_opening_range(self, msg: dict) -> None:
-        if msg.get("action") in ORH_ACTIONS and self.mode == "paper" and self.ib is not None:
+        if msg.get("action") in ORH_ACTIONS and self.mode in BROKER_MODES and self.ib is not None:
             await self.ib.ensure_opening_range()
 
     async def control(self, msg: dict) -> None:
@@ -344,13 +348,14 @@ class Desk:
             clean["hotkeys"] = json.dumps(keys, sort_keys=True)
             self.hotkeys = keys
         self.audit.log("settings", self.mode, message=", ".join(f"{k}={v}" for k, v in clean.items()), values=clean)
+        mode = self.mode if self.mode in BROKER_MODES else "paper"
         async with self.lock:
             for key, value in clean.items():
-                self.store.set_setting(key, value)
-            for broker in (self.fake, self.ib):
-                if broker is not None:
-                    load_settings(broker.book, self.store)
-            ib = self.ib if self.mode == "paper" and self.ib is not None and self.ib.ready else None
+                self.store.set_setting(setting_key(key, mode), value)
+            load_settings(self.fake.book, self.store)
+            if self.ib is not None:
+                load_settings(self.ib.book, self.store, self.ib.mode)
+            ib = self.ib if self.mode in BROKER_MODES and self.ib is not None and self.ib.ready else None
         if "stop_ext" in clean and ib is not None:
             changed = ib.set_stop_session(clean["stop_ext"] == "1")
             if changed:
@@ -396,7 +401,7 @@ class Desk:
         moves: list[Plan] = []
         changed = False
         async with self.lock:
-            if self.mode == "down" or (self.mode == "paper" and (self.ib is None or not self.ib.ready)):
+            if self.mode == "down" or (self.mode in BROKER_MODES and (self.ib is None or not self.ib.ready)):
                 return
             broker = self._active()
             book = broker.book
@@ -433,18 +438,18 @@ class Desk:
                     new=target,
                 )
                 changed = True
-                if self.mode == "paper":
+                if self.mode in BROKER_MODES:
                     moves.append(plan)
                 else:
                     broker.apply(plan, f"trail-{symbol}-{int(time.time())}")
-            ib = self.ib if self.mode == "paper" else None
+            ib = self.ib if self.mode in BROKER_MODES else None
             for plan in moves:
                 await ib.send(plan)
         if changed:
             await self.push_book()
 
-    async def connect(self, host: str, port: int, client_id: int) -> None:
-        assert_local_paper(host, port)
+    async def connect(self, host: str, port: int, client_id: int, mode: str = "paper", account: str = "") -> None:
+        assert_local(host, port, mode)
         from app.ib.client import IbBroker
 
         async with self.lock:
@@ -452,7 +457,7 @@ class Desk:
             if old is not None:
                 old.close()
                 self.mode = "down"
-        broker = IbBroker(self.store, self._on_ib)
+        broker = IbBroker(self.store, self._on_ib, mode, account)
         broker.book.fundamentals = self.fake.book.fundamentals
         broker.book.alert_symbols = self.price_alerts.symbols()
         broker.events = self._broker_event
@@ -472,9 +477,12 @@ class Desk:
             raise
         async with self.lock:
             self.ib = broker
-            self.mode = "paper"
+            self.mode = mode
             self.message = ""
-        self.audit.log("connect", "paper", message=f"Gateway {host}:{port} account {broker.book.account_id}", account=broker.book.account_id)
+            self.alerts.tag = "LIVE · " if mode == "live" else ""
+        self.audit.log("connect", mode, message=f"Gateway {host}:{port} account {broker.book.account_id}", account=broker.book.account_id)
+        if mode == "live":
+            self.alerts.notify(f"LIVE connected: account {broker.book.account_id}. Real money orders are on.", category="gateway")
         saved = self.store.get_setting(_snapshot_key(broker.book.account_id))
         self._report_changes(json.loads(saved) if saved else None, _snapshot(broker.book), "since the desk last ran")
         await broker.open_streams()
@@ -506,12 +514,25 @@ class Desk:
     async def connect_mode(self, mode: str) -> None:
         """Connect for a trading mode. Starts the server's Gateway first and waits for its login."""
         target = gateway.target(mode)
+        if self.mode in BROKER_MODES and self.mode != target.mode:
+            # Switching: drop the other link first so no order can go out on the old account.
+            await self.disconnect()
         if not target.unit:
-            await self.connect(target.host, target.port, target.client_id)
+            await self.connect(target.host, target.port, target.client_id, target.mode, target.account)
             return
+        # One login at a time: IB shares market data between paper and live, so stop the other Gateway.
+        previous = gateway.other(target.mode)
+        if previous is not None and await gateway.unit_active(previous.unit):
+            self.message = f"Logging out of {previous.mode}…"
+            await self._send(self.state())
+            await gateway.stop_unit(previous.unit)
+            self.audit.log("disconnect", previous.mode, message=f"Stopped {previous.unit} to switch to {target.mode}")
         self.store.set_setting(gateway.WANT_KEY, target.mode)
         if not await gateway.unit_active(target.unit):
             self.message = "Starting Gateway and logging in to IB…"
+            if target.mode == "live":
+                self.message += " Approve the login in IBKR Mobile if it asks."
+                self.alerts.notify("Live Gateway is logging in. Approve the IB login on your phone if it asks.", key="live-2fa", cooldown=300, category="gateway")
             await self._send(self.state())
             await gateway.start_unit(target.unit)
             self.audit.log("connect", target.mode, message=f"Started {target.unit}")
@@ -522,7 +543,7 @@ class Desk:
         deadline = loop.time() + gateway.LOGIN_WAIT_SECONDS
         while True:
             try:
-                await self.connect(target.host, target.port, target.client_id)
+                await self.connect(target.host, target.port, target.client_id, target.mode, target.account)
                 return
             except GatewayUnreachable as exc:
                 if loop.time() >= deadline:
@@ -544,20 +565,31 @@ class Desk:
                 await task
             except asyncio.CancelledError:
                 pass
+        wanted = self.store.get_setting(gateway.WANT_KEY) or ""
+        mode = self.mode if self.mode in BROKER_MODES else (wanted if wanted in gateway.MODES else "paper")
         await self.disconnect()
-        target = gateway.target("paper")
+        try:
+            target = gateway.target(mode)
+        except DeskError:
+            target = gateway.target("paper")
         if target.unit:
             self.store.set_setting(gateway.WANT_KEY, "")
             await gateway.stop_unit(target.unit)
-            self.audit.log("disconnect", "paper", message=f"Stopped {target.unit}")
+            self.audit.log("disconnect", target.mode, message=f"Stopped {target.unit}")
             async with self.lock:
                 self.message = "Disconnected. Gateway is stopped and logged out until you connect."
             await self._send(self.state())
 
     async def resume_gateway(self) -> None:
         """After a desk or server restart, connect again if the trader left it connected."""
-        target = gateway.target("paper")
-        if not target.unit or self.store.get_setting(gateway.WANT_KEY) != target.mode:
+        wanted = self.store.get_setting(gateway.WANT_KEY) or ""
+        if wanted not in gateway.MODES:
+            return
+        try:
+            target = gateway.target(wanted)
+        except DeskError:
+            return
+        if not target.unit:
             return
         if self.connecting:
             return
@@ -566,12 +598,14 @@ class Desk:
 
     async def disconnect(self) -> None:
         async with self.lock:
+            was = self.mode if self.mode in BROKER_MODES else "paper"
             if self.ib is not None:
                 self.ib.close()
             self.ib = None
             self.mode = "down"
-            self.message = "Disconnected. Orders are off until paper connects again."
-        self.audit.log("disconnect", "paper", message="Disconnected by the trader")
+            self.message = "Disconnected. Orders are off until you connect again."
+            self.alerts.tag = ""
+        self.audit.log("disconnect", was, message="Disconnected by the trader")
         await self._send(self.state())
 
     async def use_demo(self) -> None:
@@ -581,6 +615,7 @@ class Desk:
             self.ib = None
             self.mode = "demo"
             self.message = ""
+            self.alerts.tag = ""
         await self._send(self.state())
 
     def shutdown(self) -> None:
@@ -608,7 +643,7 @@ class Desk:
         await self._send(message)
 
     def _book_message(self) -> dict:
-        if self.mode == "paper" and self.ib is not None:
+        if self.mode in BROKER_MODES and self.ib is not None:
             book = self.ib.book
             payload = self.ib.snapshot(self.message)
         else:
@@ -645,7 +680,7 @@ class Desk:
         payload["guard"] = self.guard()
         payload["health"] = self.health()
         payload["reconcile"] = self.reconcile
-        if self.mode == "paper" and self.ib is not None and self.ib.ready:
+        if self.mode in BROKER_MODES and self.ib is not None and self.ib.ready:
             self._last_snapshot = _snapshot(book)
         return payload
 
@@ -665,7 +700,7 @@ class Desk:
         elif book.max_losers and losers >= book.max_losers:
             reason = f"{losers} losing {'trade' if losers == 1 else 'trades'} today, the limit is {book.max_losers}"
         # Only a settled book can trip the switch: right after a connect, P&L is not real yet.
-        settled = self.mode != "paper" or (self.ib is not None and self.ib.ready and _priced(book))
+        settled = self.mode not in BROKER_MODES or (self.ib is not None and self.ib.ready and _priced(book))
         if reason and not settled:
             reason = ""
         lock_key = f"{self.mode}:{ny_day()}"
@@ -674,7 +709,7 @@ class Desk:
             self._locked_day = lock_key
             self.store.set_setting(LOCK_DAY_KEY, lock_key)
             self.audit.log("lock", self.mode, book.symbol, message=f"New entries locked. {reason}")
-            if self.mode == "paper":
+            if self.mode in BROKER_MODES:
                 self.alerts.notify(f"Kill switch: new entries locked for today. {reason}", category="killswitch")
         return {
             "locked": bool(reason),
@@ -736,7 +771,7 @@ class Desk:
 
     def health(self) -> dict:
         """Watchdog state for the page. Demo is always healthy."""
-        if self.mode != "paper" or self.ib is None:
+        if self.mode not in BROKER_MODES or self.ib is None:
             return {"ok": self.mode != "down", "reason": "" if self.mode != "down" else "Gateway is not connected",
                     "rttMs": None, "quoteAge": None, "ackMs": None, "ackMedianMs": None}
         ib = self.ib
@@ -762,7 +797,7 @@ class Desk:
 
     def _enforce_health(self, plan: Plan) -> None:
         """A bad feed or a silent IB blocks entries. Exits still go out."""
-        if self.mode != "paper":
+        if self.mode not in BROKER_MODES:
             return
         if not any(intent.side == "BUY" and intent.qty >= 1 for intent in plan.intents):
             return
@@ -784,7 +819,7 @@ class Desk:
             return
         self.reconcile = {"time": time.time(), "when": when, "account": after.get("account", ""), "items": items}
         for item in items:
-            self.audit.log("reconcile", "paper", item.get("symbol", ""), item.get("ref", ""), f"{item['text']} ({when})")
+            self.audit.log("reconcile", self.mode, item.get("symbol", ""), item.get("ref", ""), f"{item['text']} ({when})")
         self._on_ib()
 
     async def run_snapshots(self) -> None:
@@ -792,7 +827,7 @@ class Desk:
         while True:
             await asyncio.sleep(5)
             snap = self._last_snapshot
-            if self.mode != "paper" or snap is None:
+            if self.mode not in BROKER_MODES or snap is None:
                 continue
             raw = json.dumps(snap, sort_keys=True)
             if raw == self._saved_snapshot:
@@ -802,6 +837,30 @@ class Desk:
                 self._saved_snapshot = raw
             except Exception:
                 log.exception("snapshot save failed")
+
+    def _enforce_live(self, book, plan: Plan, msg: dict) -> None:
+        """Real money: every buy needs the trader's confirm and stays under the live size cap.
+
+        Checked here, on the server, so no hotkey, button or alert can skip it. Sells, stops,
+        moves, cancels and flatten never come through here: getting out is never slowed down.
+        """
+        if self.mode != "live":
+            return
+        buys = [intent for intent in plan.intents if intent.side == "BUY" and intent.qty >= 1]
+        if not buys:
+            return
+        if msg.get("confirmed") is not True:
+            raise DeskError("Live entries need a confirm. Send it from the confirm card.")
+        quote = book.quotes.get(book.symbol)
+        for intent in buys:
+            ref = intent.limit_price or intent.stop_price or (quote.ask if quote and quote.ask > 0 else 0) or (quote.last if quote else 0)
+            if not ref or ref <= 0:
+                raise DeskError(f"No price for {intent.symbol}, so the live size cap cannot be checked")
+            dollars = intent.qty * float(ref)
+            if intent.qty > book.max_shares:
+                raise DeskError(f"{intent.qty} shares is over the live cap of {book.max_shares}")
+            if dollars > book.max_notional:
+                raise DeskError(f"${dollars:,.0f} is over the live cap of ${book.max_notional:,.0f} per order")
 
     def _enforce_guard(self, plan: Plan) -> None:
         """Exits always pass. Anything that buys waits for tomorrow once a limit is hit."""
@@ -861,7 +920,7 @@ class Desk:
                 await asyncio.sleep(20)
 
     async def _premarket_pass(self) -> None:
-        if self.mode != "paper" or self.ib is None or not self.ib.ready:
+        if self.mode not in BROKER_MODES or self.ib is None or not self.ib.ready:
             return
         symbol = self.ib.book.symbol
         key = (symbol, ny_day())
@@ -890,7 +949,7 @@ class Desk:
     def _broker_event(self, kind: str, symbol: str, ref: str, **data) -> None:
         if kind == "fill":
             message = f"{data.get('side')} {data.get('qty')} {symbol} @ {data.get('price')}"
-            if self.mode == "paper":
+            if self.mode in BROKER_MODES:
                 label = str(data.get("label") or "")
                 head = "Stop hit" if label == "stop" else "Filled"
                 self.alerts.notify(
@@ -899,7 +958,7 @@ class Desk:
                 )
         if kind in {"disconnect", "connect"}:
             message = str(data.get("status", ""))
-            if self.mode == "paper":
+            if self.mode in BROKER_MODES:
                 self._gateway_event(kind, message)
         elif kind == "realized":
             message = f"Realized {data.get('value')}"
@@ -923,7 +982,7 @@ class Desk:
                 self._drop_alerted = False
                 self.alerts.notify(f"Gateway is back. {status}", category="gateway")
             return
-        if "Reconnect stopped" in status or "not a paper account" in status:
+        if "Reconnect stopped" in status or "not a paper account" in status or "not the live account" in status:
             self.alerts.notify(f"Gateway reconnect refused: {status}", key="refused", cooldown=600, category="gateway")
             return
         if self._drop_task is None or self._drop_task.done():
@@ -935,7 +994,7 @@ class Desk:
     async def _alert_if_still_down(self) -> None:
         await asyncio.sleep(DROP_GRACE)
         ib = self.ib
-        if self.mode == "paper" and ib is not None and ib.want and not ib.ready:
+        if self.mode in BROKER_MODES and ib is not None and ib.want and not ib.ready:
             self._drop_alerted = True
             self.alerts.notify(
                 f"Gateway has been down for {DROP_GRACE // 60}+ min. Orders are off; stops already at IB still work. The desk keeps retrying.",
@@ -957,13 +1016,13 @@ class Desk:
         now = time.monotonic() if now is None else now
         # Backstop: the desk wants IB, IB is down, and nothing is trying to bring it back.
         ib = self.ib
-        if self.mode == "paper" and ib is not None and ib.want and not ib.ready and not self.connecting:
+        if self.mode in BROKER_MODES and ib is not None and ib.want and not ib.ready and not self.connecting:
             try:
                 if ib.ensure_reconnect():
                     log.warning("watch: Gateway down with no reconnect running, started one")
             except RuntimeError:
                 pass
-        if self.mode != "paper" or self.ib is None or not self.ib.ready:
+        if self.mode not in BROKER_MODES or self.ib is None or not self.ib.ready:
             self._unprotected_since.clear()
             self._feed_bad_since = None
             return
@@ -1004,14 +1063,14 @@ class Desk:
         loop.create_task(self._send({"type": "audit", "entry": entry}))
 
     def _active(self):
-        if self.mode == "paper" and self.ib is not None:
+        if self.mode in BROKER_MODES and self.ib is not None:
             return self.ib
         return self.fake
 
     def _require_ready(self) -> None:
         if self.mode == "down":
             raise DeskError("Orders are off until the book syncs")
-        if self.mode == "paper" and (self.ib is None or not self.ib.ready):
+        if self.mode in BROKER_MODES and (self.ib is None or not self.ib.ready):
             raise DeskError("Orders are off until the book syncs")
 
     def _remember(self, message_id: str) -> bool:
@@ -1049,7 +1108,7 @@ class Desk:
             raise DeskError("Symbol looks wrong")
         async with self.lock:
             self._active().set_symbol(symbol)
-            ib = self.ib if self.mode == "paper" else None
+            ib = self.ib if self.mode in BROKER_MODES else None
         if ib is not None:
             # Quotes, depth, tape, every chart and the daily context move to the new symbol.
             await ib.resubscribe()
@@ -1147,7 +1206,7 @@ class Desk:
         self._alert_symbols = wanted
         for broker in self._brokers():
             broker.book.alert_symbols = list(wanted)
-        if self.mode == "paper" and self.ib is not None:
+        if self.mode in BROKER_MODES and self.ib is not None:
             await self.ib.resubscribe()
 
     async def run_price_alerts(self) -> None:
@@ -1158,7 +1217,7 @@ class Desk:
             await asyncio.sleep(1)
             tick += 1
             try:
-                if self.mode != "paper" or self.ib is None or not self.ib.ready:
+                if self.mode not in BROKER_MODES or self.ib is None or not self.ib.ready:
                     continue
                 if self.pending_actions:
                     expired = [key for key, item in self.pending_actions.items() if item["expires"] < time.time()]
@@ -1220,10 +1279,11 @@ class Desk:
         if pending is None:
             raise DeskError("That alert action has expired")
         if send:
-            await self.run_alert_action(alert_id, pending["symbol"], pending["action"])
+            # The trader's OK on the desk is the confirm a live entry needs.
+            await self.run_alert_action(alert_id, pending["symbol"], pending["action"], confirmed=True)
         await self.push_book()
 
-    async def run_alert_action(self, alert_id: int, symbol: str, action: str) -> None:
+    async def run_alert_action(self, alert_id: int, symbol: str, action: str, confirmed: bool = False) -> None:
         """Run an alert's action through the normal order path. Entries and buttons work on the alert's symbol."""
         label = describe_action(action)
         try:
@@ -1245,7 +1305,10 @@ class Desk:
                         raise DeskError("That button is gone")
                     text = await self.run_macro(item, f"alert{alert_id}-{time.time_ns()}")
                 else:
-                    ack = await self.submit({"type": "order", "id": f"alert{alert_id}-{time.time_ns()}", "action": action})
+                    order = {"type": "order", "id": f"alert{alert_id}-{time.time_ns()}", "action": action}
+                    if confirmed:
+                        order["confirmed"] = True
+                    ack = await self.submit(order)
                     text = f"{symbol}: {label}. {ack.get('message', '')}".strip()
             self.alerts.notify(text, category="prices")
             await self._send({"type": "ack", "id": "", "ok": True, "message": text})
@@ -1405,7 +1468,7 @@ class Desk:
                 broker.add_list(ep_feed.LIST_NAME)
                 for symbol in new:
                     broker.add_symbol(ep_feed.LIST_NAME, symbol)
-            ib = self.ib if self.mode == "paper" else None
+            ib = self.ib if self.mode in BROKER_MODES else None
         self.store.set_setting(ep_feed.SEEN_KEY, ep_feed.dump_seen(day, seen | set(new)))
         if self.store.get_setting(EP_ORH_KEY) == "1":
             for symbol in new:
@@ -1442,7 +1505,7 @@ class Desk:
         if bar_size not in STEP_SECONDS or range_key not in RANGE_DAYS:
             raise DeskError("Unknown chart range")
         async with self.lock:
-            if self.mode == "paper" and self.ib is not None:
+            if self.mode in BROKER_MODES and self.ib is not None:
                 broker = self.ib
             else:
                 self.fake.set_pane(pane_id, bar_size, range_key, ext)
@@ -1477,7 +1540,7 @@ class Desk:
                     broker.clear_list(name)
                 else:
                     broker.delete_list(name)
-            ib = self.ib if self.mode == "paper" else None
+            ib = self.ib if self.mode in BROKER_MODES else None
         if ib is not None:
             await ib.resubscribe()
         await self.push_book()
