@@ -321,6 +321,12 @@
 .ws.phone .chips button.on { color: var(--text); border-color: var(--accent); background: var(--accent-soft); }
 .ws.phone[data-tab="book"] .charts, .ws.phone[data-tab="book"] .chips { display: none; }
 .ws.phone[data-tab="book"] .book { flex: 1 1 auto; height: auto; }
+.phone-account { display: none; }
+.ws.phone[data-tab="book"] .phone-account {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px 12px; flex: none;
+  padding: 10px 12px; background: var(--surface); border-bottom: 1px solid var(--line);
+}
+.ws.phone .phone-account .metric > b { font-size: 14px; }
 .ws.phone .book-bar { overflow-x: auto; }
 .ws.phone .book-tabs { overflow: visible; }
 .ws.phone .book .tab-body { overflow: auto; -webkit-overflow-scrolling: touch; }

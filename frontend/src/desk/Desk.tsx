@@ -934,6 +934,17 @@ export function Desk(props: { popout?: string }) {
             })}
           </div>
 
+          {phone ? (
+            // The app bar's account metrics do not fit a phone; the Book tab carries them instead.
+            <div className="phone-account" aria-label="Account summary">
+              <Metric label="Net liq" value={money(account.netLiq)} />
+              <Metric label="Day P&L" value={money(account.dayPnl)} extra={`${signed(account.dayR)}R`} tone={tone(account.dayPnl)} />
+              <Metric label="Unrealized" value={money(account.unrealized)} tone={tone(account.unrealized)} />
+              <Metric label="Realized" value={money(account.realized)} tone={tone(account.realized)} />
+              <Metric label="Buying power" value={money(account.buyingPower)} />
+              <Metric label="Cash" value={money(account.cash)} />
+            </div>
+          ) : null}
           {dockOpen ? (
             <>
               <Splitter

@@ -423,6 +423,8 @@ Settings are saved on the server, so they follow you to any browser. Settings sh
 
 Under 800 px wide (or 500 px tall sideways) the desk switches to a phone layout: slim top bar (mode, symbol, price, change, status, settings), one full-screen tab at a time, and a bottom tab bar (chart, trade, book, lists).
 
+- **Account summary** at the top of the Book tab: net liq, day P&L and R, unrealized, realized, buying power, cash.
+- Dialogs (Settings, hotkeys, Close all) keep their title bar and buttons on screen; only the middle scrolls.
 - Book tables scroll sideways with the symbol column pinned.
 - Close all needs the typed confirm on the phone too.
 - Inputs are 16 px so iOS does not zoom; safe-area insets for the notch and home bar.
