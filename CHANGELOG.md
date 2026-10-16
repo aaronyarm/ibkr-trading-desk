@@ -9,7 +9,7 @@ Sections: **Added** (new features), **Changed** (behaviour changes), **Fixed** (
 ## 2026-10-16 — Live trading, IBKR API audit, safety hardening
 
 ### Added
-- **Bought date on positions.** New Bought column (for example "Oct 14") next to Day. From the desk's own fills; a position bought outside the desk shows the day the desk first saw it. ([bought-col])
+- **Bought date on positions.** New Bought column (for example "Oct 14") next to Day. From the desk's own fills; a position bought outside the desk shows the day the desk first saw it. ([a6f90a6])
 - **Phone account summary.** The Book tab on a phone shows net liq, day P&L (and R), unrealized, realized, buying power and cash, which the app bar has no room for. ([5063976])
 - **Pre/Post price on daily charts.** On D, W and M charts, outside 9:30–16:00 New York, the latest trade shows as a dotted orange line labelled Pre or Post on the price axis, like TradingView. ([8063b55])
 - **Close all needs typing.** The Close all button and Ctrl+Q open a dialog; the order goes only after you type `Close all`. The server refuses a Close all without that confirm, so no key, custom button or alert can fire it alone. ([d48e038])
@@ -139,6 +139,7 @@ Sections: **Added** (new features), **Changed** (behaviour changes), **Fixed** (
 
 ---
 
+[a6f90a6]: https://github.com/aaronyarm/trading-tool-v2/commit/a6f90a6
 [5063976]: https://github.com/aaronyarm/trading-tool-v2/commit/5063976
 [8063b55]: https://github.com/aaronyarm/trading-tool-v2/commit/8063b55
 [d48e038]: https://github.com/aaronyarm/trading-tool-v2/commit/d48e038
