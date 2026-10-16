@@ -73,6 +73,26 @@ def test_reconnect_refuses_a_login_that_is_not_paper(monkeypatch, accounts):
     assert "not a paper account" in broker.book.note
 
 
+def test_reconnect_retries_when_the_gateway_takes_the_socket_but_never_answers(monkeypatch):
+    """The nightly Gateway restart: the first attempt hangs mid-sync, the next one works."""
+    monkeypatch.setattr(ib_client, "reconnect_delay", lambda attempt: 0)
+    monkeypatch.setattr(ib_client, "RESUME_SECONDS", 0.05)
+    broker = _dropped_broker(["DU1"])
+    calls = []
+
+    async def resume(host, port, client_id):
+        calls.append(1)
+        await broker.ib.connectAsync()
+        if len(calls) == 1:
+            await asyncio.sleep(3600)
+
+    broker._resume = resume
+    _run(broker._reconnect())
+    assert len(calls) == 2
+    assert broker.book.note == "Paper"
+    assert broker._reconnecting is False
+
+
 class _CancelIB:
     """One resting 100-share stop. on_cancel decides what IB does with the cancel."""
 

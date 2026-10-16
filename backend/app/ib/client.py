@@ -19,6 +19,8 @@ from app.ib.session import assert_local_paper, reconnect_delay
 from app.store import Store
 
 log = logging.getLogger("desk")
+# Longest one reconnect attempt (connect, sync, streams) may take before it is dropped and retried.
+RESUME_SECONDS = 60
 DONE = {"Filled", "Cancelled", "ApiCancelled", "Inactive"}
 MAX_QUOTES = 40
 # IB codes that are status notes, not failures.
@@ -1080,6 +1082,11 @@ class IbBroker:
         if self.want and not self._reconnecting:
             asyncio.get_running_loop().create_task(self._reconnect())
 
+    async def _resume(self, host: str, port: int, client_id: int) -> None:
+        await self.ib.connectAsync(host, port, clientId=client_id, timeout=8)
+        await self.sync()
+        await self.open_streams()
+
     async def _reconnect(self) -> None:
         self._reconnecting = True
         host, port, client_id = self._endpoint
@@ -1090,9 +1097,9 @@ class IbBroker:
                 if not self.want:
                     return
                 try:
-                    await self.ib.connectAsync(host, port, clientId=client_id, timeout=8)
-                    await self.sync()
-                    await self.open_streams()
+                    # A Gateway that is still logging in can take the socket and then never answer
+                    # (account summary has no timeout of its own). Bound the whole attempt and retry.
+                    await asyncio.wait_for(self._resume(host, port, client_id), RESUME_SECONDS)
                     self.book.note = "Paper"
                     self._emit("connect", "", "", status=f"Reconnected after {self._attempt} tries")
                     if self.on_resync is not None:
@@ -1112,7 +1119,7 @@ class IbBroker:
                     self.on_change()
                     return
                 except Exception as exc:
-                    log.warning("reconnect attempt %s failed: %s", self._attempt, exc)
+                    log.warning("reconnect attempt %s failed: %s", self._attempt, repr(exc) if isinstance(exc, TimeoutError) else exc)
                     if self.ib.isConnected():
                         self.ib.disconnect()
         finally:
