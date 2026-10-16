@@ -42,8 +42,17 @@ class Article:
 
     def full(self) -> dict:
         data = asdict(self)
+        data["url"] = _web_url(data["url"])
         data["tickers"] = [item for item in self.tickers.split(",") if item]
         return data
+
+
+def _web_url(url: str) -> str:
+    """Only ordinary web links. Anything else is dropped before it can reach the page."""
+    text = str(url or "").strip()
+    if text.lower().startswith(("https://", "http://")):
+        return text
+    return ""
 
 
 def api_key() -> str:
@@ -72,7 +81,7 @@ def parse_article(row: dict, symbol: str) -> Article | None:
         time=int(stamp.timestamp()),
         title=str(row.get("title") or "").strip(),
         publisher=str((row.get("publisher") or {}).get("name") or ""),
-        url=str(row.get("article_url") or ""),
+        url=_web_url(row.get("article_url") or ""),
         sentiment=sentiment if sentiment in {"positive", "negative", "neutral"} else None,
         reason=str(insight.get("sentiment_reasoning") or ""),
         tickers=",".join(row.get("tickers") or []),

@@ -143,22 +143,24 @@ class Desk:
                     # Demo fills happen inside apply, so the send is logged first.
                     self.audit.log("sent", self.mode, broker.book.symbol, str(msg.get("id", "")), "; ".join(lines), lines=lines)
                     broker.apply(plan, str(msg.get("id", "")))
-        if outbound is not None:
-            try:
-                if isinstance(outbound, tuple):
-                    ib.send_cancel(outbound[1])
-                else:
-                    await ib.send(outbound)
-            except DeskError:
-                raise
-            except Exception as exc:
-                raise DeskError(f"The order did not reach IB. {exc}") from exc
-            elapsed = int((time.perf_counter() - started) * 1_000_000)
-            # Paper: logged only once IB took it, with the time from request to the socket write.
-            sent = [f"Cancel {outbound[1]}"] if isinstance(outbound, tuple) else describe_plan(ib.book, outbound)["lines"]
-            self.audit.log("sent", "paper", ib.book.symbol, str(msg.get("id", "")), "; ".join(sent), lines=sent, latency_us=elapsed)
-        else:
-            elapsed = int((time.perf_counter() - started) * 1_000_000)
+            # Send before releasing the lock. A cancel confirm waits on IB, and the phone
+            # and the PC must not size a second order off the same long during that wait.
+            if outbound is not None:
+                try:
+                    if isinstance(outbound, tuple):
+                        ib.send_cancel(outbound[1])
+                    else:
+                        await ib.send(outbound)
+                except DeskError:
+                    raise
+                except Exception as exc:
+                    raise DeskError(f"The order did not reach IB. {exc}") from exc
+                elapsed = int((time.perf_counter() - started) * 1_000_000)
+                # Paper: logged only once IB took it, with the time from request to the socket write.
+                sent = [f"Cancel {outbound[1]}"] if isinstance(outbound, tuple) else describe_plan(ib.book, outbound)["lines"]
+                self.audit.log("sent", "paper", ib.book.symbol, str(msg.get("id", "")), "; ".join(sent), lines=sent, latency_us=elapsed)
+            else:
+                elapsed = int((time.perf_counter() - started) * 1_000_000)
         log.info("order %s %dus", msg.get("action") or msg.get("type"), elapsed)
         # The ack goes out now; the book follows on the next push.
         self._on_ib()
@@ -307,7 +309,7 @@ class Desk:
             for symbol, trail in self.trails.items():
                 position = book.positions.get(symbol)
                 quote = book.quotes.get(symbol)
-                if position is None or quote is None or quote.last <= 0:
+                if position is None or position.qty <= 0 or quote is None or quote.last <= 0:
                     continue
                 level = trail_level(trail, book.daily.get(symbol, []), quote.last, quote.high)
                 stop = _primary_stop(book, symbol)
@@ -342,8 +344,8 @@ class Desk:
                 else:
                     broker.apply(plan, f"trail-{symbol}-{int(time.time())}")
             ib = self.ib if self.mode == "paper" else None
-        for plan in moves:
-            await ib.send(plan)
+            for plan in moves:
+                await ib.send(plan)
         if changed:
             await self.push_book()
 

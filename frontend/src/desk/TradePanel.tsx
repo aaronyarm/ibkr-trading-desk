@@ -171,7 +171,9 @@ export function TradePanel(props: Props) {
         <section className="pos-summary" aria-label={`${props.symbol} position`}>
           <div className="pos-title">
             <strong>{props.symbol}</strong>
-            <span className={flat ? "pill" : "pill long"}>{flat ? "Flat" : `Long ${position.qty.toLocaleString("en-US")}`}</span>
+            <span className={flat ? "pill" : position.qty < 0 ? "pill warn" : "pill long"}>
+              {flat ? "Flat" : position.qty < 0 ? `Short ${Math.abs(position.qty).toLocaleString("en-US")}` : `Long ${position.qty.toLocaleString("en-US")}`}
+            </span>
             {flags}
             {position ? (
               position.stop == null ? (
