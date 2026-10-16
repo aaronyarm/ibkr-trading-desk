@@ -278,11 +278,19 @@ export function Desk(props: { popout?: string }) {
       notify("Drag the stop on the chart. Esc drops it.");
       return;
     }
+    if (!state?.settings.confirmOrders || IMMEDIATE.has(action)) closePreview();
     place(orderFor(action), action);
+  }
+
+  function closePreview() {
+    previewKey.current = "";
+    setPreview(null);
   }
 
   function hover(action: string | null) {
     if (confirm) return;
+    // A tap fires hover and focus but never the leave, so touch screens get no hover preview.
+    if (action && (phone || !canHover())) return;
     if (!action || ARM.has(action)) {
       previewKey.current = "";
       setPreview(null);
@@ -501,7 +509,7 @@ export function Desk(props: { popout?: string }) {
 
   const previewCard =
     confirm || preview ? (
-      <PreviewCard preview={preview} confirming={Boolean(confirm)} label={confirm?.label ?? preview?.action ?? ""} onSend={sendConfirm} onDrop={dropConfirm} />
+      <PreviewCard preview={preview} confirming={Boolean(confirm)} label={confirm?.label ?? preview?.action ?? ""} onSend={sendConfirm} onDrop={dropConfirm} onClose={closePreview} />
     ) : null;
 
   function chartView(pane: Pane, fitKey: string, maximized: boolean) {
@@ -1100,6 +1108,7 @@ function PreviewCard(props: {
   label: string;
   onSend: () => void;
   onDrop: () => void;
+  onClose: () => void;
 }) {
   const p = props.preview;
   const failed = p && !p.ok;
@@ -1107,7 +1116,14 @@ function PreviewCard(props: {
     <div className={`preview ${props.confirming ? "confirm" : ""} ${failed ? "error" : ""}`} role={props.confirming ? "alertdialog" : "status"}>
       <div className="section-head" style={{ margin: 0 }}>
         <span className="label">{props.confirming ? "Confirm order" : "Preview"}</span>
-        <span className="faint" style={{ fontSize: 11 }}>{props.label.replace(/_/g, " ")}</span>
+        <span className="preview-tag">
+          <span className="faint" style={{ fontSize: 11 }}>{props.label.replace(/_/g, " ")}</span>
+          {props.confirming ? null : (
+            <button className="x" onClick={props.onClose} aria-label="Close the preview" title="Close">
+              ✕
+            </button>
+          )}
+        </span>
       </div>
       {!p ? <p className="quiet">Planning…</p> : null}
       {failed ? <p className="quiet" style={{ color: "var(--down)" }}>{p.message}</p> : null}
@@ -1209,4 +1225,12 @@ function Icon(props: { path: string }) {
       <path d={props.path} />
     </svg>
   );
+}
+
+function canHover(): boolean {
+  try {
+    return window.matchMedia("(hover: hover)").matches;
+  } catch {
+    return true;
+  }
 }

@@ -540,3 +540,6 @@ a.btn { text-decoration: none; color: inherit; }
    light text on the default white. Give options the dark panel colours. */
 select option, select optgroup { background-color: var(--raised); color: var(--text); }
 .vol-ma-key { display: inline-block; width: 10px; height: 2px; margin-right: 2px; vertical-align: middle; background: #f2d24b; }
+.preview-tag { display: inline-flex; align-items: center; gap: 8px; }
+.preview-tag .x { border: 0; background: transparent; color: var(--faint); min-width: 28px; min-height: 28px; padding: 0; cursor: pointer; }
+.preview-tag .x:hover { color: var(--text); }
