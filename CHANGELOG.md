@@ -9,7 +9,7 @@ Sections: **Added** (new features), **Changed** (behaviour changes), **Fixed** (
 ## 2026-10-16 — Live trading, IBKR API audit, safety hardening
 
 ### Added
-- **Phone account summary.** The Book tab on a phone shows net liq, day P&L (and R), unrealized, realized, buying power and cash, which the app bar has no room for. ([phone-ui])
+- **Phone account summary.** The Book tab on a phone shows net liq, day P&L (and R), unrealized, realized, buying power and cash, which the app bar has no room for. ([5063976])
 - **Pre/Post price on daily charts.** On D, W and M charts, outside 9:30–16:00 New York, the latest trade shows as a dotted orange line labelled Pre or Post on the price axis, like TradingView. ([8063b55])
 - **Close all needs typing.** The Close all button and Ctrl+Q open a dialog; the order goes only after you type `Close all`. The server refuses a Close all without that confirm, so no key, custom button or alert can fire it alone. ([d48e038])
 - **Kill switch: cancel all orders except stops.** New hotkey action (Exit group, no default key): cancels every buy and sell limit on every symbol and leaves protective sell stops working. ([fc62c1b])
@@ -50,7 +50,7 @@ Sections: **Added** (new features), **Changed** (behaviour changes), **Fixed** (
 - **Order-safety gaps that could leave or hide a short.** ([8873a51], PR #3)
 
 ### Fixed
-- **Settings could not be closed on the phone.** Dialogs now keep their title bar (with ✕) and their Save / Cancel buttons fixed on screen, clear of the iPhone status bar and home indicator; only the middle scrolls. ([phone-ui])
+- **Settings could not be closed on the phone.** Dialogs now keep their title bar (with ✕) and their Save / Cancel buttons fixed on screen, clear of the iPhone status bar and home indicator; only the middle scrolls. ([5063976])
 - **Bracket trim cut too deep.** The first trim cut an add's stop down to the fill, leaving the shares held before the add unprotected. Now it subtracts only the unfilled shares. ([c4fd4a0])
 - **Reconnect after the nightly Gateway restart.** The reconnect could take the socket while Gateway was still logging in and wait forever; each attempt is now bounded to 60 s and retried. ([378a789]) The drop handler starts the reconnect before any cleanup, and the 5 s watch loop restarts one if none is running. ([5efeb6a]) A missing audit message on connect/disconnect events crashed the reconnect. ([2e099dd])
 - **Kill switch on restart.** Positions without a price counted at 0, so the day looked like −11R and the switch locked on every restart. It now waits for a priced book and remembers the lock per mode and day. ([fd4a31b])
@@ -138,6 +138,7 @@ Sections: **Added** (new features), **Changed** (behaviour changes), **Fixed** (
 
 ---
 
+[5063976]: https://github.com/aaronyarm/trading-tool-v2/commit/5063976
 [8063b55]: https://github.com/aaronyarm/trading-tool-v2/commit/8063b55
 [d48e038]: https://github.com/aaronyarm/trading-tool-v2/commit/d48e038
 [fc62c1b]: https://github.com/aaronyarm/trading-tool-v2/commit/fc62c1b
