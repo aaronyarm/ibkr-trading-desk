@@ -606,3 +606,28 @@ def test_switch_to_delayed_reopens_only_the_streams_with_no_price(monkeypatch):
 class _Handlers:
     def __isub__(self, handler):
         return self
+
+
+def test_sync_reloads_todays_fills_with_their_pnl():
+    import asyncio
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+
+    from app.ib.client import IbBroker
+    from app.store import Store
+
+    def ib_fill(exec_id, side, qty, price, pnl, minute):
+        return SimpleNamespace(
+            contract=SimpleNamespace(symbol="TSLA", secType="STK"),
+            execution=SimpleNamespace(execId=exec_id, side="BOT" if side == "BUY" else "SLD", shares=qty, price=price, acctNumber="U1"),
+            commissionReport=SimpleNamespace(realizedPNL=pnl),
+            time=datetime(2026, 10, 16, 14, minute, tzinfo=timezone.utc),
+        )
+
+    rows = [ib_fill("a", "BUY", 1, 360.0, 1.7976931348623157e308, 0), ib_fill("b", "SELL", 1, 366.0, 5.0, 30)]
+    broker = IbBroker(Store(), lambda: None)
+    broker.ib = SimpleNamespace(fills=lambda: rows)
+    broker.book.account_id = "U1"
+    broker._load_fills()
+    assert [(f.side, f.pnl) for f in broker.book.fills] == [("SELL", 5.0), ("BUY", None)]
+    assert broker.book.fills[0].time == "10:30:00"

@@ -10,7 +10,7 @@ import time
 from collections import deque
 from datetime import date, datetime, timezone
 
-from app.bars import Bar, daily_stats, ib_history_params, ny_today, opening_range, premarket_range, to_12h
+from app.bars import NY, Bar, daily_stats, ib_history_params, ny_today, opening_range, premarket_range, to_12h
 from app.book import STOP_TYPES, WORKING, Book, Fill, Order, Pane, Position, Quote, load_settings, public_state, retire
 from app.errors import DeskError
 from app.health import in_regular_session
@@ -271,6 +271,7 @@ class IbBroker:
         self.book.positions.clear()
         for position in self.ib.positions():
             self._take_position(position)
+        self._load_fills()
         self.book.orders = []
         for trade in self.ib.openTrades():
             self._take_trade(trade)
@@ -1031,7 +1032,7 @@ class IbBroker:
         self.book.fills.insert(
             0,
             Fill(
-                datetime.now().strftime("%H:%M:%S"),
+                datetime.now(NY).strftime("%H:%M:%S"),
                 trade.contract.symbol,
                 trade.order.action,
                 int(float(execution.shares)),
@@ -1053,6 +1054,36 @@ class IbBroker:
         )
         self._take_trade(trade)
         self.on_change()
+
+    def _load_fills(self) -> None:
+        """Today's executions from IB, newest first, so the Fills tab and its P/L survive a desk restart."""
+        try:
+            rows = list(self.ib.fills())
+        except Exception as exc:
+            log.warning("loading fills failed: %s", exc)
+            return
+        fills = []
+        for row in rows:
+            execution = row.execution
+            if getattr(row.contract, "secType", "STK") != "STK":
+                continue
+            account = getattr(execution, "acctNumber", "")
+            if self.book.account_id and account and account != self.book.account_id:
+                continue
+            stamp = getattr(row, "time", None)
+            when = stamp.astimezone(NY) if isinstance(stamp, datetime) else datetime.now(NY)
+            pnl = _num(getattr(getattr(row, "commissionReport", None), "realizedPNL", None))
+            fills.append((when, Fill(
+                when.strftime("%H:%M:%S"),
+                row.contract.symbol,
+                "BUY" if execution.side == "BOT" else "SELL",
+                int(float(execution.shares)),
+                float(execution.price),
+                exec_id=getattr(execution, "execId", "") or "",
+                pnl=pnl if pnl else None,
+            )))
+        fills.sort(key=lambda item: item[0], reverse=True)
+        self.book.fills = [fill for _when, fill in fills][:40]
 
     def _since_placed(self, order_id: int) -> float | None:
         placed = self._placed_at.get(order_id)

@@ -122,7 +122,7 @@ SQLite in WAL mode with `synchronous=normal`, at `backend/data/desk.sqlite`.
 
 ## Tests
 
-`backend/tests`, run with `pytest` (234 tests). The suite runs on every deploy before the desk restarts; a failure stops the deploy before the restart. `tests/conftest.py` points `DESK_DB` at a fresh temporary database, so no test touches the live data.
+`backend/tests`, run with `pytest` (235 tests). The suite runs on every deploy before the desk restarts; a failure stops the deploy before the restart. `tests/conftest.py` points `DESK_DB` at a fresh temporary database, so no test touches the live data.
 
 | File | Covers |
 |---|---|
