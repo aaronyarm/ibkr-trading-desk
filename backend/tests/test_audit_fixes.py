@@ -631,3 +631,23 @@ def test_sync_reloads_todays_fills_with_their_pnl():
     broker._load_fills()
     assert [(f.side, f.pnl) for f in broker.book.fills] == [("SELL", 5.0), ("BUY", None)]
     assert broker.book.fills[0].time == "10:30:00"
+
+
+def test_positions_carry_their_trading_currency():
+    from types import SimpleNamespace
+
+    from app.book import Quote, public_state
+    from app.ib.client import IbBroker
+    from app.store import Store
+
+    broker = IbBroker(Store(), lambda: None)
+    broker.book.account_id = "U1"
+    for symbol, currency in (("VWRP", "GBP"), ("KO", "USD")):
+        broker._take_position(SimpleNamespace(
+            contract=SimpleNamespace(symbol=symbol, secType="STK", conId=0, currency=currency),
+            account="U1", position=10, avgCost=100.0,
+        ))
+        broker.book.quotes[symbol] = Quote(100, 100.1, 100.05, 99, 101, 98, 1000)
+    rows = {row["symbol"]: row for row in public_state(broker.book, "live", True, "")["positions"]}
+    assert rows["VWRP"]["currency"] == "GBP"
+    assert rows["KO"]["currency"] == "USD"

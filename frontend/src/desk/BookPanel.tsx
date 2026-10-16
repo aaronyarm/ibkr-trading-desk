@@ -157,6 +157,11 @@ function Positions(props: { rows: Position[]; active: string; open: Map<string, 
               <tr key={row.symbol} className={row.symbol === props.active ? "active" : ""} onClick={() => props.onSymbol(row.symbol)}>
                 <td>
                   {row.symbol}
+                  {row.currency && row.currency !== "USD" ? (
+                    <span className="ccy" title={`Trades in ${row.currency}. Its prices and P&L are in ${row.currency}, not dollars.`}>
+                      {row.currency}
+                    </span>
+                  ) : null}
                   <OpenMark count={props.open.get(row.symbol)} />
                 </td>
                 <td title={row.openedDay ?? undefined}>{boughtLabel(row.openedDay)}</td>

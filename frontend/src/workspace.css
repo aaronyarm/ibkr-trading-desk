@@ -550,3 +550,9 @@
 .preview.live.confirm { border-color: var(--down); box-shadow: 0 0 0 3px var(--down-soft); }
 .preview.live.confirm .label { color: var(--down); }
 .live-note { margin: 0 0 10px; padding: 8px 10px; border: 1px solid var(--down); border-radius: 6px; color: var(--down); font-size: 12px; line-height: 1.45; }
+
+/* Currency tag on a non-USD holding: its prices and P&L are not in dollars. */
+.ccy {
+  margin-left: 5px; padding: 0 4px; border-radius: 3px; font-size: 9.5px; font-weight: 600; letter-spacing: 0.04em;
+  color: var(--stop); border: 1px solid currentColor; vertical-align: 1px;
+}

@@ -49,6 +49,8 @@ class Position:
     symbol: str
     qty: int
     avg: float
+    # The currency the holding trades in. Prices and P&L for it are in this currency, not dollars.
+    currency: str = "USD"
 
 
 @dataclass
@@ -963,6 +965,7 @@ def _position_dict(book: Book, position: Position, last: float, stop: Order | No
     risk = None if stop is None or stop.stop_price is None else max(0, last - stop.stop_price) * position.qty
     return {
         "symbol": position.symbol,
+        "currency": position.currency,
         "qty": position.qty,
         "avgCost": round(position.avg, 4),
         "last": last,

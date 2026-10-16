@@ -879,7 +879,8 @@ class IbBroker:
             # IB's own contract for the holding: a London-listed ETF is not a SMART/USD stock.
             self._position_conids[contract.symbol] = con_id
             self._contracts.pop(contract.symbol, None)
-        self.book.positions[contract.symbol] = Position(contract.symbol, qty, float(position.avgCost))
+        currency = str(getattr(contract, "currency", "") or "USD").upper()
+        self.book.positions[contract.symbol] = Position(contract.symbol, qty, float(position.avgCost), currency)
         self.ensure_quote(contract.symbol)
 
     def _take_trade(self, trade) -> None:

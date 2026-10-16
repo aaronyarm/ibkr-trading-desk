@@ -47,6 +47,8 @@ export type ChartMark = { t: number; kind: "fill" | "stop"; side?: string; qty?:
 
 export type Position = {
   symbol: string;
+  // Trading currency. Prices and P&L for a non-USD holding are in this currency.
+  currency?: string;
   qty: number;
   avgCost: number;
   last: number;
