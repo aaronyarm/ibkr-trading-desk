@@ -33,6 +33,8 @@ REVIVE_SECONDS = 30
 # How long a replacement sell waits for IB to confirm the old orders are cancelled.
 # Usually far less; past this the sell is refused, never sent on hope.
 CANCEL_WAIT_SECONDS = 2.0
+# How long a sell waits for IB's own position count before it falls back to the last one streamed.
+POSITIONS_WAIT_SECONDS = 1.5
 
 
 def _num(value, fallback=None):
@@ -572,6 +574,7 @@ class IbBroker:
             self.ready = False
             raise DeskError("Orders are off until the book syncs")
         sells = any(intent.side == "SELL" and intent.order_type != "STP" for intent in plan.intents)
+        waited = False
         if plan.cancel in {"all", "symbol"}:
             symbol = None
             if plan.cancel == "symbol":
@@ -581,7 +584,11 @@ class IbBroker:
             # A new stop waits too: the old stop can fill while its cancel is still in flight.
             if trades and (sells or plan.wait_cancel or plan.intents):
                 await self._confirm_cancelled(trades, True)
-                self._check_held(plan)
+                waited = True
+        if waited or sells:
+            # The streamed long can trail a fill by a moment; ask IB for its count right before checking.
+            await self._fresh_positions()
+            self._check_held(plan)
         for change in plan.modifies:
             self._modify(change)
         parent = 0
@@ -714,6 +721,44 @@ class IbBroker:
                 raise DeskError(
                     f"{symbol}: the long is now {held} shares, so the {qty}-share sell was not sent."
                 )
+
+    async def _fresh_positions(self) -> None:
+        """Replace the stock positions with IB's current list. On a timeout the streamed ones stay."""
+        try:
+            rows = await asyncio.wait_for(self.ib.reqPositionsAsync(), POSITIONS_WAIT_SECONDS)
+        except Exception as exc:
+            log.warning("position refresh failed, using the streamed positions: %s", exc)
+            return
+        seen = set()
+        for row in rows:
+            if row.contract.secType != "STK":
+                continue
+            if self.book.account_id and row.account != self.book.account_id:
+                continue
+            seen.add(row.contract.symbol)
+            self._take_position(row)
+        for symbol in [symbol for symbol in self.book.positions if symbol not in seen]:
+            del self.book.positions[symbol]
+
+    def _trim_children(self, parent) -> None:
+        """A buy that stopped part-filled leaves its attached exits sized for the whole order.
+        Cut them to the shares actually bought, so a stop can never sell more than is held."""
+        filled = int(_filled(parent))
+        total = int(float(parent.order.totalQuantity))
+        if filled <= 0 or filled >= total:
+            return
+        parent_id = int(parent.order.orderId)
+        for child in list(self._trades.values()):
+            if int(getattr(child.order, "parentId", 0) or 0) != parent_id:
+                continue
+            status = child.orderStatus.status
+            if status not in WORKING or status == "PendingCancel" or int(float(child.order.totalQuantity)) <= filled:
+                continue
+            child.order.totalQuantity = filled
+            self.ib.placeOrder(child.contract, child.order)
+            self._sent_at[int(child.order.orderId)] = time.perf_counter()
+            log.warning("trimmed order %s to %s shares after a part-filled buy", child.order.orderId, filled)
+            self.book.note = f"{child.contract.symbol}: buy part-filled, exit cut to {filled} shares"
 
     async def _wait_cancelled(self, trades: list, timeout: float) -> bool:
         """True once every trade is done. IB updates each trade's status in place."""
@@ -884,6 +929,11 @@ class IbBroker:
         self._take_trade(trade)
         order_id = int(trade.order.orderId)
         status = trade.orderStatus.status or ""
+        if status in DONE and trade.order.action == "BUY":
+            try:
+                self._trim_children(trade)
+            except Exception:
+                log.exception("trimming the exits of order %s failed", order_id)
         ack = None
         sent = self._sent_at.get(order_id)
         if sent is not None and status in {"PreSubmitted", "Submitted", "Filled", "Cancelled", "Inactive"}:

@@ -60,6 +60,8 @@ EP_ORH_KEY = "ep_orh_alerts"
 LOCK_DAY_KEY = "kill_switch_day"
 # Modes that trade through IB. Anything else (demo, down) uses the made-up book.
 BROKER_MODES = frozenset({"paper", "live"})
+# An identical buy inside this many seconds is taken as a double press and refused.
+REPEAT_SECONDS = 2.0
 TELEGRAM_OFF_KEY = "telegram_off"
 # How long an alert's action waits for the trader's OK.
 ACTION_WAIT = 120
@@ -129,6 +131,7 @@ class Desk:
         self._connect_task: asyncio.Task | None = None
         self.lock = asyncio.Lock()
         self.seen: OrderedDict[str, None] = OrderedDict()
+        self._last_buy: tuple[str, float] = ("", 0.0)
         self.sockets: set = set()
         self._push_task: asyncio.Task | None = None
         self.trails: dict[str, Trail] = {
@@ -186,6 +189,7 @@ class Desk:
             paper = self.mode in BROKER_MODES  # an IB link, paper or live; the rest is the demo book
             ib = self.ib if paper else None
             kind = msg.get("type")
+            buy_key = ""
             if kind == "cancel":
                 order_id = _required(msg, "orderId")
                 if paper:
@@ -205,6 +209,7 @@ class Desk:
                 self._enforce_guard(plan)
                 self._enforce_health(plan)
                 self._enforce_live(broker.book, plan, msg)
+                buy_key = self._enforce_repeat(plan)
                 lines = describe_plan(broker.book, plan)["lines"]
                 if paper:
                     outbound = plan
@@ -232,6 +237,8 @@ class Desk:
                 self._forget_marks(ib.book.symbol)
             else:
                 elapsed = int((time.perf_counter() - started) * 1_000_000)
+            if buy_key:
+                self._last_buy = (buy_key, time.monotonic())
         log.info("order %s %dus", msg.get("action") or msg.get("type"), elapsed)
         # The ack goes out now; the book follows on the next push.
         self._on_ib()
@@ -861,6 +868,20 @@ class Desk:
                 raise DeskError(f"{intent.qty} shares is over the live cap of {book.max_shares}")
             if dollars > book.max_notional:
                 raise DeskError(f"${dollars:,.0f} is over the live cap of ${book.max_notional:,.0f} per order")
+
+    def _enforce_repeat(self, plan: Plan) -> str:
+        """Refuse a buy identical to one that went out a moment ago: a double press, not a second entry.
+
+        Returns the buy's key, recorded only once the send succeeds, so a failed send never blocks a retry.
+        """
+        buys = [(intent.symbol, intent.qty, intent.order_type) for intent in plan.intents if intent.side == "BUY" and intent.qty >= 1]
+        if not buys:
+            return ""
+        key = repr(buys)
+        last_key, last_at = self._last_buy
+        if key == last_key and time.monotonic() - last_at < REPEAT_SECONDS:
+            raise DeskError("The same buy went out a moment ago, so this one was not sent. To add a second, press again after 2 seconds.")
+        return key
 
     def _enforce_guard(self, plan: Plan) -> None:
         """Exits always pass. Anything that buys waits for tomorrow once a limit is hit."""
