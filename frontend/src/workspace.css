@@ -532,4 +532,4 @@
   top: auto; bottom: calc(env(safe-area-inset-bottom) + 56px);
   left: 12px; right: 12px; transform: none; justify-items: center;
 }
-.ws.phone .toast { min-width: 0; width: 100%; max-width: 420px; }
+.ws.phone .toast { pointer-events: none; min-width: 0; width: 100%; max-width: 420px; }
