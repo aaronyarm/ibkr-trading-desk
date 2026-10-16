@@ -92,3 +92,132 @@ def test_trail_raises_every_stop_on_the_symbol(monkeypatch):
     asyncio.run(desk.trail_once())
     moved = sorted((m.order_id, m.stop_price) for plan in sent for m in plan.modifies)
     assert moved == [("1", 18.0), ("2", 18.0), ("3", 18.0)]
+
+
+# Fix 4: entries need live, fresh quotes in every session, not only 9:30-16:00.
+
+
+def test_entry_check_blocks_delayed_frozen_and_stale_quotes():
+    from datetime import datetime
+
+    from app.bars import NY
+    from app.health import entry_check, extended_hours
+
+    premarket = datetime(2026, 10, 16, 8, 0, tzinfo=NY)
+    night = datetime(2026, 10, 16, 21, 0, tzinfo=NY)
+    assert extended_hours(premarket) and not extended_hours(night)
+    assert entry_check(1, 2.0, 15, extended_hours(premarket)) == ""
+    assert "delayed" in entry_check(3, 1.0, 15, True)
+    assert "frozen" in entry_check(2, 1.0, 15, True)
+    assert "20 s old" in entry_check(1, 20.0, 15, True)
+    assert "no quote" in entry_check(1, None, 15, True)
+    # Outside 4:00-20:00 nothing trades, so age is not judged; delayed still is.
+    assert entry_check(1, 500.0, 15, extended_hours(night)) == ""
+    assert "delayed" in entry_check(3, 1.0, 15, False)
+
+
+def _health_desk(monkeypatch, data_type=1, age=1.0):
+    from app.book import Book
+    from app.desk import Desk
+
+    desk = Desk()
+    book = Book(symbol="RKLB")
+    desk.ib = type("IB", (), {"book": book, "data_type": {"RKLB": data_type}, "quote_age": lambda self, s: age})()
+    desk.mode = "paper"
+    monkeypatch.setattr(desk, "health", lambda: {"ok": True, "reason": ""})
+    monkeypatch.setattr("app.desk.extended_hours", lambda now=None: True)
+    return desk
+
+
+def _buy_plan():
+    from app.hotkeys import Intent, Plan
+
+    return Plan(intents=[Intent("RKLB", "BUY", 10, "LMT", limit_price=18.4)])
+
+
+def _sell_plan():
+    from app.hotkeys import Intent, Plan
+
+    return Plan(intents=[Intent("RKLB", "SELL", 10, "LMT", limit_price=18.3)])
+
+
+def test_delayed_quotes_block_entries_but_never_exits(monkeypatch):
+    from app.errors import DeskError
+
+    desk = _health_desk(monkeypatch, data_type=3)
+    with pytest.raises(DeskError, match="delayed"):
+        desk._enforce_health(_buy_plan())
+    desk._enforce_health(_sell_plan())
+
+
+def test_stale_premarket_quote_blocks_an_entry_at_the_set_age(monkeypatch):
+    from app.errors import DeskError
+
+    desk = _health_desk(monkeypatch, age=8.0)
+    desk._enforce_health(_buy_plan())
+    desk.store.set_setting("stale_seconds", "5")
+    with pytest.raises(DeskError, match="8 s old"):
+        desk._enforce_health(_buy_plan())
+
+
+# Fix 7: the double-press window is a setting; 0 turns it off.
+
+
+def test_double_press_window_follows_the_setting():
+    import time
+
+    from app.desk import Desk
+    from app.errors import DeskError
+
+    desk = Desk()
+    plan = _buy_plan()
+    desk._last_buy = (desk._enforce_repeat(plan), time.monotonic() - 3)
+    desk._enforce_repeat(plan)  # 3 s ago passes the 2 s default
+    desk.store.set_setting("repeat_seconds", "5")
+    with pytest.raises(DeskError, match="moment ago"):
+        desk._enforce_repeat(plan)
+    desk.store.set_setting("repeat_seconds", "0")
+    desk._last_buy = (desk._last_buy[0], time.monotonic())
+    desk._enforce_repeat(plan)
+
+
+def test_new_settings_are_editable_and_checked():
+    import asyncio
+
+    from app.desk import Desk
+    from app.errors import DeskError
+
+    desk = Desk()
+    asyncio.run(desk.update_settings({"staleSeconds": 5, "repeatSeconds": 1}))
+    assert desk.state()["settings"]["staleSeconds"] == 5
+    assert desk.state()["settings"]["repeatSeconds"] == 1
+    with pytest.raises(DeskError):
+        asyncio.run(desk.update_settings({"staleSeconds": 0}))
+
+
+def test_ib_records_each_symbols_data_type_and_asks_for_live():
+    from types import SimpleNamespace
+
+    from app.ib.client import IbBroker
+    from app.store import Store
+
+    broker = IbBroker(Store(), lambda: None)
+    asked = []
+    broker.ib = SimpleNamespace(reqMarketDataType=asked.append)
+    broker._backfill = lambda symbol: None
+    nan = float("nan")
+    ticker = SimpleNamespace(last=18.4, bid=18.39, ask=18.41, close=18.0, high=19.0, low=17.5, volume=1000,
+                             open=18.1, halted=nan, marketDataType=3, marketPrice=lambda: 18.4)
+    broker._on_ticker("RKLB", ticker)
+    assert broker.data_type["RKLB"] == 3
+
+    async def nothing(*args, **kwargs):
+        return None
+
+    import asyncio
+
+    broker.resubscribe = nothing
+    broker.reload_panes = nothing
+    broker.load_daily = lambda symbols: None
+    asyncio.run(broker.open_streams())
+    assert asked == [1]

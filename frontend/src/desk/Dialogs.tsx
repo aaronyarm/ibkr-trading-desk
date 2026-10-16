@@ -89,6 +89,8 @@ export function SettingsDialog(props: {
                 maxNotional: Number(draft.maxNotional),
                 maxLossR: Number(draft.maxLossR),
                 maxLosers: Number(draft.maxLosers),
+                staleSeconds: Number(draft.staleSeconds),
+                repeatSeconds: Number(draft.repeatSeconds),
                 confirmOrders: draft.confirmOrders,
                 stopExt: draft.stopExt,
               })
@@ -132,6 +134,13 @@ export function SettingsDialog(props: {
         <div className="grid-2">
           {field("maxShares", "Max shares", "Per buy order")}
           {field("maxNotional", "Max order value", props.live ? "Live cap per buy order, in dollars" : "Per buy order, in dollars")}
+        </div>
+      </div>
+      <div className="dialog-section">
+        <span className="label">Entry checks</span>
+        <div className="grid-2">
+          {field("staleSeconds", "Max quote age, seconds", "Older quotes block entries, 4:00 to 20:00")}
+          {field("repeatSeconds", "Double-press window, seconds", "Same buy again this soon is refused. 0 turns it off")}
         </div>
       </div>
       <div className="dialog-section">
@@ -187,6 +196,8 @@ function toDraft(settings: Settings) {
     maxNotional: String(settings.maxNotional),
     maxLossR: String(settings.maxLossR ?? 0),
     maxLosers: String(settings.maxLosers ?? 0),
+    staleSeconds: String(settings.staleSeconds ?? 15),
+    repeatSeconds: String(settings.repeatSeconds ?? 2),
     confirmOrders: settings.confirmOrders,
     stopExt: settings.stopExt ?? true,
   };

@@ -30,7 +30,7 @@ from app.book import (
 )
 from app.alerts import CATEGORIES, Alerts
 from app.audit import Audit, ny_day
-from app.health import assess, before_open, in_regular_session, minutes_into_session
+from app.health import assess, before_open, entry_check, extended_hours, in_regular_session, minutes_into_session
 from app.errors import DeskError, GatewayUnreachable
 from app import gateway
 from app.hotkeys import Intent, Modify, Plan, build_manual, build_plan, fraction_qty, round_px
@@ -61,8 +61,9 @@ EP_ORH_KEY = "ep_orh_alerts"
 LOCK_DAY_KEY = "kill_switch_day"
 # Modes that trade through IB. Anything else (demo, down) uses the made-up book.
 BROKER_MODES = frozenset({"paper", "live"})
-# An identical buy inside this many seconds is taken as a double press and refused.
-REPEAT_SECONDS = 2.0
+# Desk-wide number settings and their defaults. stale_seconds: an entry needs a quote this
+# fresh (4:00-20:00). repeat_seconds: an identical buy this soon is a double press (0 = off).
+DESK_NUMBERS = {"stale_seconds": "15", "repeat_seconds": "2"}
 TELEGRAM_OFF_KEY = "telegram_off"
 # How long an alert's action waits for the trader's OK.
 ACTION_WAIT = 120
@@ -78,6 +79,8 @@ SETTING_FIELDS = {
     "maxNotional": ("max_notional", lambda value: value > 0),
     "maxLossR": ("max_loss_r", lambda value: 0 <= value <= 100),
     "maxLosers": ("max_losers", lambda value: 0 <= value <= 100),
+    "staleSeconds": ("stale_seconds", lambda value: 1 <= value <= 300),
+    "repeatSeconds": ("repeat_seconds", lambda value: 0 <= value <= 30),
 }
 
 
@@ -161,6 +164,8 @@ class Desk:
         self.held.annotate(self.mode, payload["positions"], settled=bool(payload.get("ready")))
         payload["gateway"] = {"modes": gateway.modes(), "connecting": self.connecting}
         payload["settings"]["hotkeys"] = self.hotkeys
+        payload["settings"]["staleSeconds"] = self._setting_number("stale_seconds")
+        payload["settings"]["repeatSeconds"] = self._setting_number("repeat_seconds")
         payload["drawings"] = self.drawings.get(payload["symbol"], [])
         payload["trails"] = self._trail_view(self._active().book)
         payload["guard"] = self.guard()
@@ -686,6 +691,8 @@ class Desk:
         self.held.annotate(self.mode, payload["positions"], settled=bool(payload.get("ready")))
         payload["gateway"] = {"modes": gateway.modes(), "connecting": self.connecting}
         payload["settings"]["hotkeys"] = self.hotkeys
+        payload["settings"]["staleSeconds"] = self._setting_number("stale_seconds")
+        payload["settings"]["repeatSeconds"] = self._setting_number("repeat_seconds")
         payload["drawings"] = self.drawings.get(payload["symbol"], [])
         payload.pop("panes", None)
         payload["bars"] = last_bars(book)
@@ -817,6 +824,12 @@ class Desk:
         state = self.health()
         if not state["ok"]:
             raise DeskError(f"Entries are blocked: {state['reason']}. Exits still work.")
+        ib = self.ib
+        for symbol in {intent.symbol for intent in plan.intents if intent.side == "BUY"}:
+            # Per symbol: one symbol without a live permission must not block the others.
+            reason = entry_check(ib.data_type.get(symbol, 1), ib.quote_age(symbol), self._setting_number("stale_seconds"), extended_hours())
+            if reason:
+                raise DeskError(f"Entries are blocked: {symbol} {reason}. Exits still work.")
 
     def _remember_book(self, broker) -> None:
         if broker.ready:
@@ -875,6 +888,13 @@ class Desk:
             if dollars > book.max_notional:
                 raise DeskError(f"${dollars:,.0f} is over the live cap of ${book.max_notional:,.0f} per order")
 
+    def _setting_number(self, key: str) -> float:
+        """A desk-wide number setting (not per mode), read fresh so a change applies at once."""
+        try:
+            return float(self.store.get_setting(key) or DESK_NUMBERS[key])
+        except ValueError:
+            return float(DESK_NUMBERS[key])
+
     def _enforce_repeat(self, plan: Plan) -> str:
         """Refuse a buy identical to one that went out a moment ago: a double press, not a second entry.
 
@@ -885,7 +905,7 @@ class Desk:
             return ""
         key = repr(buys)
         last_key, last_at = self._last_buy
-        if key == last_key and time.monotonic() - last_at < REPEAT_SECONDS:
+        if key == last_key and time.monotonic() - last_at < self._setting_number("repeat_seconds"):
             raise DeskError("The same buy went out a moment ago, so this one was not sent. To add a second, press again after 2 seconds.")
         return key
 

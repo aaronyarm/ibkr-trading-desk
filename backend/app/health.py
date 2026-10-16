@@ -46,6 +46,35 @@ def assess(
     return True, ""
 
 
+def extended_hours(now: datetime | None = None) -> bool:
+    """4:00 to 20:00 New York on an NYSE trading day: any time a US stock can trade."""
+    now = now or datetime.now(NY)
+    if not calendar.is_trading_day(now.date()):
+        return False
+    return 240 <= now.hour * 60 + now.minute < 1200
+
+
+# IB market data types: 1 live, 2 frozen, 3 delayed, 4 delayed and frozen.
+DATA_TYPES = {2: "frozen", 3: "delayed", 4: "delayed and frozen"}
+
+
+def entry_check(data_type: int, quote_age: float | None, stale_seconds: float, trading: bool) -> str:
+    """Why an entry must not go out on this quote, or "" when it may.
+
+    Delayed or frozen data is refused at any hour. Age is judged whenever stocks trade,
+    pre- and post-market included, since an entry is priced off the ask.
+    """
+    if data_type in DATA_TYPES:
+        return f"quotes are {DATA_TYPES[data_type]}, not live"
+    if not trading:
+        return ""
+    if quote_age is None:
+        return "there is no quote for this symbol yet"
+    if quote_age > stale_seconds:
+        return f"quotes are {quote_age:.0f} s old"
+    return ""
+
+
 def before_open(now: datetime | None = None) -> bool:
     """Weekday premarket, 4:00-9:35 New York (to 9:35 so the last premarket bar is in)."""
     now = now or datetime.now(NY)

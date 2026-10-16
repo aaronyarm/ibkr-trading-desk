@@ -255,6 +255,8 @@ export type Settings = {
   stopExt?: boolean;
   maxLossR: number;
   maxLosers: number;
+  staleSeconds?: number;
+  repeatSeconds?: number;
   hotkeys?: Record<string, string>;
 };
 

@@ -115,6 +115,8 @@ class IbBroker:
         self._retired: set[int] = set()
         # Watchdog and IB acknowledgement timing.
         self.quote_ts: dict[str, float] = {}
+        # IB market data type per symbol, from its stream: 1 live, 2 frozen, 3 delayed, 4 both.
+        self.data_type: dict[str, int] = {}
         self.beat_fails = 0
         self.rtt_ms: float | None = None
         self._beat_task: asyncio.Task | None = None
@@ -266,6 +268,9 @@ class IbBroker:
         self.ready = True
 
     async def open_streams(self) -> None:
+        if not self._delayed:
+            # Ask for live data explicitly; the desk only drops to delayed when IB refuses live.
+            self.ib.reqMarketDataType(1)
         await self.resubscribe()
         await self.reload_panes()
         self.load_daily(self._wanted())
@@ -1002,6 +1007,9 @@ class IbBroker:
         last = _num(ticker.last) or _num(ticker.marketPrice())
         bid = _num(ticker.bid)
         ask = _num(ticker.ask)
+        kind = _num(getattr(ticker, "marketDataType", None))
+        if kind:
+            self.data_type[symbol] = int(kind)
         # Only a real price counts as fresh. An empty update must not hide a dead stream.
         if (last and last > 0) or (bid and bid > 0) or (ask and ask > 0):
             self.quote_ts[symbol] = time.monotonic()
