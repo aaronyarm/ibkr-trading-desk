@@ -953,6 +953,14 @@ class Desk:
 
     def watch_once(self, now: float | None = None) -> None:
         now = time.monotonic() if now is None else now
+        # Backstop: the desk wants IB, IB is down, and nothing is trying to bring it back.
+        ib = self.ib
+        if self.mode == "paper" and ib is not None and ib.want and not ib.ready and not self.connecting:
+            try:
+                if ib.ensure_reconnect():
+                    log.warning("watch: Gateway down with no reconnect running, started one")
+            except RuntimeError:
+                pass
         if self.mode != "paper" or self.ib is None or not self.ib.ready:
             self._unprotected_since.clear()
             self._feed_bad_since = None

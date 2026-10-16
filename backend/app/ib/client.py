@@ -93,6 +93,7 @@ class IbBroker:
         self._delayed = False
         self._endpoint: tuple[str, int, int] = ("127.0.0.1", 4002, 1)
         self._reconnecting = False
+        self._reconnect_task: asyncio.Task | None = None
         self._daily_day: dict[str, object] = {}
         self._daily_task: asyncio.Task | None = None
         self._daily_queue: list[str] = []
@@ -1069,18 +1070,34 @@ class IbBroker:
         self.on_change()
 
     def _on_disconnect(self) -> None:
-        if self.on_drop is not None:
-            self.on_drop()
+        log.warning("Gateway connection lost (want=%s, reconnecting=%s)", self.want, self._reconnecting)
         self.ready = False
         self.book.note = "Gateway disconnected. Orders are off until it syncs again."
-        if self.want:
-            self._emit("disconnect", "", "", status="Gateway dropped the connection")
-        self._forget_streams()
-        self._histories.clear()
-        self._pnl = None
-        self.on_change()
-        if self.want and not self._reconnecting:
-            asyncio.get_running_loop().create_task(self._reconnect())
+        # Reconnect first: nothing below may stand in its way.
+        self.ensure_reconnect()
+        try:
+            if self.on_drop is not None:
+                self.on_drop()
+            if self.want:
+                self._emit("disconnect", "", "", status="Gateway dropped the connection")
+            self._forget_streams()
+            self._histories.clear()
+            self._pnl = None
+            self.on_change()
+        except Exception:
+            log.exception("cleanup after the Gateway drop failed")
+
+    def ensure_reconnect(self) -> bool:
+        """Start the reconnect loop when the desk wants IB and none is running. True if it started one."""
+        if not self.want or self.ready:
+            return False
+        task = self._reconnect_task
+        if task is not None and not task.done():
+            return False
+        self._reconnecting = False
+        self._reconnect_task = asyncio.get_running_loop().create_task(self._reconnect())
+        self._reconnect_task.add_done_callback(_log_task_error)
+        return True
 
     async def _resume(self, host: str, port: int, client_id: int) -> None:
         await self.ib.connectAsync(host, port, clientId=client_id, timeout=8)
@@ -1088,6 +1105,7 @@ class IbBroker:
         await self.open_streams()
 
     async def _reconnect(self) -> None:
+        log.warning("Gateway reconnect loop started")
         self._reconnecting = True
         host, port, client_id = self._endpoint
         try:
@@ -1101,6 +1119,7 @@ class IbBroker:
                     # (account summary has no timeout of its own). Bound the whole attempt and retry.
                     await asyncio.wait_for(self._resume(host, port, client_id), RESUME_SECONDS)
                     self.book.note = "Paper"
+                    log.warning("Gateway reconnected after %s tries", self._attempt)
                     self._emit("connect", "", "", status=f"Reconnected after {self._attempt} tries")
                     if self.on_resync is not None:
                         self.on_resync()
@@ -1124,6 +1143,11 @@ class IbBroker:
                         self.ib.disconnect()
         finally:
             self._reconnecting = False
+
+
+def _log_task_error(task: asyncio.Task) -> None:
+    if not task.cancelled() and task.exception() is not None:
+        log.error("reconnect loop died", exc_info=task.exception())
 
 
 def _filled(trade) -> float:
