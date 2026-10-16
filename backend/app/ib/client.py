@@ -609,6 +609,13 @@ class IbBroker:
             # The streamed long can trail a fill by a moment; ask IB for its count right before checking.
             await self._fresh_positions()
             self._check_held(plan)
+        if plan.cancel == "entries":
+            for trade in list(self.ib.openTrades()):
+                if trade.orderStatus.status in DONE or trade.orderStatus.status == "PendingCancel":
+                    continue
+                if is_protective(trade.order.action, trade.order.orderType):
+                    continue
+                self.ib.cancelOrder(trade.order)
         for change in plan.modifies:
             self._modify(change)
         parent = 0
@@ -1254,6 +1261,11 @@ class IbBroker:
 def _log_task_error(task: asyncio.Task) -> None:
     if not task.cancelled() and task.exception() is not None:
         log.error("reconnect loop died", exc_info=task.exception())
+
+
+def is_protective(action: str, order_type: str) -> bool:
+    """A sell stop guards a long; the kill switch never pulls one."""
+    return action == "SELL" and order_type in STOP_TYPES
 
 
 def _filled(trade) -> float:

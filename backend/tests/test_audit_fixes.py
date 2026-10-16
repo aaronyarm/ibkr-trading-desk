@@ -377,3 +377,57 @@ def test_fill_carries_the_time_since_the_order_went_out():
     broker._on_exec(trade, fill)
     data = next(data for kind, data in events if kind == "fill")
     assert 200 <= data["since_sent_ms"] < 1000
+
+
+# Fix 9: a kill switch that pulls every entry and every sell limit but leaves the protective stops.
+
+
+def test_cancel_entries_plan():
+    plan = build_plan(_view(), "cancel_entries", None, None)
+    assert plan.cancel == "entries" and not plan.intents
+
+
+def test_ib_cancel_entries_keeps_sell_stops():
+    import asyncio
+    from types import SimpleNamespace
+
+    from app.ib.client import IbBroker
+    from app.store import Store
+
+    def trade(order_id, symbol, action, order_type, status="Submitted"):
+        return SimpleNamespace(
+            order=SimpleNamespace(orderId=order_id, action=action, orderType=order_type),
+            contract=SimpleNamespace(symbol=symbol),
+            orderStatus=SimpleNamespace(status=status, filled=0),
+        )
+
+    trades = [
+        trade(1, "RKLB", "BUY", "LMT"),
+        trade(2, "RKLB", "SELL", "STP"),
+        trade(3, "SOUN", "SELL", "LMT"),
+        trade(4, "SOUN", "SELL", "STP LMT"),
+        trade(5, "TSLL", "BUY", "STP LMT"),
+    ]
+    cancelled = []
+    broker = IbBroker(Store(), lambda: None)
+    broker.ib = SimpleNamespace(isConnected=lambda: True, openTrades=lambda: trades,
+                                cancelOrder=lambda order: cancelled.append(order.orderId))
+    from app.hotkeys import Plan
+
+    asyncio.run(broker.send(Plan(cancel="entries")))
+    assert sorted(cancelled) == [1, 3, 5]
+
+
+def test_demo_cancel_entries_keeps_sell_stops():
+    from app.book import Order
+    from app.desk import Desk
+    from app.hotkeys import Plan
+
+    desk = Desk()
+    book = desk.fake.book
+    book.orders = [
+        Order(id="1", symbol="RKLB", side="BUY", qty=10, order_type="LMT", limit_price=18.0, stop_price=None, status="Submitted", tif="DAY"),
+        Order(id="2", symbol="RKLB", side="SELL", qty=10, order_type="STP", limit_price=None, stop_price=17.0, status="Submitted", tif="GTC"),
+    ]
+    desk.fake.apply(Plan(cancel="entries"), "x")
+    assert [order.id for order in book.orders] == ["2"]

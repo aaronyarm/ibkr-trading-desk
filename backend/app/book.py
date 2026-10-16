@@ -484,6 +484,12 @@ class FakeBroker:
     def apply(self, plan: Plan, ref: str) -> None:
         if plan.cancel == "all":
             self.book.orders = [order for order in self.book.orders if order.status not in WORKING]
+        elif plan.cancel == "entries":
+            self.book.orders = [
+                order
+                for order in self.book.orders
+                if order.status not in WORKING or (order.side == "SELL" and order.order_type in STOP_TYPES)
+            ]
         elif plan.cancel == "symbol":
             symbol = plan.intents[0].symbol if plan.intents else self.book.symbol
             self.book.orders = [
@@ -1058,6 +1064,8 @@ def describe_plan(book: Book, plan: Plan) -> dict:
         lines.append("Cancel every working order")
     elif plan.cancel == "symbol":
         lines.append(f"Cancel working {symbol} orders")
+    elif plan.cancel == "entries":
+        lines.append("Cancel every working order except the sell stops")
     for change in plan.modifies:
         if change.qty == 0:
             lines.append(f"Cancel stop {change.order_id}")

@@ -24,6 +24,7 @@ export const BINDINGS: Binding[] = [
   { id: "sell_70", label: "Sell 70%, stop the rest at cost", group: "Exit", defaultKey: "Ctrl+4" },
   { id: "flatten", label: "Flatten the symbol", group: "Exit", defaultKey: "Ctrl+9" },
   { id: "panic", label: "Close every position", group: "Exit", defaultKey: "Ctrl+Q" },
+  { id: "cancel_entries", label: "Cancel all orders except stops", group: "Exit", defaultKey: "" },
   { id: "cancel", label: "Cancel the symbol's orders", group: "Exit", defaultKey: "Ctrl+C" },
   { id: "chart:1", label: "Chart 3 min · today", group: "Chart", defaultKey: "F1" },
   { id: "chart:2", label: "Chart 15 min · today", group: "Chart", defaultKey: "F2" },
@@ -56,7 +57,7 @@ export const CHART_PRESETS: Record<string, [string, string]> = {
 export const CHART_ONLY = new Set(BINDINGS.filter((item) => item.group === "Chart").map((item) => item.id));
 
 // Actions that skip confirm mode. Getting out must never wait on a dialog.
-export const IMMEDIATE = new Set(["panic", "flatten", "cancel"]);
+export const IMMEDIATE = new Set(["panic", "flatten", "cancel", "cancel_entries"]);
 
 // The desk keeps these for itself.
 export const RESERVED = new Set(["Enter", "Escape", "/"]);

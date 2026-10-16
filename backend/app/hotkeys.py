@@ -442,6 +442,10 @@ def build_plan(view: View, action: str, price: float | None, shares: int | None)
             intents=[Intent(symbol, "SELL", view.qty, "MKT", label="flatten")],
         )
 
+    if action == "cancel_entries":
+        # Kill switch: every buy and every sell limit goes, on every symbol. Sell stops stay.
+        return Plan(cancel="entries")
+
     if action == "panic":
         intents = [
             Intent(sym, "SELL", qty, "MKT", label="panic")
