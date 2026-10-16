@@ -897,8 +897,10 @@ class Desk:
                     f"{head}: {message}" + (f" ({label})" if label and label != "stop" else ""),
                     category="stops" if label == "stop" else "fills",
                 )
-        if kind in {"disconnect", "connect"} and self.mode == "paper":
-            self._gateway_event(kind, str(data.get("status", "")))
+        if kind in {"disconnect", "connect"}:
+            message = str(data.get("status", ""))
+            if self.mode == "paper":
+                self._gateway_event(kind, message)
         elif kind == "realized":
             message = f"Realized {data.get('value')}"
         else:

@@ -331,3 +331,12 @@ def test_kill_switch_waits_for_prices_and_alerts_once_per_day_across_restarts():
     restarted = paper_desk(100)
     assert restarted.guard()["locked"] is True
     assert not restarted.alerts.queue
+
+
+def test_gateway_drop_and_reconnect_events_are_logged_without_error():
+    """A drop or reconnect event must never raise: it runs inside the reconnect path."""
+    desk = _paper_desk([])
+    desk._broker_event("disconnect", "", "", status="Gateway dropped the connection")
+    desk._broker_event("connect", "", "", status="Reconnected after 3 tries")
+    desk.mode = "down"
+    desk._broker_event("connect", "", "", status="Reconnected after 1 tries")
