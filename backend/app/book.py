@@ -398,6 +398,10 @@ class FakeBroker:
         for _name, symbols in self.book.lists.items():
             for symbol in symbols:
                 self.ensure_quote(symbol)
+        # The demo positions and the active symbol need prices even when no list holds them:
+        # the trader may have cleared them from every list, and the desk must still start.
+        for symbol in (self.book.symbol, "RKLB", "NVDL"):
+            self.ensure_quote(symbol)
         ext = self.store.pane_ext()
         links = self.store.pane_links()
         self.book.panes = [

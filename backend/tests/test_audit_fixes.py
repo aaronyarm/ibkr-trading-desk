@@ -482,3 +482,18 @@ def test_close_all_with_the_typed_confirm_goes_out(monkeypatch):
     desk, sent = _close_all_desk(monkeypatch)
     asyncio.run(desk.submit({"type": "order", "id": "p2", "action": "panic", "confirmed": True}))
     assert len(sent) == 1 and sent[0].cancel == "all"
+
+
+def test_desk_starts_when_no_list_holds_the_demo_symbols():
+    """The trader cleared RKLB and NVDL from every list; the demo book must still build."""
+    from app.desk import Desk
+    from app.store import Store
+
+    store = Store()
+    for name, symbols in store.lists().items():
+        for symbol in symbols:
+            store.remove_symbol(name, symbol)
+    store.add_symbol("Main", "SOXL")
+    desk = Desk(store)
+    assert desk.fake.book.quotes["RKLB"].last > 0
+    assert desk.state()["symbol"]
