@@ -176,7 +176,16 @@ export function Desk(props: { popout?: string }) {
         else if (message.type === "events") {
           if (message.symbol === shownSymbol.current || !shownSymbol.current) setEvents(message as Events);
         } else if (message.type === "audit") {
-          setAudit((current) => [message.entry as AuditEntry, ...current].slice(0, 1000));
+          const entry = message.entry as AuditEntry;
+          setAudit((current) => [entry, ...current].slice(0, 1000));
+          // A rejected order or a dropped Gateway must be heard, not only logged.
+          if (entry.kind === "reject") {
+            chime();
+            notify(`Order rejected · ${entry.symbol} · ${entry.message}`, "error");
+          } else if (entry.kind === "disconnect" && entry.message) {
+            chime();
+            notify(`Gateway: ${entry.message}`, "error");
+          }
         } else if (message.type === "newsDetail") {
           setDetails((current) => {
             const next = new Map(current);

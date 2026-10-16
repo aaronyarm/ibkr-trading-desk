@@ -221,3 +221,51 @@ def test_ib_records_each_symbols_data_type_and_asks_for_live():
     broker.load_daily = lambda symbols: None
     asyncio.run(broker.open_streams())
     assert asked == [1]
+
+
+# Fix 5: rejections are loud.
+
+
+def _reject_broker():
+    from types import SimpleNamespace
+
+    from app.ib.client import IbBroker
+    from app.store import Store
+
+    broker = IbBroker(Store(), lambda: None)
+    broker._trades[7] = SimpleNamespace(contract=SimpleNamespace(symbol="RKLB"), order=SimpleNamespace(orderId=7))
+    events = []
+    broker.events = lambda kind, symbol, ref, **data: events.append((kind, symbol, ref, data))
+    return broker, events
+
+
+@pytest.mark.parametrize(
+    "code,words",
+    [(110, "not on a valid price tick"), (201, "IB rejected the order"), (103, "Duplicate order id")],
+)
+def test_order_reject_is_raised_with_plain_words(code, words):
+    broker, events = _reject_broker()
+    broker._on_error(7, code, "raw IB text", None)
+    assert events and events[0][0] == "reject" and events[0][1] == "RKLB"
+    assert words in events[0][3]["status"] and "raw IB text" in events[0][3]["status"]
+    assert events[0][3]["code"] == code
+
+
+def test_a_normal_cancel_confirmation_is_not_a_reject():
+    broker, events = _reject_broker()
+    broker._on_error(7, 202, "Order Canceled - reason:", None)
+    assert events == []
+
+
+def test_desk_sends_a_reject_to_telegram_and_the_log():
+    from app.desk import Desk
+
+    desk = Desk()
+    desk.mode = "paper"
+    sent = []
+    desk.alerts.notify = lambda text, **kw: sent.append((text, kw.get("category")))
+    desk._broker_event("reject", "RKLB", "7", status="IB rejected the order (201: margin)", code=201)
+    assert sent == [("Order rejected · RKLB · IB rejected the order (201: margin)", "rejects")]
+    desk.audit.flush()
+    kinds = [row[0] for row in desk.store.conn.execute("select kind from audit").fetchall()]
+    assert "reject" in kinds

@@ -1003,7 +1003,11 @@ class Desk:
                     f"{head}: {message}" + (f" ({label})" if label and label != "stop" else ""),
                     category="stops" if label == "stop" else "fills",
                 )
-        if kind in {"disconnect", "connect"}:
+        if kind == "reject":
+            message = str(data.get("status", ""))
+            if self.mode in BROKER_MODES:
+                self.alerts.notify(f"Order rejected · {symbol} · {message}", category="rejects")
+        elif kind in {"disconnect", "connect"}:
             message = str(data.get("status", ""))
             if self.mode in BROKER_MODES:
                 self._gateway_event(kind, message)

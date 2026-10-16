@@ -21,6 +21,7 @@ PREFIX = "Desk · "
 CATEGORIES = {
     "fills": "Fills",
     "stops": "Stop hits",
+    "rejects": "Order rejections",
     "prices": "Price alerts",
     "protection": "Position without a stop",
     "gateway": "Gateway drops and connects",

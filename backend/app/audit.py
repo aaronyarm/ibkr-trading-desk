@@ -24,6 +24,7 @@ KINDS = {
     "sent",
     "status",
     "fill",
+    "reject",
     "realized",
     "trail",
     "settings",

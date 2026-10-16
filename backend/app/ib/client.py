@@ -30,6 +30,19 @@ DELAYED_CODES = {354, 10089, 10167}
 NO_DATA_CODES = {354, 10089, 10167, 10168, 10186}
 # A dead quote stream is reopened after this long without a price, during the regular session.
 REVIVE_SECONDS = 30
+# Order errors that are routine, not rejections: a confirmed cancel, and IB's order warnings.
+QUIET_ORDER_CODES = {202, 399, 2109}
+# Plain words for the order rejections seen most; IB's own text follows in brackets.
+REJECT_TEXT = {
+    103: "Duplicate order id",
+    104: "Cannot change a filled order",
+    110: "Price is not on a valid price tick",
+    161: "Order could not be cancelled (already done)",
+    200: "IB does not know this symbol",
+    201: "IB rejected the order",
+    10147: "Order to cancel was not found",
+    10148: "Order could not be cancelled (already done)",
+}
 # How long a replacement sell waits for IB to confirm the old orders are cancelled.
 # Usually far less; past this the sell is refused, never sent on hope.
 CANCEL_WAIT_SECONDS = 2.0
@@ -1133,6 +1146,10 @@ class IbBroker:
         elif isinstance(req_id, int) and req_id in self._trades:
             # Order rejects arrive here, not as an exception from placeOrder.
             self.book.note = f"Order {req_id}: {message}"
+            if code not in QUIET_ORDER_CODES:
+                words = REJECT_TEXT.get(code, "Order error")
+                trade = self._trades[req_id]
+                self._emit("reject", trade.contract.symbol, req_id, status=f"{words} ({code}: {message})", code=code)
         self.on_change()
 
     async def _restore(self, resubscribe: bool) -> None:
