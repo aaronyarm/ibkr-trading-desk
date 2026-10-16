@@ -573,3 +573,36 @@ def test_tests_use_their_own_database():
     live = Path(main.__file__).resolve().parent.parent / "data" / "desk.sqlite"
     assert Path(main.DATA).resolve() != live.resolve()
     assert os.environ.get("DESK_DB")
+
+
+def test_switch_to_delayed_reopens_only_the_streams_with_no_price(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    from app.ib import client as ib_client
+    from app.ib.client import IbBroker
+    from app.store import Store
+
+    broker = IbBroker(Store(), lambda: None)
+    cancelled = []
+    broker.ib = SimpleNamespace(cancelMktData=lambda contract: cancelled.append(contract), isConnected=lambda: True)
+    for symbol in ("VWRP", "IUAA"):
+        t = SimpleNamespace(contract=symbol)
+        t.updateEvent = _Handlers()
+        broker._tickers[symbol] = (t, None)
+    broker.quote_ts["IUAA"] = 1.0
+    reopened = []
+
+    async def resubscribe():
+        reopened.append(sorted(broker._tickers))
+
+    broker.resubscribe = resubscribe
+    monkeypatch.setattr(ib_client, "DELAYED_RETRY_SECONDS", 0)
+    asyncio.run(broker._reopen_unpriced())
+    assert cancelled == ["VWRP"]
+    assert reopened == [["IUAA"]]
+
+
+class _Handlers:
+    def __isub__(self, handler):
+        return self

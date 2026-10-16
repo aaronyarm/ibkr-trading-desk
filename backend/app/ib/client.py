@@ -43,6 +43,8 @@ REJECT_TEXT = {
     10147: "Order to cancel was not found",
     10148: "Order could not be cancelled (already done)",
 }
+# After switching to delayed data, wait this long for the other refusals to land, then reopen them.
+DELAYED_RETRY_SECONDS = 3.0
 # How long a replacement sell waits for IB to confirm the old orders are cancelled.
 # Usually far less; past this the sell is refused, never sent on hope.
 CANCEL_WAIT_SECONDS = 2.0
@@ -469,6 +471,16 @@ class IbBroker:
             ticker.updateEvent += handler
             self._tickers[symbol] = (ticker, handler)
         await self._depth_and_tape(self.book.symbol)
+
+    async def _reopen_unpriced(self) -> None:
+        """Reopen every quote stream that never got a price, now that delayed data is allowed."""
+        await asyncio.sleep(DELAYED_RETRY_SECONDS)
+        if self.ib is None or not self.ib.isConnected():
+            return
+        for symbol in [symbol for symbol in self._tickers if symbol not in self.quote_ts]:
+            self._drop_ticker(symbol)
+        await self.resubscribe()
+        self.on_change()
 
     def _drop_ticker(self, symbol: str) -> None:
         ticker, handler = self._tickers.pop(symbol)
@@ -1166,6 +1178,11 @@ class IbBroker:
             except Exception:
                 pass
             self.book.note = "Delayed quotes. " + text
+            # IB never resends a stream it refused; the ones refused before this switch stay empty.
+            try:
+                asyncio.get_running_loop().create_task(self._reopen_unpriced())
+            except RuntimeError:
+                pass
         if code in {1100, 2110}:
             self.ready = False
             self.book.note = "Gateway connection lost. Orders are off."

@@ -52,6 +52,7 @@ Sections: **Added** (new features), **Changed** (behaviour changes), **Fixed** (
 - **Order-safety gaps that could leave or hide a short.** ([8873a51], PR #3)
 
 ### Fixed
+- **Quotes IB refused before the desk switched to delayed data stayed empty.** On the switch, every stream that never got a price is reopened after 3 s. VWRP was the case: refused first, then never resent. ([delayed-reopen])
 - **No live quotes for London-listed holdings** (VWRP, IUAA, IGLN, SXRC). The desk asked IB for every symbol as a SMART/USD stock, which IB does not know for these ("No security definition"). Held symbols now use IB's own contract from the position report (by conId) for quotes and orders. ([d0df0c6])
 - **Desk would not start once RKLB was off every watchlist.** The demo book priced only listed symbols, then read RKLB's price for its demo position and crashed. The server tests caught it and the deploy stopped before restarting the desk. The demo symbols and the active symbol now always get a price. ([cc24866])
 - **Settings could not be closed on the phone.** Dialogs now keep their title bar (with ✕) and their Save / Cancel buttons fixed on screen, clear of the iPhone status bar and home indicator; only the middle scrolls. ([5063976])
