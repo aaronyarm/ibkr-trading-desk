@@ -431,3 +431,54 @@ def test_demo_cancel_entries_keeps_sell_stops():
     ]
     desk.fake.apply(Plan(cancel="entries"), "x")
     assert [order.id for order in book.orders] == ["2"]
+
+
+# Close all needs its typed confirm, on the server too, so no key or alert can fire it alone.
+
+
+def _close_all_desk(monkeypatch):
+    import asyncio
+
+    from app.book import Position, Quote
+    from app.desk import Desk
+
+    desk = Desk()
+    asyncio.run(desk._set_symbol("SOUN"))
+    book = desk.fake.book
+    book.quotes["SOUN"] = Quote(10, 10.02, 10.01, 9.8, 10.5, 9.5, 1000)
+    book.positions["SOUN"] = Position("SOUN", 100, 9.5)
+    sent = []
+
+    class _IB:
+        ready = True
+        mode = "live"
+        def __init__(self, book):
+            self.book = book
+        async def send(self, plan):
+            sent.append(plan)
+        def snapshot(self, message):
+            return {}
+
+    desk.ib = _IB(book)
+    desk.mode = "live"
+    monkeypatch.setattr(desk, "_on_ib", lambda: None)
+    return desk, sent
+
+
+def test_close_all_without_the_typed_confirm_is_refused(monkeypatch):
+    import asyncio
+
+    from app.errors import DeskError
+
+    desk, sent = _close_all_desk(monkeypatch)
+    with pytest.raises(DeskError, match="type Close all"):
+        asyncio.run(desk.submit({"type": "order", "id": "p1", "action": "panic"}))
+    assert sent == []
+
+
+def test_close_all_with_the_typed_confirm_goes_out(monkeypatch):
+    import asyncio
+
+    desk, sent = _close_all_desk(monkeypatch)
+    asyncio.run(desk.submit({"type": "order", "id": "p2", "action": "panic", "confirmed": True}))
+    assert len(sent) == 1 and sent[0].cancel == "all"

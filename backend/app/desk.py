@@ -211,6 +211,9 @@ class Desk:
                 else:
                     broker.modify_price(order_id, price)
             else:
+                if msg.get("action") == "panic" and msg.get("confirmed") is not True:
+                    # Close all sells every position at market. Only the page's typed confirm may send it.
+                    raise DeskError("Close all needs its confirm: type Close all in the box.")
                 plan = self._plan(broker.book, msg)
                 fit_sells(broker.book, plan)
                 self._enforce_guard(plan)

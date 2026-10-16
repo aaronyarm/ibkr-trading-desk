@@ -10,7 +10,7 @@ import { LogPanel } from "./LogPanel";
 import { Splitter } from "./Splitter";
 import { LayoutMenu } from "./LayoutMenu";
 import { SymbolSearch } from "./SymbolSearch";
-import { KeysDialog, SettingsDialog } from "./Dialogs";
+import { CloseAllDialog, KeysDialog, SettingsDialog } from "./Dialogs";
 import { money, num, pct, px, signed, tone } from "./format";
 import { CHART_ONLY, CHART_PRESETS, IMMEDIATE, bindingFor, comboOf, keymap, lookup, typing } from "./keys";
 import { AlertsPanel, chime } from "./AlertsPanel";
@@ -71,6 +71,7 @@ export function Desk(props: { popout?: string }) {
   // Connect picker: Live needs the word LIVE typed before Connect works.
   const [pickMode, setPickMode] = useState<"paper" | "live">("paper");
   const [liveWord, setLiveWord] = useState("");
+  const [closeAll, setCloseAll] = useState(false);
   // Real money shows in the tab name too, so a live window is never mistaken for paper.
   useEffect(() => {
     const base = document.title.replace(/^LIVE · /, "");
@@ -301,6 +302,11 @@ export function Desk(props: { popout?: string }) {
     if (action === "arm_move") {
       setArmed("move");
       notify("Drag the stop on the chart. Esc drops it.");
+      return;
+    }
+    if (action === "panic") {
+      // Button or hotkey: Close all only goes after the words are typed.
+      setCloseAll(true);
       return;
     }
     const order = orderFor(action);
@@ -1074,6 +1080,16 @@ export function Desk(props: { popout?: string }) {
         ))}
       </nav>
 
+      <CloseAllDialog
+        open={closeAll}
+        live={state?.mode === "live"}
+        positions={state?.positions.length ?? 0}
+        onClose={() => setCloseAll(false)}
+        onConfirm={() => {
+          closePreview();
+          send({ ...orderFor("panic"), confirmed: true }, "Close all");
+        }}
+      />
       <SettingsDialog
         open={settingsOpen}
         settings={state.settings}

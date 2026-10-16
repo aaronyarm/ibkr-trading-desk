@@ -33,6 +33,55 @@ function Dialog(props: { open: boolean; title: string; onClose: () => void; chil
   );
 }
 
+/** Close all sells every position at market. It goes only after the trader types the words. */
+export function CloseAllDialog(props: { open: boolean; live: boolean; positions: number; onClose: () => void; onConfirm: () => void }) {
+  const [words, setWords] = useState("");
+  const ok = words.trim().toLowerCase() === "close all";
+  useEffect(() => {
+    if (props.open) setWords("");
+  }, [props.open]);
+  function submit() {
+    if (!ok) return;
+    props.onConfirm();
+    props.onClose();
+  }
+  return (
+    <Dialog
+      open={props.open}
+      title={props.live ? "Close all · LIVE" : "Close all"}
+      onClose={props.onClose}
+      foot={
+        <>
+          <button className="btn" onClick={props.onClose}>
+            Keep positions
+          </button>
+          <button className="btn primary danger" disabled={!ok} onClick={submit}>
+            Close all
+          </button>
+        </>
+      }
+    >
+      <p>
+        Cancels every working order, stops included, and sells all {props.positions} position{props.positions === 1 ? "" : "s"} at market
+        {props.live ? ", with real money, long-term holdings included" : ""}.
+      </p>
+      <input
+        className="live-word"
+        autoFocus
+        value={words}
+        onChange={(event) => setWords(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === "Enter") submit();
+        }}
+        placeholder="Type Close all"
+        aria-label="Type Close all to confirm"
+        autoComplete="off"
+        spellCheck={false}
+      />
+    </Dialog>
+  );
+}
+
 export function SettingsDialog(props: {
   open: boolean;
   settings: Settings;

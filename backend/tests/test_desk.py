@@ -121,7 +121,7 @@ def test_partial_sell_shrinks_the_stop_when_it_rests():
 def test_panic_closes_every_long():
     async def go():
         desk = Desk()
-        await desk.submit({"type": "order", "id": "p1", "action": "panic"})
+        await desk.submit({"type": "order", "id": "p1", "action": "panic", "confirmed": True})
         assert desk.fake.book.positions == {}
 
     _run(go())
