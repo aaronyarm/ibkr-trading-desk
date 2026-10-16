@@ -1266,6 +1266,7 @@ const PRESETS: { label: string; barSize: string; range: string; hint: string }[]
   { label: "5m", barSize: "5 min", range: "5D", hint: "5 days" },
   { label: "15m", barSize: "15 min", range: "15D", hint: "15 days" },
   { label: "1h", barSize: "1 hour", range: "1M", hint: "1 month" },
+  { label: "4h", barSize: "4 hour", range: "6M", hint: "6 months" },
   { label: "D", barSize: "1 day", range: "1Y", hint: "1 year" },
   { label: "W", barSize: "1 week", range: "4Y", hint: "4 years" },
   { label: "M", barSize: "1 month", range: "5Y", hint: "5 years" },

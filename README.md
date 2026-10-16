@@ -106,7 +106,7 @@ It uses client id 9 so it does not clash with a running desk, and refuses anythi
 
 ## Layout
 
-The chart header shows the timeframe (for example `5m · 5D`); click it for presets (1m, 5m, 15m, 1h, D, W, M), any bar size and range, and Extended hours on intraday charts. Pre- and post-market bars draw dimmed. Charts re-fit when the layout changes.
+The chart header shows the timeframe (for example `5m · 5D`); click it for presets (1m, 5m, 15m, 1h, 4h, D, W, M), any bar size and range, and Extended hours on intraday charts. Pre- and post-market bars draw dimmed. Charts re-fit when the layout changes.
 
 The buttons in the top bar switch between one chart, two side by side, or two stacked, and show or hide the order panel and the bottom panel. Drag any divider to resize: between the charts, the charts and the order panel, the charts and the bottom panel, and the watchlist. Double-click a divider to reset it. The ⤢ button on a chart, or a double-click on its header, shows only that chart. The layout is kept in this browser.
 
