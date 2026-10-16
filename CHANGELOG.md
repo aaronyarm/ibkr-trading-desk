@@ -1,0 +1,219 @@
+# Changelog
+
+All notable changes to the desk, newest first. Dates are UTC. Each entry links its commit. Test counts are the backend suite after the change.
+
+Sections: **Added** (new features), **Changed** (behaviour changes), **Fixed** (bugs), **Safety** (order-safety rules), **Ops** (server and deploy).
+
+---
+
+## 2026-10-16 — Live trading, IBKR API audit, safety hardening
+
+### Added
+- **Pre/Post price on daily charts.** On D, W and M charts, outside 9:30–16:00 New York, the latest trade shows as a dotted orange line labelled Pre or Post on the price axis, like TradingView. ([8063b55])
+- **Close all needs typing.** The Close all button and Ctrl+Q open a dialog; the order goes only after you type `Close all`. The server refuses a Close all without that confirm, so no key, custom button or alert can fire it alone. ([d48e038])
+- **Kill switch: cancel all orders except stops.** New hotkey action (Exit group, no default key): cancels every buy and sell limit on every symbol and leaves protective sell stops working. ([fc62c1b])
+- **Key-press-to-fill timing.** The page stamps every order with its key-press time and shows desk and total time on the toast. The audit log records press, receive and send-to-IB times; fills carry the time since the order went to IB. ([6828add])
+- **Live trading** behind a server switch (`DESK_LIVE_UNIT`, `DESK_LIVE_ACCOUNT`). ([6f8b78f])
+  - Paper or Live in Connect; typing `LIVE` unlocks Connect live; the other Gateway is logged out first (IB shares market data between the two).
+  - Live accepts exactly the configured account; a reconnect into anything else stops for good. Ports must match the mode.
+  - Live guard on the server: every live buy needs the red confirm card and stays under the live cap (default $5,000 per order, 2,000 shares).
+  - Sizing and kill-switch settings stored per mode; live starts at capital = balance, risk 0.25%.
+  - LIVE frame, `LIVE · U…` pill, `LIVE` tab title, red confirm card; Telegram messages start `LIVE ·`; 2FA prompt on Telegram.
+  - `ibgateway-live.service` and `live.ini.template` (read-only API to start); polkit rule and watchdog cover the live unit.
+- **4h chart preset.** ([2ee927c])
+- **Breakeven stop.** Manage › Move the stop › Breakeven (stop at average cost, GTC) and an assignable `stop_be` hotkey. ([130d5e7])
+- **Stop trigger hours.** Settings › Stops trigger: regular hours only, or extended hours too. Stays GTC either way; also updates stops already at IB. ([2a5a38a])
+- **Alerts that act.** An alert can buy (ORH 1/5, 1R/½R with a LOD, midpoint or 3-day-low stop), run a custom button, cancel unfilled entries or send a position check; trading actions ask first (Send / Drop card, 2 minutes). Repeating alerts; time-of-day alerts; presets at 10:30 and 15:45; alert chime. ([428e080])
+- **Custom buttons.** Named lists of up to 6 steps (sell %, move stop, trail on 10/20 EMA, cancel entries, flatten) with optional hotkeys, run in order on the server. ([8b9e7f4])
+- **Chart studies.** Anchored VWAP (click a bar, up to 5 per symbol), Donchian 20, Keltner bands, day midpoint. ([b5fc962]) Per-average label and line toggles. ([85ca6ac])
+- **Telegram categories.** Turn each alert category on or off in the Alerts tab. ([6e1a798])
+- **Four-chart grid.** Each chart follows the desk or is pinned to a symbol; charts 3 and 4 start on SPY and QQQ. ([650ac54])
+- **Price alerts to Telegram.** Levels, ORH breaks, % change, RVOL; checked every second on the server; chart bell and alert lines; automatic ORH alerts for EP gappers. ([962ab01])
+- **Charts and watchlist context.** Levels menu (prior day H/L/C, open, premarket H/L, 52-week high, RS line vs SPY with RS-high dots, my trades); Shift+drag measure; Auto price scale; watchlist column picker, heat colours, HALT tag; gap, EMA distance, breakout age, float, short %, sector; New York session clock. ([fb34d5c])
+- **NYSE calendar.** Holidays and 1 pm early closes by rule, checked against the 2025 and 2026 schedules. ([d2deb13])
+- **EP gappers list** from the EP Desk scanner, each name once a day; Refresh asks EP Desk to rescan. ([a96d2c8], [b096e1c])
+- **Telegram alerts** for fills, stop hits, long Gateway drops, refused reconnects, failed connects, positions without a stop, stale feed and the kill switch. ([a96d2c8])
+- **Days in trade**, breakeven mark and locked R on positions. ([a96d2c8])
+- **Volume average.** Yellow 50-bar average on volume. ([55d26c5])
+
+### Safety
+- **Adds keep the held position protected.** An add sends a separate GTC stop for the shares already held, before the entry; the attached stop covers only the new shares. A buy that never fills can no longer take the old position's stop with it. ([800a191])
+- **Every attached stop is GTC.** `buy_10`, `freeroll` and `test_open` used DAY stops for the whole position. ([800a191])
+- **Trail and drag move every stop at a price together**, so the two stops an add leaves behave as one. ([800a191])
+- **Part-filled entries.** The attached stop is cut by the unfilled shares. ([75eb620], corrected in [c4fd4a0])
+- **Fresh position count before sells.** Every sell, and every replacement after a confirmed cancel, asks IB for its position count first. ([75eb620])
+- **Double press.** An identical buy within the window (setting, default 2 s, 0 = off) is refused; recorded only after a successful send. ([75eb620], [880936c])
+- **Live, fresh quotes for entries.** The desk requests live data explicitly and records each symbol's data type; delayed or frozen quotes block entries at any hour; quote age is checked 4:00–20:00 against Max quote age (setting, default 15 s). Exits never held back. ([880936c])
+- **Loud rejections.** IB order errors (110, 201, 103 and others) raise a reject in plain words plus IB's text: Telegram (Order rejections), the Log, a toast and a chime. A Gateway drop also chimes. ([75e3363])
+- **Tick rounding in the safe direction.** Buy limits round up; stops and sell limits round down; $0.0001 ticks under $1; Decimal arithmetic, so `$10 ÷ (1.07 − 1.06)` sizes 1,000 shares, not 999. ([7a38595])
+- **Order-safety gaps that could leave or hide a short.** ([8873a51], PR #3)
+
+### Fixed
+- **Bracket trim cut too deep.** The first trim cut an add's stop down to the fill, leaving the shares held before the add unprotected. Now it subtracts only the unfilled shares. ([c4fd4a0])
+- **Reconnect after the nightly Gateway restart.** The reconnect could take the socket while Gateway was still logging in and wait forever; each attempt is now bounded to 60 s and retried. ([378a789]) The drop handler starts the reconnect before any cleanup, and the 5 s watch loop restarts one if none is running. ([5efeb6a]) A missing audit message on connect/disconnect events crashed the reconnect. ([2e099dd])
+- **Kill switch on restart.** Positions without a price counted at 0, so the day looked like −11R and the switch locked on every restart. It now waits for a priced book and remembers the lock per mode and day. ([fd4a31b])
+- **Positions with no quote.** A position in a symbol on no list showed last 0 and a loss of its whole value; every open position now streams a quote. ([bedf29b])
+- iPhone home-screen app: full screen with an opaque status bar; notices above the tab bar; taps pass through notices. ([250ae61], [e47d9e1], [4609675], [7000dce])
+- Preview card: close button; no hover previews on touch screens. ([63ccbfb])
+- Chart header: no hover reflow, fixed-width readouts, wraps to two rows at most, compact chips on narrow charts. ([dd627c5], [b2134a7], [a608ad4], [a8a5441], [9898432], [eb61cc8], [0eab7de], [7c8483f])
+- Dropdown menus with squeezed labels; layout menu and watchlist wrapping; short watchlist button labels. ([08e30f2], [d098a1e], [c1f0858])
+- No RS line on SPY itself. ([fef4203])
+- Phone: book tables scroll sideways with the symbol pinned; a book row opens Trade. ([a8e06c2])
+- Chart news markers start hidden. ([9c5458b])
+
+### Ops
+- **Hetzner hardening**: Cloud Firewall `desk-fw` with no public SSH (SSH over Tailscale), password SSH off, OS updates and reboot, Hetzner Backups on.
+- **Tailscale hardening**: server key expiry off, VPN On Demand on the iPhone, stale devices removed, ACL with `tag:desk`.
+- **Backups**: nightly on the server (14 days, private), pulled to the PC daily (30 kept). ([27a15e2])
+- **Watchdog timer** (desk down, Gateway start limit), asks again after 30 s so a deploy is not an alarm. ([a96d2c8], [9ebfd24])
+- **One-command deploy**: `tools/deploy_server.sh`. ([a96d2c8])
+
+---
+
+## 2026-10-15 — Server desk
+
+### Added
+- **Connect by Paper or Live**, not by port. With `DESK_PAPER_UNIT` set, Connect starts the IBC-managed Gateway and waits up to 150 s for its login; Disconnect stops it. A desk restart reconnects only if it was left connected. Connect runs in the background; a Disconnect during login cancels it cleanly. ([dcd9531])
+- `deploy/hetzner`: systemd units, polkit rule, IBC config template. The built page talks to its own origin (https and wss behind Tailscale serve). ([dcd9531])
+
+### Docs
+- README: server setup and the Paper/Live connect. ([4be9e47]) README: the 2 s confirmed-cancel wait. ([eaba0c2])
+
+---
+
+## 2026-10-14 — Workspace redesign and phone
+
+### Added
+- **Workspace redesign**: app bar with account metrics, watchlist column, symbol bar, charts and book in the middle, trade panel on the right, status bar. **Entry planner** (entry × size × stop basis) with a live preview from the desk's own planning code. Flatten and Close all in the book footer with a protection summary. Midnight palette. ([436c7e0])
+- **Phone layout**: one full-screen tab at a time with a bottom tab bar; 16 px inputs; safe areas. ([1e05580], [7371186])
+- **Reset chart view** button and Insert key. ([201f57f])
+- The desk serves the built page itself; Tailscale addresses can open the socket; account panel width saved. ([7fbbc72])
+
+### Safety
+- Reconnect checks the login is paper on every connection, not only the first.
+- A replacement sell waits up to 2 s for IB to confirm the old orders are cancelled, and is refused if it cannot, if an old sell filled meanwhile, or if the position no longer covers it (was: sent after 400 ms regardless).
+- The Massive key moved to an Authorization header; errors are sanitized so the key never reaches logs or the page. ([b067c5e])
+
+### Fixed
+- **Dragged stops** show where IB holds them (listen to IB's open-order echo, since a price-only modify sends no status). ([bda1a90]) The dropped line holds until the book confirms it. ([8daabdc])
+- **Orders from the phone**: message ids no longer use `crypto.randomUUID` (secure contexts only); the page is served with `no-cache`. ([cdf0f16])
+- **One symbol's bars under another** after a fast symbol switch; the chart clears while a new symbol loads. ([4627b2b], [3d754c6])
+- **Trendline crash** ("Maximum call stack size exceeded"); each chart now sits in an error boundary. ([015c955])
+
+---
+
+## 2026-10-13 — First release
+
+### Added
+- **The desk**: a local, long-only IBKR paper desk with a demo book, FastAPI backend on ib_async and a React page. Paper orders on one socket, never replayed. ([1871240])
+- **Charts**: daily (10/20 EMA, 50 SMA) and intraday (9 EMA, VWAP, opening range); timeframe menu with presets and any bar size or range; extended hours per chart; New York time axis. ([d4e5246], [70cd673], [e7e14d6])
+- **Breakout entries**: ORH 1/5 min buy stop-limits with an attached stop, sized to 1R. **Risk entries**: 1R and ½R with low-of-day, midpoint or 3-day-low stops. ([d4e5246], [3f79edc])
+- **Trailing stops**: chandelier, ATR, moving average; every 10 s; raise only. ([d4e5246])
+- **Order preview** on hover and optional confirm mode. ([d4e5246])
+- **Risk from capital × %** (1R), max position % setting. ([11e0f99], [dd8f1e5])
+- **Resizable layout**: 1 or 2 charts, draggable dividers, maximise, no-scroll panels with paging. ([d14fcec], [91bc5ca], [11e0f99])
+- **Massive news** on charts with sentiment markers, News tab, filters. ([d14fcec])
+- **Kill switch** (max daily loss in R, max losing trades), **audit log** (async writer, Log tab, CSV export), **extended hours**, faster order path (p50 10 ms → 0.08 ms). ([70cd673])
+- **Orders tab** (Open / Done today) and count badges. ([11e0f99])
+- **Watchdog** (heartbeat, quote age), **reconnect report**, **IB acknowledgement time**, **hotkey editor**, **chart lines** (horizontal and trend), **saved layouts and pop-outs**, **three stop levels**. ([3f79edc])
+- Paper smoke test (`tools/smoke_paper.py`) and order benchmark (`tools/bench_orders.py`). ([70cd673])
+
+### Safety
+- Risk buys from flat keep their protective stop; adds protect the new shares.
+- Stop drags validated; zero or negative prices and missing quotes refused.
+- Old orders cancelled before a new sell on the same symbol.
+- Non-paper logins refused.
+- WebSocket rejects foreign origins (any web page could otherwise place orders). ([c445253])
+
+### Fixed
+- IB streams: contracts qualified before market data (ib_async keys tickers by conId); one subscription per symbol; positions and account values follow IB events. ([c445253])
+- Streams IB refused are reopened after 30 s without a price. ([adb3dd8])
+- Daily P&L stream on ib_async 2.x. ([e7e14d6])
+- Missing previous close and day range filled from daily bars. ([88f385a])
+
+### Merged
+- PR #1 `review-fixes`: order-safety fixes, breakout entries, trailing stops, resizable layout, Massive news. ([ab14205])
+
+---
+
+[8063b55]: https://github.com/aaronyarm/trading-tool-v2/commit/8063b55
+[d48e038]: https://github.com/aaronyarm/trading-tool-v2/commit/d48e038
+[fc62c1b]: https://github.com/aaronyarm/trading-tool-v2/commit/fc62c1b
+[6828add]: https://github.com/aaronyarm/trading-tool-v2/commit/6828add
+[7a38595]: https://github.com/aaronyarm/trading-tool-v2/commit/7a38595
+[75e3363]: https://github.com/aaronyarm/trading-tool-v2/commit/75e3363
+[880936c]: https://github.com/aaronyarm/trading-tool-v2/commit/880936c
+[800a191]: https://github.com/aaronyarm/trading-tool-v2/commit/800a191
+[c4fd4a0]: https://github.com/aaronyarm/trading-tool-v2/commit/c4fd4a0
+[75eb620]: https://github.com/aaronyarm/trading-tool-v2/commit/75eb620
+[2ee927c]: https://github.com/aaronyarm/trading-tool-v2/commit/2ee927c
+[6f8b78f]: https://github.com/aaronyarm/trading-tool-v2/commit/6f8b78f
+[2e099dd]: https://github.com/aaronyarm/trading-tool-v2/commit/2e099dd
+[5efeb6a]: https://github.com/aaronyarm/trading-tool-v2/commit/5efeb6a
+[9ebfd24]: https://github.com/aaronyarm/trading-tool-v2/commit/9ebfd24
+[378a789]: https://github.com/aaronyarm/trading-tool-v2/commit/378a789
+[7000dce]: https://github.com/aaronyarm/trading-tool-v2/commit/7000dce
+[4609675]: https://github.com/aaronyarm/trading-tool-v2/commit/4609675
+[e47d9e1]: https://github.com/aaronyarm/trading-tool-v2/commit/e47d9e1
+[250ae61]: https://github.com/aaronyarm/trading-tool-v2/commit/250ae61
+[63ccbfb]: https://github.com/aaronyarm/trading-tool-v2/commit/63ccbfb
+[130d5e7]: https://github.com/aaronyarm/trading-tool-v2/commit/130d5e7
+[8873a51]: https://github.com/aaronyarm/trading-tool-v2/commit/8873a51
+[a8e06c2]: https://github.com/aaronyarm/trading-tool-v2/commit/a8e06c2
+[2a5a38a]: https://github.com/aaronyarm/trading-tool-v2/commit/2a5a38a
+[7c8483f]: https://github.com/aaronyarm/trading-tool-v2/commit/7c8483f
+[85ca6ac]: https://github.com/aaronyarm/trading-tool-v2/commit/85ca6ac
+[0eab7de]: https://github.com/aaronyarm/trading-tool-v2/commit/0eab7de
+[eb61cc8]: https://github.com/aaronyarm/trading-tool-v2/commit/eb61cc8
+[9898432]: https://github.com/aaronyarm/trading-tool-v2/commit/9898432
+[d2deb13]: https://github.com/aaronyarm/trading-tool-v2/commit/d2deb13
+[a8a5441]: https://github.com/aaronyarm/trading-tool-v2/commit/a8a5441
+[a608ad4]: https://github.com/aaronyarm/trading-tool-v2/commit/a608ad4
+[b2134a7]: https://github.com/aaronyarm/trading-tool-v2/commit/b2134a7
+[dd627c5]: https://github.com/aaronyarm/trading-tool-v2/commit/dd627c5
+[428e080]: https://github.com/aaronyarm/trading-tool-v2/commit/428e080
+[8b9e7f4]: https://github.com/aaronyarm/trading-tool-v2/commit/8b9e7f4
+[b5fc962]: https://github.com/aaronyarm/trading-tool-v2/commit/b5fc962
+[6e1a798]: https://github.com/aaronyarm/trading-tool-v2/commit/6e1a798
+[d098a1e]: https://github.com/aaronyarm/trading-tool-v2/commit/d098a1e
+[fd4a31b]: https://github.com/aaronyarm/trading-tool-v2/commit/fd4a31b
+[08e30f2]: https://github.com/aaronyarm/trading-tool-v2/commit/08e30f2
+[fef4203]: https://github.com/aaronyarm/trading-tool-v2/commit/fef4203
+[650ac54]: https://github.com/aaronyarm/trading-tool-v2/commit/650ac54
+[962ab01]: https://github.com/aaronyarm/trading-tool-v2/commit/962ab01
+[bedf29b]: https://github.com/aaronyarm/trading-tool-v2/commit/bedf29b
+[fb34d5c]: https://github.com/aaronyarm/trading-tool-v2/commit/fb34d5c
+[b096e1c]: https://github.com/aaronyarm/trading-tool-v2/commit/b096e1c
+[55d26c5]: https://github.com/aaronyarm/trading-tool-v2/commit/55d26c5
+[27a15e2]: https://github.com/aaronyarm/trading-tool-v2/commit/27a15e2
+[a96d2c8]: https://github.com/aaronyarm/trading-tool-v2/commit/a96d2c8
+[9c5458b]: https://github.com/aaronyarm/trading-tool-v2/commit/9c5458b
+[4be9e47]: https://github.com/aaronyarm/trading-tool-v2/commit/4be9e47
+[dcd9531]: https://github.com/aaronyarm/trading-tool-v2/commit/dcd9531
+[cdf0f16]: https://github.com/aaronyarm/trading-tool-v2/commit/cdf0f16
+[8daabdc]: https://github.com/aaronyarm/trading-tool-v2/commit/8daabdc
+[bda1a90]: https://github.com/aaronyarm/trading-tool-v2/commit/bda1a90
+[436c7e0]: https://github.com/aaronyarm/trading-tool-v2/commit/436c7e0
+[b067c5e]: https://github.com/aaronyarm/trading-tool-v2/commit/b067c5e
+[015c955]: https://github.com/aaronyarm/trading-tool-v2/commit/015c955
+[201f57f]: https://github.com/aaronyarm/trading-tool-v2/commit/201f57f
+[7371186]: https://github.com/aaronyarm/trading-tool-v2/commit/7371186
+[1e05580]: https://github.com/aaronyarm/trading-tool-v2/commit/1e05580
+[7fbbc72]: https://github.com/aaronyarm/trading-tool-v2/commit/7fbbc72
+[3d754c6]: https://github.com/aaronyarm/trading-tool-v2/commit/3d754c6
+[4627b2b]: https://github.com/aaronyarm/trading-tool-v2/commit/4627b2b
+[88f385a]: https://github.com/aaronyarm/trading-tool-v2/commit/88f385a
+[e7e14d6]: https://github.com/aaronyarm/trading-tool-v2/commit/e7e14d6
+[adb3dd8]: https://github.com/aaronyarm/trading-tool-v2/commit/adb3dd8
+[ab14205]: https://github.com/aaronyarm/trading-tool-v2/commit/ab14205
+[3f79edc]: https://github.com/aaronyarm/trading-tool-v2/commit/3f79edc
+[dd8f1e5]: https://github.com/aaronyarm/trading-tool-v2/commit/dd8f1e5
+[11e0f99]: https://github.com/aaronyarm/trading-tool-v2/commit/11e0f99
+[91bc5ca]: https://github.com/aaronyarm/trading-tool-v2/commit/91bc5ca
+[70cd673]: https://github.com/aaronyarm/trading-tool-v2/commit/70cd673
+[d14fcec]: https://github.com/aaronyarm/trading-tool-v2/commit/d14fcec
+[d4e5246]: https://github.com/aaronyarm/trading-tool-v2/commit/d4e5246
+[c1f0858]: https://github.com/aaronyarm/trading-tool-v2/commit/c1f0858
+[eaba0c2]: https://github.com/aaronyarm/trading-tool-v2/commit/eaba0c2
+[c445253]: https://github.com/aaronyarm/trading-tool-v2/commit/c445253
+[1871240]: https://github.com/aaronyarm/trading-tool-v2/commit/1871240
