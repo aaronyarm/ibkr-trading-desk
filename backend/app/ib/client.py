@@ -134,6 +134,8 @@ class IbBroker:
         self.rtt_ms: float | None = None
         self._beat_task: asyncio.Task | None = None
         self._sent_at: dict[int, float] = {}
+        # When each order last went to IB (place or modify), kept until it is done, for fill timing.
+        self._placed_at: dict[int, float] = {}
         self.ack_ms: deque[float] = deque(maxlen=50)
         self._revived_at = 0.0
         self._reviving = False
@@ -688,7 +690,7 @@ class IbBroker:
         if intent.attach and parent_id:
             order.parentId = parent_id
         trade = self.ib.placeOrder(contract, order)
-        self._sent_at[int(trade.order.orderId)] = time.perf_counter()
+        self._sent_at[int(trade.order.orderId)] = self._placed_at[int(trade.order.orderId)] = time.perf_counter()
         self._trades[trade.order.orderId] = trade
         self._take_trade(trade)
         return int(trade.order.orderId)
@@ -862,6 +864,8 @@ class IbBroker:
             known = next((order for order in self.book.orders if order.id == str(trade.order.orderId)), None)
             self.book.orders = [order for order in self.book.orders if order.id != str(trade.order.orderId)]
             order_id = int(trade.order.orderId)
+            if status in DONE:
+                self._placed_at.pop(order_id, None)
             if status in DONE and order_id not in self._retired:
                 self._retired.add(order_id)
                 record = known or Order(
@@ -1011,9 +1015,14 @@ class IbBroker:
             price=float(execution.price),
             exec_id=getattr(execution, "execId", ""),
             label=trade.order.orderRef or "",
+            since_sent_ms=self._since_placed(int(trade.order.orderId)),
         )
         self._take_trade(trade)
         self.on_change()
+
+    def _since_placed(self, order_id: int) -> float | None:
+        placed = self._placed_at.get(order_id)
+        return None if placed is None else round((time.perf_counter() - placed) * 1000, 1)
 
     def _on_ticker(self, symbol: str, ticker) -> None:
         quote = self.book.quotes.setdefault(symbol, Quote(0, 0, 0, 0, 0, 0, 0))

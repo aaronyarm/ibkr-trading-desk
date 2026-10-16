@@ -106,6 +106,7 @@ export function Desk(props: { popout?: string }) {
   const pendingRef = useRef<Pending[]>([]);
   // Called when the desk refuses a send, keyed by message id.
   const refused = useRef(new Map<string, () => void>());
+  const sentAt = useRef(new Map<string, number>());
   const previewKey = useRef("");
   const entryKey = useRef("");
   const toastId = useRef(0);
@@ -200,13 +201,16 @@ export function Desk(props: { popout?: string }) {
           } else if (key === previewKey.current) setPreview(message as Preview);
         } else if (message.type === "ack") {
           setPending((items) => items.filter((item) => item.id !== message.id));
+          const started = sentAt.current.get(message.id);
+          sentAt.current.delete(message.id);
+          const total = started === undefined ? "" : ` · total ${(performance.now() - started).toFixed(0)} ms`;
           const onRefused = refused.current.get(message.id);
           refused.current.delete(message.id);
           if (!message.ok) onRefused?.();
           if (typeof message.message === "string" && (message.message.startsWith("Alert:") || message.message.startsWith("Alert action"))) chime();
           if (!message.ok && message.message) notify(message.message, "error");
           else if (message.ok && message.message) {
-            const took = typeof message.latencyUs === "number" ? ` · ${(message.latencyUs / 1000).toFixed(2)} ms` : "";
+            const took = typeof message.latencyUs === "number" ? ` · desk ${(message.latencyUs / 1000).toFixed(2)} ms${total}` : "";
             notify(message.message === "Sent" ? `Order sent${took}` : message.message, "ok");
           }
         }
@@ -258,7 +262,9 @@ export function Desk(props: { popout?: string }) {
     const id = messageId();
     if (onRefused) refused.current.set(id, onRefused);
     setPending((items) => [...items, { id, label }]);
-    ws.send(JSON.stringify({ ...payload, id }));
+    sentAt.current.set(id, performance.now());
+    // pressedAt lets the desk log the full key-press-to-IB time next to its own steps.
+    ws.send(JSON.stringify({ ...payload, id, pressedAt: Date.now() }));
   }
 
   function requestPreview(order: Order, key: string) {

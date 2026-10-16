@@ -313,3 +313,67 @@ def test_cap_binds_before_risk():
 
     shares = size_for_risk(1000, 10.0, 9.9, 10.0, 10_000, 25)
     assert shares * 10.0 <= 2500
+
+
+# Fix 8: every step from the key press to the fill carries a timestamp.
+
+
+def test_sent_entry_records_press_receive_and_place_times(monkeypatch):
+    import asyncio
+    import json
+    import time
+
+    from app.book import Position, Quote
+    from app.desk import Desk
+
+    desk = Desk()
+    asyncio.run(desk._set_symbol("SOUN"))
+    book = desk.fake.book
+    book.quotes["SOUN"] = Quote(10, 10.02, 10.01, 9.8, 10.5, 9.5, 1000)
+    book.positions["SOUN"] = Position("SOUN", 100, 9.5)
+
+    class _IB:
+        ready = True
+        mode = "paper"
+        def __init__(self, book):
+            self.book = book
+        async def send(self, plan):
+            return None
+        def snapshot(self, message):
+            return {}
+
+    desk.ib = _IB(book)
+    desk.mode = "paper"
+    monkeypatch.setattr(desk, "_enforce_health", lambda plan: None)
+    monkeypatch.setattr(desk, "_on_ib", lambda: None)
+    pressed = time.time() * 1000 - 40
+    asyncio.run(desk.submit({"type": "order", "id": "t1", "action": "sell_50", "pressedAt": pressed}))
+    desk.audit.flush()
+    row = desk.store.conn.execute("select data from audit where kind = 'sent' and ref = 't1'").fetchone()
+    data = json.loads(row[0])
+    assert data["pressed_at"] == pressed
+    assert data["received_at"] >= pressed and data["placed_at"] >= data["received_at"]
+    assert data["page_ms"] >= 0
+
+
+def test_fill_carries_the_time_since_the_order_went_out():
+    import time
+    from types import SimpleNamespace
+
+    from app.ib.client import IbBroker
+    from app.store import Store
+
+    broker = IbBroker(Store(), lambda: None)
+    events = []
+    broker.events = lambda kind, symbol, ref, **data: events.append((kind, data))
+    broker._placed_at[5] = time.perf_counter() - 0.25
+    trade = SimpleNamespace(
+        contract=SimpleNamespace(symbol="RKLB", secType="STK"),
+        order=SimpleNamespace(orderId=5, action="BUY", orderRef="", totalQuantity=10, orderType="LMT",
+                              lmtPrice=18.4, auxPrice=None, tif="DAY", parentId=0),
+        orderStatus=SimpleNamespace(status="Filled", filled=10, remaining=0, avgFillPrice=18.4, whyHeld=""),
+    )
+    fill = SimpleNamespace(execution=SimpleNamespace(shares=10, price=18.4, execId="e1"))
+    broker._on_exec(trade, fill)
+    data = next(data for kind, data in events if kind == "fill")
+    assert 200 <= data["since_sent_ms"] < 1000

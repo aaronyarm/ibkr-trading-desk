@@ -184,6 +184,7 @@ class Desk:
 
     async def _submit(self, msg: dict) -> dict:
         started = time.perf_counter()
+        received_at = time.time() * 1000
         outbound: Plan | tuple | None = None
         ib = None
         await self._ensure_opening_range(msg)
@@ -239,7 +240,10 @@ class Desk:
                 elapsed = int((time.perf_counter() - started) * 1_000_000)
                 # Paper: logged only once IB took it, with the time from request to the socket write.
                 sent = [f"Cancel {outbound[1]}"] if isinstance(outbound, tuple) else describe_plan(ib.book, outbound)["lines"]
-                self.audit.log("sent", self.mode, ib.book.symbol, str(msg.get("id", "")), "; ".join(sent), lines=sent, latency_us=elapsed)
+                self.audit.log(
+                    "sent", self.mode, ib.book.symbol, str(msg.get("id", "")), "; ".join(sent),
+                    lines=sent, latency_us=elapsed, **_timing(msg, received_at),
+                )
                 self._forget_marks(ib.book.symbol)
             else:
                 elapsed = int((time.perf_counter() - started) * 1_000_000)
@@ -1653,8 +1657,23 @@ def _optional_int(value) -> int | None:
     return int(_number(value, "Share size looks wrong"))
 
 
+def _timing(msg: dict, received_at: float) -> dict:
+    """Epoch ms for the key press (page clock), the desk receiving it and the order going to IB.
+
+    page_ms mixes two clocks (the PC's and the server's); both run NTP, so it is good to a
+    few ms, and it is clamped at 0 so a small clock offset never shows a negative time.
+    """
+    placed_at = time.time() * 1000
+    out = {"received_at": round(received_at, 1), "placed_at": round(placed_at, 1)}
+    pressed = msg.get("pressedAt")
+    if isinstance(pressed, (int, float)) and pressed > 0:
+        out["pressed_at"] = pressed
+        out["page_ms"] = round(max(0.0, received_at - pressed), 1)
+    return out
+
+
 def _clean(msg: dict) -> dict:
-    return {key: value for key, value in msg.items() if key in {"type", "action", "orderId", "price", "shares", "side", "qty", "orderType"}}
+    return {key: value for key, value in msg.items() if key in {"type", "action", "orderId", "price", "shares", "side", "qty", "orderType", "pressedAt"}}
 
 
 def _describe_request(msg: dict) -> str:
