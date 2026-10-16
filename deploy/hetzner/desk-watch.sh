@@ -25,7 +25,13 @@ check() {
   fi
 }
 
-check desk "curl -s -m 8 -o /dev/null -f http://127.0.0.1:8787/api/state" \
+# A deploy restarts the desk for a few seconds; only a desk still silent 30 s later is down.
+desk_up() {
+  curl -s -m 8 -o /dev/null -f http://127.0.0.1:8787/api/state && return 0
+  sleep 30
+  curl -s -m 8 -o /dev/null -f http://127.0.0.1:8787/api/state
+}
+check desk "desk_up" \
   "The desk service is not answering. Orders are off; stops already at IB still work. Check: systemctl status desk" \
   "The desk service is answering again."
 check gateway "! systemctl is-failed --quiet ibgateway-paper.service" \
