@@ -9,7 +9,7 @@ Sections: **Added** (new features), **Changed** (behaviour changes), **Fixed** (
 ## 2026-10-16 — Live trading, IBKR API audit, safety hardening
 
 ### Added
-- **Currency tag on non-USD holdings.** A position that trades in another currency (VWRP in GBP) shows a small currency tag next to its symbol; its prices and P&L are in that currency, not dollars. ([ccy])
+- **Currency tag on non-USD holdings.** A position that trades in another currency (VWRP in GBP) shows a small currency tag next to its symbol; its prices and P&L are in that currency, not dollars. ([a992574])
 - **Fills survive a desk restart.** On connect the desk reloads today's executions from IB, with their realized P/L, newest first. Fill times are New York time (they were the server's UTC). ([5f4e6fe])
 - **P/L on fills.** The Fills tab has a P/L column: each closing fill's realized P&L (IB's figure, net of commission; the demo book's own in Demo). Opening fills show —. ([d0df0c6])
 - **Bought date on positions.** New Bought column (for example "Oct 14") next to Day. From the desk's own fills; a position bought outside the desk shows the day the desk first saw it. ([a6f90a6])
@@ -146,6 +146,7 @@ Sections: **Added** (new features), **Changed** (behaviour changes), **Fixed** (
 
 ---
 
+[a992574]: https://github.com/aaronyarm/trading-tool-v2/commit/a992574
 [5f4e6fe]: https://github.com/aaronyarm/trading-tool-v2/commit/5f4e6fe
 [19c070b]: https://github.com/aaronyarm/trading-tool-v2/commit/19c070b
 [d0df0c6]: https://github.com/aaronyarm/trading-tool-v2/commit/d0df0c6
