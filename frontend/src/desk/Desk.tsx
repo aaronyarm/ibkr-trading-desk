@@ -757,7 +757,11 @@ export function Desk(props: { popout?: string }) {
             </button>
             <div className="sym-id">
               <h1>{state.symbol}</h1>
-              {position ? <span className="pill long">Long {position.qty.toLocaleString("en-US")}</span> : null}
+              {position ? (
+                <span className={position.qty < 0 ? "pill warn" : "pill long"}>
+                  {position.qty < 0 ? `Short ${Math.abs(position.qty).toLocaleString("en-US")}` : `Long ${position.qty.toLocaleString("en-US")}`}
+                </span>
+              ) : null}
             </div>
             <div className="sym-price">
               <span key={`${quote?.last}`} className={`num last ${tone(quote?.change)} ${flash ? `flash-${flash}` : ""}`}>

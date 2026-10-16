@@ -31,6 +31,9 @@ def test_parse_keeps_massive_sentiment_for_the_symbol_only():
     bare = parse_article(_row(2, now, insight=None, tickers=("A", "B", "C", "D", "RKLB")), "RKLB")
     assert bare.sentiment is None and bare.reason == ""
     assert parse_article({"title": "no time"}, "RKLB") is None
+    hostile = _row(3, now)
+    hostile["article_url"] = "javascript:alert(1)"
+    assert parse_article(hostile, "RKLB").url == ""
 
 
 class _FakeMassive(NewsService):
