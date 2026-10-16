@@ -9,6 +9,7 @@ Sections: **Added** (new features), **Changed** (behaviour changes), **Fixed** (
 ## 2026-10-16 — Live trading, IBKR API audit, safety hardening
 
 ### Added
+- **P/L on fills.** The Fills tab has a P/L column: each closing fill's realized P&L (IB's figure, net of commission; the demo book's own in Demo). Opening fills show —. ([fills-pl])
 - **Bought date on positions.** New Bought column (for example "Oct 14") next to Day. From the desk's own fills; a position bought outside the desk shows the day the desk first saw it. ([a6f90a6])
 - **Phone account summary.** The Book tab on a phone shows net liq, day P&L (and R), unrealized, realized, buying power and cash, which the app bar has no room for. ([5063976])
 - **Pre/Post price on daily charts.** On D, W and M charts, outside 9:30–16:00 New York, the latest trade shows as a dotted orange line labelled Pre or Post on the price axis, like TradingView. ([8063b55])
@@ -51,6 +52,7 @@ Sections: **Added** (new features), **Changed** (behaviour changes), **Fixed** (
 - **Order-safety gaps that could leave or hide a short.** ([8873a51], PR #3)
 
 ### Fixed
+- **No live quotes for London-listed holdings** (VWRP, IUAA, IGLN, SXRC). The desk asked IB for every symbol as a SMART/USD stock, which IB does not know for these ("No security definition"). Held symbols now use IB's own contract from the position report (by conId) for quotes and orders. ([fills-pl])
 - **Desk would not start once RKLB was off every watchlist.** The demo book priced only listed symbols, then read RKLB's price for its demo position and crashed. The server tests caught it and the deploy stopped before restarting the desk. The demo symbols and the active symbol now always get a price. ([cc24866])
 - **Settings could not be closed on the phone.** Dialogs now keep their title bar (with ✕) and their Save / Cancel buttons fixed on screen, clear of the iPhone status bar and home indicator; only the middle scrolls. ([5063976])
 - **Bracket trim cut too deep.** The first trim cut an add's stop down to the fill, leaving the shares held before the add unprotected. Now it subtracts only the unfilled shares. ([c4fd4a0])
@@ -66,6 +68,7 @@ Sections: **Added** (new features), **Changed** (behaviour changes), **Fixed** (
 - Chart news markers start hidden. ([9c5458b])
 
 ### Ops
+- **Tests never touch the live database.** `DESK_DB` sets the desk's database path; the test suite points it at a fresh temporary file. Two tests used to open the live database on the server. ([fills-pl])
 - **Hetzner hardening**: Cloud Firewall `desk-fw` with no public SSH (SSH over Tailscale), password SSH off, OS updates and reboot, Hetzner Backups on.
 - **Tailscale hardening**: server key expiry off, VPN On Demand on the iPhone, stale devices removed, ACL with `tag:desk`.
 - **Backups**: nightly on the server (14 days, private), pulled to the PC daily (30 kept). ([27a15e2])

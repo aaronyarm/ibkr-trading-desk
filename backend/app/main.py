@@ -20,7 +20,8 @@ from app.errors import DeskError
 from app.store import Store
 
 log = logging.getLogger("desk")
-DATA = Path(__file__).resolve().parent.parent / "data" / "desk.sqlite"
+# DESK_DB points tests (and any second copy) at their own database, never the live one.
+DATA = Path(os.environ.get("DESK_DB") or Path(__file__).resolve().parent.parent / "data" / "desk.sqlite")
 ORDER_TYPES = {"order", "manual", "modify", "cancel"}
 
 

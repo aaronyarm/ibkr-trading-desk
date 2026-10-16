@@ -108,6 +108,8 @@ class IbBroker:
         # Bumped on every chart load, so a slow load for an older symbol is dropped when it lands.
         self._pane_gen: dict[str, int] = {}
         self._contracts: dict[str, object] = {}
+        # conId of each held symbol, from IB's position report, so quotes and orders use the right listing.
+        self._position_conids: dict[str, int] = {}
         self._tickers: dict[str, tuple[object, object]] = {}
         self._depth_symbol = ""
         self._pnl = None
@@ -418,9 +420,10 @@ class IbBroker:
         contract = self._contracts.get(symbol)
         if contract is not None:
             return contract
-        from ib_async import Stock
+        from ib_async import Contract, Stock
 
-        contract = Stock(symbol, "SMART", "USD")
+        con_id = self._position_conids.get(symbol)
+        contract = Contract(conId=con_id, exchange="SMART") if con_id else Stock(symbol, "SMART", "USD")
         await self.ib.qualifyContractsAsync(contract)
         if not contract.conId:
             raise DeskError(f"IB does not know {symbol}")
@@ -858,6 +861,11 @@ class IbBroker:
         if qty == 0:
             self.book.positions.pop(contract.symbol, None)
             return
+        con_id = int(getattr(contract, "conId", 0) or 0)
+        if con_id and self._position_conids.get(contract.symbol) != con_id:
+            # IB's own contract for the holding: a London-listed ETF is not a SMART/USD stock.
+            self._position_conids[contract.symbol] = con_id
+            self._contracts.pop(contract.symbol, None)
         self.book.positions[contract.symbol] = Position(contract.symbol, qty, float(position.avgCost))
         self.ensure_quote(contract.symbol)
 
@@ -994,7 +1002,13 @@ class IbBroker:
         # IB sends realized P&L with the commission report. Opening fills carry an unset value.
         value = _num(getattr(report, "realizedPNL", None))
         if value is not None and value != 0:
+            exec_id = getattr(getattr(fill, "execution", None), "execId", "") or ""
+            for row in self.book.fills:
+                if exec_id and row.exec_id == exec_id:
+                    row.pnl = value
+                    break
             self._emit("realized", trade.contract.symbol, trade.order.orderId, value=round(value, 2))
+            self.on_change()
 
     def _on_open(self, trade) -> None:
         self._take_trade(trade)
@@ -1010,6 +1024,7 @@ class IbBroker:
                 trade.order.action,
                 int(float(execution.shares)),
                 float(execution.price),
+                exec_id=getattr(execution, "execId", "") or "",
             ),
         )
         self.book.fills = self.book.fills[:40]

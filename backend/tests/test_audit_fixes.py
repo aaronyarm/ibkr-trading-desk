@@ -497,3 +497,79 @@ def test_desk_starts_when_no_list_holds_the_demo_symbols():
     desk = Desk(store)
     assert desk.fake.book.quotes["RKLB"].last > 0
     assert desk.state()["symbol"]
+
+
+# Fills show realized P/L; positions quote on their own IB contract; tests never touch the live database.
+
+
+def test_ib_fill_takes_realized_pnl_from_the_commission_report():
+    from types import SimpleNamespace
+
+    from app.ib.client import IbBroker
+    from app.store import Store
+
+    broker = IbBroker(Store(), lambda: None)
+    trade = SimpleNamespace(
+        contract=SimpleNamespace(symbol="RKLB", secType="STK"),
+        order=SimpleNamespace(orderId=5, action="SELL", orderRef="", totalQuantity=10, orderType="LMT",
+                              lmtPrice=19.0, auxPrice=None, tif="DAY", parentId=0),
+        orderStatus=SimpleNamespace(status="Filled", filled=10, remaining=0, avgFillPrice=19.0, whyHeld=""),
+    )
+    fill = SimpleNamespace(execution=SimpleNamespace(shares=10, price=19.0, execId="e9"))
+    broker._on_exec(trade, fill)
+    assert broker.book.fills[0].pnl is None
+    broker._on_commission(trade, fill, SimpleNamespace(realizedPNL=11.5))
+    assert broker.book.fills[0].pnl == 11.5
+    from app.book import _fill_dict
+
+    assert _fill_dict(broker.book.fills[0])["pnl"] == 11.5
+
+
+def test_demo_sell_fill_carries_its_pnl():
+    import asyncio
+
+    from app.desk import Desk
+
+    desk = Desk()
+    asyncio.run(desk.submit({"type": "order", "id": "s", "action": "sell_50", "confirmed": True}))
+    sells = [fill for fill in desk.fake.book.fills if fill.side == "SELL"]
+    assert sells and sells[0].pnl is not None
+
+
+def test_position_contract_is_used_for_its_quotes():
+    import asyncio
+    from types import SimpleNamespace
+
+    from app.ib.client import IbBroker
+    from app.store import Store
+
+    broker = IbBroker(Store(), lambda: None)
+    asked = []
+
+    async def qualify(contract):
+        asked.append(contract)
+        contract.symbol = "VWRP"
+        contract.currency = "GBP"
+        return [contract]
+
+    broker.ib = SimpleNamespace(qualifyContractsAsync=qualify)
+    broker.book.account_id = "U1"
+    position = SimpleNamespace(
+        contract=SimpleNamespace(symbol="VWRP", secType="STK", conId=4242, currency="GBP"),
+        account="U1", position=110, avgCost=100.0,
+    )
+    broker._take_position(position)
+    contract = asyncio.run(broker._contract("VWRP"))
+    assert contract.conId == 4242 and contract.currency == "GBP"
+    assert asked and asked[0].conId == 4242
+
+
+def test_tests_use_their_own_database():
+    import os
+    from pathlib import Path
+
+    from app import main
+
+    live = Path(main.__file__).resolve().parent.parent / "data" / "desk.sqlite"
+    assert Path(main.DATA).resolve() != live.resolve()
+    assert os.environ.get("DESK_DB")

@@ -29,6 +29,7 @@ Other services on the same server (EP Desk, the SA and EP bots, the cycling coac
 | `DESK_TELEGRAM_TOKEN` / `DESK_TELEGRAM_CHAT` | Telegram bot and chat | Off without them |
 | `DESK_EP_URL` | EP Desk scanner `/api/movers`, for the EP gappers list | Off without it |
 | `MASSIVE_API_KEY` | Massive news | News off without it |
+| `DESK_DB` | Database path | `backend/data/desk.sqlite`. The test suite sets its own temporary file |
 
 Never print or `cat` this file; it holds the bot token and API keys. To add a line, append it (`echo "KEY=value" >> /opt/desk/desk.env`) and restart the desk.
 

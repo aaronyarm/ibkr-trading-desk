@@ -294,6 +294,7 @@ function Fills(props: { rows: Fill[] }) {
               <th>Side</th>
               <th>Qty</th>
               <th>Price</th>
+              <th title="Realized P/L of a closing fill, net of commission">P/L</th>
             </tr>
           </thead>
           <tbody>
@@ -304,6 +305,7 @@ function Fills(props: { rows: Fill[] }) {
                 <td className={row.side === "BUY" ? "up" : "down"}>{row.side}</td>
                 <td>{row.qty}</td>
                 <td>{px(row.price)}</td>
+                <td className={row.pnl == null ? "faint" : tone(row.pnl)}>{row.pnl == null ? "—" : money(row.pnl)}</td>
               </tr>
             ))}
           </tbody>

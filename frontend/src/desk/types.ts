@@ -87,6 +87,8 @@ export type Fill = {
   side: string;
   qty: number;
   price: number;
+  // Realized P&L of a closing fill (IB's figure, net of commission). Null on an opening fill.
+  pnl?: number | null;
 };
 
 export type Pane = {

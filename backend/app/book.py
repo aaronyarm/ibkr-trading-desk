@@ -74,6 +74,9 @@ class Fill:
     side: str
     qty: int
     price: float
+    exec_id: str = ""
+    # Realized P&L of a closing fill: IB's figure (net of commission) or the demo book's. None on an opening fill.
+    pnl: float | None = None
 
 
 @dataclass
@@ -625,6 +628,7 @@ class FakeBroker:
 
     def _fill(self, order: Order) -> None:
         quote = self.book.quotes[order.symbol]
+        realized: float | None = None
         if order.side == "BUY":
             price = min(order.limit_price, quote.ask) if order.limit_price else quote.ask
             position = self.book.positions.get(order.symbol)
@@ -650,7 +654,7 @@ class FakeBroker:
         order.status = "Filled"
         self.book.fills.insert(
             0,
-            Fill(datetime.now().strftime("%H:%M:%S"), order.symbol, order.side, order.qty, price),
+            Fill(datetime.now().strftime("%H:%M:%S"), order.symbol, order.side, order.qty, price, pnl=realized),
         )
         self._emit("fill", order.symbol, order.id, side=order.side, qty=order.qty, price=price, label=order.label)
         retire(self.book, order, "Filled", order.qty, price)
@@ -1036,6 +1040,7 @@ def _fill_dict(fill: Fill) -> dict:
         "side": fill.side,
         "qty": fill.qty,
         "price": fill.price,
+        "pnl": None if fill.pnl is None else round(fill.pnl, 2),
     }
 
 
