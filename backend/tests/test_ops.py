@@ -250,6 +250,82 @@ def test_short_gateway_drop_is_silent_and_long_one_alerts(monkeypatch):
     _run(go())
 
 
+def test_long_drop_alerts_once_then_rare_reminders(monkeypatch):
+    import app.desk as desk_module
+
+    monkeypatch.setattr(desk_module, "DROP_GRACE", 0.05)
+    monkeypatch.setattr(desk_module, "DROP_REMIND", 0.2)
+
+    async def go():
+        desk = _paper_desk([])
+        desk.ib.ready = False
+        desk._gateway_event("disconnect", "Gateway dropped the connection")
+        await asyncio.sleep(0.1)
+        # Every failed reconnect reports another disconnect; none may add an alert.
+        for _ in range(5):
+            desk._gateway_event("disconnect", "Gateway dropped the connection")
+            await asyncio.sleep(0.01)
+        assert sum("down" in line for line in desk.alerts.queue) == 1
+        await asyncio.sleep(0.2)
+        assert sum("down" in line for line in desk.alerts.queue) == 2
+        desk._gateway_event("connect", "Reconnected after 40 tries")
+        assert desk.alerts.queue[-1] == "Desk · Gateway is back. Reconnected after 40 tries"
+        await asyncio.sleep(0.3)
+        assert desk.alerts.queue[-1] == "Desk · Gateway is back. Reconnected after 40 tries"
+
+    _run(go())
+
+
+def test_drop_alert_says_logged_out_when_attempts_time_out(monkeypatch):
+    import app.desk as desk_module
+
+    monkeypatch.setattr(desk_module, "DROP_GRACE", 0.05)
+
+    async def go():
+        desk = _paper_desk([])
+        desk.ib.ready = False
+        desk.ib.timeouts = 3
+        desk._gateway_event("disconnect", "Gateway dropped the connection")
+        await asyncio.sleep(0.1)
+        line = desk.alerts.queue[-1]
+        assert "logged out" in line and "Disconnect" in line and "IBKR Mobile" in line
+        assert "keeps retrying" not in line
+
+    _run(go())
+
+
+def test_reconnect_counts_timeouts_in_a_row(monkeypatch):
+    from app.ib import client as client_module
+
+    monkeypatch.setattr(client_module, "reconnect_delay", lambda attempt: 0)
+    broker = client_module.IbBroker.__new__(client_module.IbBroker)
+    broker.want = True
+    broker._attempt = 0
+    broker.timeouts = 0
+    broker._endpoint = ("127.0.0.1", 4002, 1)
+    broker.ib = SimpleNamespace(isConnected=lambda: False)
+    calls = []
+
+    async def resume(host, port, client_id):
+        calls.append(1)
+        if len(calls) == 3:
+            broker.want = False
+        raise TimeoutError()
+
+    broker._resume = resume
+    _run(broker._reconnect())
+    assert broker.timeouts == 3
+
+    async def refused(host, port, client_id):
+        broker.want = False
+        raise ConnectionRefusedError(111, "refused")
+
+    broker.want = True
+    broker._resume = refused
+    _run(broker._reconnect())
+    assert broker.timeouts == 0
+
+
 def test_refresh_url_targets_the_same_ep_desk():
     assert ep_feed.refresh_url("http://127.0.0.1:8000/api/movers") == "http://127.0.0.1:8000/api/refresh"
 

@@ -116,6 +116,9 @@ class IbBroker:
         self._depth_symbol = ""
         self._pnl = None
         self._attempt = 0
+        # Reconnect attempts in a row that timed out: the port is open but the Gateway never answers,
+        # which is what a logged-out Gateway (stuck on a login dialog) looks like.
+        self.timeouts = 0
         self._delayed = False
         self._endpoint: tuple[str, int, int] = ("127.0.0.1", 4002, 1)
         self._reconnecting = False
@@ -1301,6 +1304,7 @@ class IbBroker:
                     if self.on_resync is not None:
                         self.on_resync()
                     self._attempt = 0
+                    self.timeouts = 0
                     self.on_change()
                     return
                 except DeskError as exc:
@@ -1315,6 +1319,7 @@ class IbBroker:
                     self.on_change()
                     return
                 except Exception as exc:
+                    self.timeouts = self.timeouts + 1 if isinstance(exc, TimeoutError) else 0
                     log.warning("reconnect attempt %s failed: %s", self._attempt, repr(exc) if isinstance(exc, TimeoutError) else exc)
                     if self.ib.isConnected():
                         self.ib.disconnect()

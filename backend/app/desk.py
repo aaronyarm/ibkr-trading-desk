@@ -51,6 +51,10 @@ PUSH_DELAY = 0.1
 TRAIL_EVERY = 10
 # Alerts: a Gateway drop is reported only if it outlasts a normal reconnect (the nightly restart takes ~1 min).
 DROP_GRACE = 150
+# While it stays down, one reminder this often (not one per failed reconnect).
+DROP_REMIND = 3 * 3600
+# Reconnects in a row that time out with the port open: the Gateway is logged out, not restarting.
+LOGGED_OUT_TIMEOUTS = 2
 UNPROTECTED_GRACE = 30
 FEED_GRACE = 30
 ORH_ACTIONS = {"buy_orh_1", "buy_orh_5"}
@@ -1050,16 +1054,27 @@ class Desk:
                 pass
 
     async def _alert_if_still_down(self) -> None:
+        """One alert per outage after the grace, then a reminder every DROP_REMIND while still down."""
         await asyncio.sleep(DROP_GRACE)
-        ib = self.ib
-        if self.mode in BROKER_MODES and ib is not None and ib.want and not ib.ready:
+        while self._still_down():
+            first = not self._drop_alerted
             self._drop_alerted = True
-            self.alerts.notify(
-                f"Gateway has been down for {DROP_GRACE // 60}+ min. Orders are off; stops already at IB still work. The desk keeps retrying.",
-                key="drop",
-                cooldown=1800,
-                category="gateway",
+            self.alerts.notify(self._drop_text(first), category="gateway")
+            await asyncio.sleep(DROP_REMIND)
+
+    def _still_down(self) -> bool:
+        ib = self.ib
+        return self.mode in BROKER_MODES and ib is not None and ib.want and not ib.ready
+
+    def _drop_text(self, first: bool) -> str:
+        lead = f"Gateway has been down for {DROP_GRACE // 60}+ min." if first else "Gateway is still down."
+        if getattr(self.ib, "timeouts", 0) >= LOGGED_OUT_TIMEOUTS:
+            return (
+                f"{lead} It is running but not answering, so it is most likely logged out of IBKR "
+                "(another login with the same username, or IB's reset). Orders are off; stops already at IB still work. "
+                "To fix: Disconnect, then Connect on the desk, and approve the login in IBKR Mobile."
             )
+        return f"{lead} Orders are off; stops already at IB still work. The desk keeps retrying."
 
     async def run_watch(self) -> None:
         """Every few seconds: positions with no stop, and a feed or IB link gone quiet."""

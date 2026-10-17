@@ -331,7 +331,7 @@ Messages go to one chat (`DESK_TELEGRAM_TOKEN`, `DESK_TELEGRAM_CHAT`), queued of
 | Order rejections | IB rejected an order, in plain words plus IB's text |
 | Price alerts | Alert fired, and the ask-first prompt for alert actions |
 | Position without a stop | A position held 30 s with no working stop |
-| Gateway drops and connects | A drop that outlasts a normal reconnect (150 s), the recovery, refused reconnects, failed connects, the live 2FA prompt |
+| Gateway drops and connects | A drop that outlasts a normal reconnect (150 s), once per outage with a reminder every 3 h, naming a logged-out Gateway and its fix; the recovery, refused reconnects, failed connects, the live 2FA prompt |
 | Stale feed / IB not answering | Entries blocked for 30 s by the watchdog, and the recovery |
 | Kill switch | Entries locked for the day |
 

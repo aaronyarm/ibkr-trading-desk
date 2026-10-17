@@ -107,7 +107,8 @@ The Log tab in the page shows the same audit log live, with CSV export.
 
 | Situation | What to do |
 |---|---|
-| Telegram: "Gateway has been down for 2+ min" | The desk keeps retrying on its own. Check `journalctl -u ibgateway-<mode>`. For live, a weekly 2FA may be waiting on the phone |
+| Telegram: "Gateway has been down for 2+ min … keeps retrying" | The desk keeps retrying on its own (one alert per outage, a reminder every 3 h). Check `journalctl -u ibgateway-<mode>`. For live, a weekly 2FA may be waiting on the phone |
+| Telegram: "… most likely logged out of IBKR" | The Gateway is running but stuck on a login dialog: another login with the same username took the session, or IB's reset. Retrying cannot fix it. Disconnect, then Connect on the desk (restarts the unit) and approve the login in IBKR Mobile. Avoid logging in to TWS or Client Portal with the Gateway's username while it runs |
 | Telegram: "desk service is not answering" | `systemctl status desk`, `journalctl -u desk`; `systemctl restart desk` |
 | Telegram: "Gateway … failed to start 3 times" | Login problem. Fix `live.ini`/`paper.ini`, then Connect again (the start limit resets after 10 min, or `systemctl reset-failed ibgateway-<mode>`) |
 | "Gateway reconnect refused: not the live account" | The Gateway logged in to the wrong account; reconnecting stopped on purpose. Fix the login, then Connect |
