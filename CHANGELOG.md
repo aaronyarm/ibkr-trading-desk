@@ -9,8 +9,8 @@ Sections: **Added** (new features), **Changed** (behaviour changes), **Fixed** (
 ## 2026-10-17 — Gateway alerts, weekend prices, Bought dates
 
 ### Fixed
-- **Positions priced at cost when the market is closed.** On weekends and overnight IB sends no last trade for some symbols (KO, DBC, SGOV, SXRC), so their Last fell back to the average cost and Open P&L and R read 0. Last now uses IB's close until a trade prints. A close never counts as a fresh price, so entries stay blocked on it. ([QFIX])
-- **Bought dates reset by a reconnect.** A Gateway that logs back in reports ready a moment before IB streams the positions, and that empty moment erased every Bought date. A position now has to be missing for 2 minutes before its date is dropped. ([QFIX])
+- **Positions priced at cost when the market is closed.** On weekends and overnight IB sends no last trade for some symbols (KO, DBC, SGOV, SXRC), so their Last fell back to the average cost and Open P&L and R read 0. Last now uses IB's close until a trade prints. A close never counts as a fresh price, so entries stay blocked on it. ([1f0383f])
+- **Bought dates reset by a reconnect.** A Gateway that logs back in reports ready a moment before IB streams the positions, and that empty moment erased every Bought date. A position now has to be missing for 2 minutes before its date is dropped. ([1f0383f])
 - **One "Gateway down" alert per outage.** Every failed reconnect restarted the 2-minute check, so a long outage sent the same Telegram message every 30 minutes (about 12 on 2026-10-17). Now: one alert after 150 s, one reminder every 3 hours while it stays down, and "Gateway is back" on recovery. ([0f9ff90])
 
 ### Changed
@@ -245,3 +245,4 @@ Sections: **Added** (new features), **Changed** (behaviour changes), **Fixed** (
 [c445253]: https://github.com/aaronyarm/trading-tool-v2/commit/c445253
 [1871240]: https://github.com/aaronyarm/trading-tool-v2/commit/1871240
 [0f9ff90]: https://github.com/aaronyarm/trading-tool-v2/commit/0f9ff90
+[1f0383f]: https://github.com/aaronyarm/trading-tool-v2/commit/1f0383f
