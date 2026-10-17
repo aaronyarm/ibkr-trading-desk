@@ -290,7 +290,7 @@ With confirm mode on, a button needs a second click or key press.
 
 ## Book: positions, orders, fills, tape
 
-- **Positions**: a currency tag on any holding that does not trade in USD (its prices and P&L are in that currency), bought date and days in trade (from the desk's fill log; a position bought outside the desk shows the day the desk first saw it), shares, average, last, P&L, R, protection status (positions without a stop are flagged), breakeven / locked R. A row opens the Trade tab on the phone.
+- **Positions**: a currency tag on any holding that does not trade in USD (its prices and P&L are in that currency), bought date and days in trade (from the desk's fill log; a position bought outside the desk shows the day the desk first saw it; a reconnect keeps the date), shares, average, last (the close when the market is shut and nothing has traded), P&L, R, protection status (positions without a stop are flagged), breakeven / locked R. A row opens the Trade tab on the phone.
 - **Orders**: Open (status, Cancel per order, Cancel all) and Done today (filled with fill price and partial fills, cancelled, inactive).
 - **Fills**: today's fills (reloaded from IB after a restart), with New York time, symbol, side, quantity, price and **P/L** (realized on closing fills, net of commission).
 - **Tape** (time and sales for the active symbol, tick by tick), **Depth** (market depth bars).

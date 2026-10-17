@@ -1117,6 +1117,9 @@ class IbBroker:
         close = _num(ticker.close)
         if close and close > 0:
             quote.prev = close
+            if not quote.last:
+                # Market closed and no trade since the stream opened: IB sends only the close.
+                quote.last = close
         high = _num(ticker.high)
         low = _num(ticker.low)
         if high and high > 0:

@@ -86,6 +86,20 @@ def test_closing_forgets_the_date_and_an_unsettled_book_changes_nothing():
     assert rows[0]["openedDay"] == "2026-10-15"
 
 
+def test_a_reconnect_that_briefly_shows_no_positions_keeps_the_dates():
+    conn = _audit_conn([])
+    held = Held(conn)
+    held.annotate("live", [{"symbol": "KO", "qty": 74}], now=_ts("2026-10-16 12:00"))
+    # The Gateway logs back in and reports ready before IB has streamed the positions.
+    held.annotate("live", [], now=_ts("2026-10-17 15:54"))
+    rows = [{"symbol": "KO", "qty": 74}]
+    held.annotate("live", rows, now=_ts("2026-10-17 15:54") + 5)
+    assert rows[0]["openedDay"] == "2026-10-16"
+    again = [{"symbol": "KO", "qty": 74}]
+    Held(conn).annotate("live", again, now=_ts("2026-10-17 16:00"))  # and after a restart
+    assert again[0]["openedDay"] == "2026-10-16"
+
+
 def test_snapshot_rows_carry_days_held():
     rows = Desk().state()["positions"]
     assert rows and all(row["daysHeld"] >= 1 and row["openedDay"] for row in rows)

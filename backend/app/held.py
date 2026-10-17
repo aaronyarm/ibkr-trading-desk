@@ -16,6 +16,8 @@ from zoneinfo import ZoneInfo
 from app import calendar
 
 NY = ZoneInfo("America/New_York")
+# A position missing for less than this is a reconnect still loading, not a close: its date is kept.
+GONE_GRACE = 120.0
 
 
 def ny_date(stamp: float) -> date:
@@ -39,6 +41,8 @@ class Held:
             (mode, symbol): opened for mode, symbol, opened in conn.execute("select mode, symbol, opened from held")
         }
         self._seen: dict[str, frozenset[str]] = {}
+        # When each recorded position was first missing from a settled book.
+        self._gone: dict[tuple[str, str], float] = {}
 
     def annotate(self, mode: str, rows: list[dict], now: float | None = None, settled: bool = True) -> None:
         """Add openedDay and daysHeld to each position row.
@@ -48,7 +52,8 @@ class Held:
         now = time.time() if now is None else now
         sizes = {row["symbol"]: int(row.get("qty", 0)) for row in rows if row.get("qty", 0) > 0}
         held = frozenset(sizes)
-        if settled and self._seen.get(mode) != held:
+        pending = any(key[0] == mode for key in self._gone)
+        if settled and (self._seen.get(mode) != held or pending):
             self._sync(mode, sizes, now)
             self._seen[mode] = held
         today = ny_date(now)
@@ -62,15 +67,25 @@ class Held:
 
     def _sync(self, mode: str, held: dict[str, int], now: float) -> None:
         for key in [key for key in self._opened if key[0] == mode and key[1] not in held]:
-            del self._opened[key]
-            self.conn.execute("delete from held where mode = ? and symbol = ?", key)
+            gone = self._gone.setdefault(key, now)
+            if now - gone >= GONE_GRACE:
+                self._forget(key)
         for symbol in held:
-            if (mode, symbol) in self._opened:
+            key = (mode, symbol)
+            gone = self._gone.pop(key, None)
+            if gone is not None and now - gone >= GONE_GRACE:
+                self._forget(key)
+            if key in self._opened:
                 continue
             opened = self._from_fills(mode, symbol, held[symbol]) or now
-            self._opened[(mode, symbol)] = opened
+            self._opened[key] = opened
             self.conn.execute("insert or replace into held values (?, ?, ?)", (mode, symbol, opened))
         self.conn.commit()
+
+    def _forget(self, key: tuple[str, str]) -> None:
+        self._opened.pop(key, None)
+        self._gone.pop(key, None)
+        self.conn.execute("delete from held where mode = ? and symbol = ?", key)
 
     def _from_fills(self, mode: str, symbol: str, size: int) -> float | None:
         """The fill that last took the position from flat to long, if the log accounts for every share held.

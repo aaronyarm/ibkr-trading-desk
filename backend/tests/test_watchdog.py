@@ -210,6 +210,19 @@ def test_empty_ticker_update_is_not_fresh():
     assert broker.book.delayed is False
 
 
+def test_closed_market_with_no_last_trade_shows_the_close():
+    """Weekends and overnight IB sends only the close; the position must not price at its average cost."""
+    broker = _paper_broker()
+    nan = float("nan")
+    closed = SimpleNamespace(last=nan, bid=nan, ask=nan, close=60.57, high=nan, low=nan, volume=nan, marketPrice=lambda: nan, marketDataType=1)
+    broker._on_ticker("KO", closed)
+    assert broker.book.quotes["KO"].last == 60.57
+    assert "KO" not in broker.quote_ts  # a close is not a fresh price; entries stay blocked on it
+    live = SimpleNamespace(last=61.0, bid=60.99, ask=61.01, close=60.57, high=61.2, low=60.4, volume=10, marketPrice=lambda: 61.0, marketDataType=1)
+    broker._on_ticker("KO", live)
+    assert broker.book.quotes["KO"].last == 61.0
+
+
 def test_slow_chart_load_for_old_symbol_does_not_overwrite_new_one():
     """Switching GOOG then NVDL quickly: GOOG's late history must not land on NVDL's chart."""
 
