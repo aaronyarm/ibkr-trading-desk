@@ -9,10 +9,10 @@ Sections: **Added** (new features), **Changed** (behaviour changes), **Fixed** (
 ## 2026-10-17 — Gateway alerts
 
 ### Fixed
-- **One "Gateway down" alert per outage.** Every failed reconnect restarted the 2-minute check, so a long outage sent the same Telegram message every 30 minutes (about 12 on 2026-10-17). Now: one alert after 150 s, one reminder every 3 hours while it stays down, and "Gateway is back" on recovery. ([GWALERT])
+- **One "Gateway down" alert per outage.** Every failed reconnect restarted the 2-minute check, so a long outage sent the same Telegram message every 30 minutes (about 12 on 2026-10-17). Now: one alert after 150 s, one reminder every 3 hours while it stays down, and "Gateway is back" on recovery. ([0f9ff90])
 
 ### Changed
-- **Logged-out Gateway is named.** When reconnects keep timing out with the API port open, the Gateway is stuck logged out (another login with the same username, or IB's reset) and retrying cannot fix it. The alert says so and gives the fix: Disconnect, then Connect, and approve the login in IBKR Mobile. ([GWALERT])
+- **Logged-out Gateway is named.** When reconnects keep timing out with the API port open, the Gateway is stuck logged out (another login with the same username, or IB's reset) and retrying cannot fix it. The alert says so and gives the fix: Disconnect, then Connect, and approve the login in IBKR Mobile. ([0f9ff90])
 
 ## 2026-10-16 — Live trading, IBKR API audit, safety hardening
 
@@ -242,3 +242,4 @@ Sections: **Added** (new features), **Changed** (behaviour changes), **Fixed** (
 [eaba0c2]: https://github.com/aaronyarm/trading-tool-v2/commit/eaba0c2
 [c445253]: https://github.com/aaronyarm/trading-tool-v2/commit/c445253
 [1871240]: https://github.com/aaronyarm/trading-tool-v2/commit/1871240
+[0f9ff90]: https://github.com/aaronyarm/trading-tool-v2/commit/0f9ff90
