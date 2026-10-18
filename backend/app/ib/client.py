@@ -410,8 +410,10 @@ class IbBroker:
         span = premarket_range([_ib_bar(bar) for bar in rows], today)
         if span is None:
             self.book.premarket.pop(symbol, None)
+            self.book.premarket_day.pop(symbol, None)
         else:
             self.book.premarket[symbol] = span
+            self.book.premarket_day[symbol] = today
         self.on_change()
 
     async def reload_panes(self, following_only: bool = False) -> None:

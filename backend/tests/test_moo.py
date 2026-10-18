@@ -17,7 +17,8 @@ SATURDAY = datetime(2026, 10, 24, 12, 0, tzinfo=NY)
 
 def _view(**extra):
     base = dict(symbol="RKLB", qty=0, avg=0.0, bid=18.40, ask=18.42, last=18.41, high=19.0, low=17.5,
-                account_size=30_000, r_dollars=100, max_position_pct=100, low3=17.0, now=PREMARKET)
+                account_size=30_000, r_dollars=100, max_position_pct=100, low3=17.0, now=PREMARKET,
+                premarket=(18.9, 17.5))
     base.update(extra)
     return View(**base)
 
@@ -47,12 +48,36 @@ def test_half_r_moo_and_other_stop_bases():
     l3 = build_plan(_view(), "moo_100_l3", None, None)
     assert next(i for i in l3.intents if i.attach).stop_price == 16.99
     mid = build_plan(_view(), "moo_100_mid", None, None)
-    assert next(i for i in mid.intents if i.attach).stop_price == 18.24
+    assert next(i for i in mid.intents if i.attach).stop_price == 18.19
 
 
 @pytest.mark.parametrize("now", [PREMARKET, AFTER_CLOSE, SATURDAY])
-def test_moo_is_accepted_outside_the_session(now):
-    assert build_plan(_view(now=now), "moo_100_lod", None, None).intents
+def test_moo_on_the_3_day_low_is_accepted_outside_the_session(now):
+    assert build_plan(_view(now=now), "moo_100_l3", None, None).intents
+
+
+def test_moo_low_of_day_before_the_open_is_the_premarket_low():
+    plan = build_plan(_view(low=0, high=0, premarket=(19.2, 18.0)), "moo_100_lod", None, None)
+    stop = next(intent for intent in plan.intents if intent.attach)
+    assert stop.stop_price == 17.99
+    assert stop.label == "pre-market low stop"
+
+
+def test_moo_half_range_before_the_open_is_the_middle_of_the_premarket():
+    plan = build_plan(_view(low=0, high=0, premarket=(18.8, 17.6)), "moo_100_mid", None, None)
+    assert next(intent for intent in plan.intents if intent.attach).stop_price == 18.19
+
+
+def test_moo_low_of_day_needs_the_premarket():
+    with pytest.raises(DeskError, match="pre-market range"):
+        build_plan(_view(premarket=None), "moo_100_lod", None, None)
+
+
+@pytest.mark.parametrize("now", [AFTER_CLOSE, SATURDAY])
+def test_moo_low_of_day_is_refused_away_from_the_premarket(now):
+    # Today's low or Friday's low is not the premarket of the day the order fills.
+    with pytest.raises(DeskError, match="4:00 New York"):
+        build_plan(_view(now=now), "moo_100_lod", None, None)
 
 
 def test_moo_is_refused_after_the_auction_cutoff():

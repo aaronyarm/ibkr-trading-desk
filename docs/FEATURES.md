@@ -189,7 +189,7 @@ All entries are long only. Each one is sized from your risk unless it says other
 | Buy $10 risk | Limit 1 cent over the ask | $1 under the limit | $10 risk, at most 10 shares or $5,000 |
 | Freeroll add | Limit 0.3% over the ask | At the typed price | Sized so a stop at that price closes the whole position at breakeven: the open gain on the shares held pays for the new shares' loss |
 | Test buy at the open | Market-on-open | At the typed price | $20 risk |
-| 1R / ½R at the open (Entry › Buy at the open) | Market-on-open (MKT, TIF OPG): fills in the opening auction. Refused from 9:28 New York to the close on a trading day; sent after the close it waits for the next open | Low of day, midpoint or 3-day low | 1R / ½R, sized off the ask now (the last if no ask). A gap up fills higher and risks more than the preview |
+| 1R / ½R at the open (Entry › Buy at the open) | Market-on-open (MKT, TIF OPG): fills in the opening auction. Refused from 9:28 New York to the close on a trading day; sent after the close it waits for the next open | Before the open, "low of day" is the **pre-market low** and "midpoint" the middle of the pre-market range (1 cent under), so those two work only on a trading day from 4:00 New York until 9:28. 3-day low works any time | 1R / ½R, sized off the ask now (the last if no ask). A gap up fills higher and risks more than the preview |
 
 **Rules every entry follows:**
 - Limit prices round **up** onto the tick; stops round **down** (1 cent at $1 and above, 0.01 cent below $1).
