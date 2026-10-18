@@ -78,6 +78,7 @@ TRAIL_TO = re.compile(r"to ([0-9]+(?:\.[0-9]+)?)")
 SETTING_FIELDS = {
     "tradingCapital": ("trading_capital", lambda value: value >= 0),
     "riskPct": ("risk_pct", lambda value: 0 < value <= 10),
+    "stopPct": ("stop_pct", lambda value: 0 < value <= 50),
     "maxPositionPct": ("max_position_pct", lambda value: 1 <= value <= 100),
     "maxShares": ("max_shares", lambda value: value >= 1),
     "maxNotional": ("max_notional", lambda value: value > 0),

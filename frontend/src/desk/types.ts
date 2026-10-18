@@ -252,6 +252,8 @@ export type Settings = {
   riskPct: number;
   maxPositionPct: number;
   orhStop: "lod" | "mid" | "l3";
+  // The "% of price" stop: 1 = 1% under the entry.
+  stopPct?: number;
   balance: number;
   capitalUsed: number;
   rDollars: number;

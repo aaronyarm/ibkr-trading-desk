@@ -20,6 +20,8 @@ SETTINGS = (
     ("risk_pct", "risk_pct", float),
     ("max_position_pct", "max_position_pct", float),
     ("orh_stop", "orh_stop", str),
+    # The "% of price" stop: 1 = a stop 1% under the entry.
+    ("stop_pct", "stop_pct", float),
     ("max_shares", "max_shares", lambda value: int(float(value))),
     ("max_notional", "max_notional", float),
     ("confirm_orders", "confirm_orders", lambda value: str(value) in {"1", "true", "True"}),
@@ -121,6 +123,7 @@ class Book:
     risk_pct: float = 0.25
     max_position_pct: float = 25
     orh_stop: str = "lod"
+    stop_pct: float = 1.0
     # Derived by apply_risk from the two above and the live balance. Never set directly.
     account_size: float = 30_000
     r_dollars: float = 50
@@ -261,6 +264,7 @@ def make_view(book: Book) -> View:
         max_position_pct=book.max_position_pct,
         low3=_three_day_low(book, quote),
         orh_stop=book.orh_stop,
+        stop_pct=book.stop_pct,
         or_high_1=book.or_high.get(1),
         or_high_5=book.or_high.get(5),
         ema10=stats.ema10 if stats else None,
@@ -825,6 +829,7 @@ def public_state(book: Book, mode: str, ready: bool, message: str) -> dict:
             "riskPct": book.risk_pct,
             "maxPositionPct": book.max_position_pct,
             "orhStop": book.orh_stop,
+            "stopPct": book.stop_pct,
             "balance": round(balance(book), 2),
             "capitalUsed": round(book.account_size, 2),
             "rDollars": book.r_dollars,

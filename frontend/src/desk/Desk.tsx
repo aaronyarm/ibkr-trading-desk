@@ -352,6 +352,7 @@ export function Desk(props: { popout?: string }) {
   const entrySymbol = state?.symbol ?? "";
   const entryReady = Boolean(state) && connected;
   const orhStopSetting = state?.settings.orhStop;
+  const stopPctSetting = state?.settings.stopPct;
   useEffect(() => {
     if (!entryReady) return;
     let seq = 0;
@@ -366,7 +367,7 @@ export function Desk(props: { popout?: string }) {
     ask();
     const timer = window.setInterval(ask, PREVIEW_MS);
     return () => window.clearInterval(timer);
-  }, [entryAct, entrySymbol, entryReady, orhStopSetting]);
+  }, [entryAct, entrySymbol, entryReady, orhStopSetting, stopPctSetting]);
 
   const macroArm = useRef<{ id: string; at: number } | null>(null);
 
@@ -1037,6 +1038,8 @@ export function Desk(props: { popout?: string }) {
               trail={trail}
               rDollars={state.settings.rDollars}
               orhStop={state.settings.orhStop ?? "lod"}
+              stopPct={state.settings.stopPct ?? 1}
+              onStopPct={(value: number) => control({ type: "settings", values: { stopPct: value } })}
               confirmOrders={Boolean(state.settings.confirmOrders)}
               keys={keys}
               entry={entry}

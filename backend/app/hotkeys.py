@@ -13,7 +13,8 @@ from app.errors import DeskError
 NY = ZoneInfo("America/New_York")
 # IB takes market-on-open orders until 9:28 New York (Nasdaq's cutoff; NYSE's is 9:28 too).
 MOO_CUTOFF_MINUTES = 9 * 60 + 28
-MOO_ACTIONS = {f"moo_{size}_{basis}" for size in ("100", "50") for basis in ("lod", "mid", "l3")}
+MOO_ACTIONS = {f"moo_{size}_{basis}" for size in ("100", "50") for basis in ("pct", "l3")}
+RISK_BUYS = {f"buy_{size}_{basis}" for size in ("100", "50") for basis in ("lod", "mid", "l3", "pct")}
 
 
 def round_px(price: float) -> float:
@@ -90,6 +91,8 @@ class View:
     low3: float | None = None
     # Where an ORH entry puts its stop: "lod", "mid" (half the day's range) or "l3".
     orh_stop: str = "lod"
+    # The "% of price" stop: 1 = 1% under the entry price.
+    stop_pct: float = 1.0
     or_high_1: float | None = None
     or_high_5: float | None = None
     ema10: float | None = None
@@ -216,11 +219,13 @@ def _risk_buy(view: View, risk: float, stop_raw: float) -> Plan:
     return Plan(cancel="symbol", intents=_with_stops(view, buy, stop, "protective stop"))
 
 
-def _moo_buy(view: View, risk: float, stop_raw: float) -> Plan:
+def _moo_buy(view: View, risk: float, basis: str) -> Plan:
     """Market-on-open buy (MKT, TIF OPG), sized to the risk off the ask, stop attached.
 
     The open price is unknown, so the size uses the ask (the last if there is no ask). A gap
     up fills higher and risks more than the plan; a gap under the stop stops out at once.
+    Stops: % of price or the 3-day low. Low of day and half range are regular-hours levels,
+    which do not exist before the open, so they are not offered.
     """
     now = view.now or datetime.now(NY)
     minutes = now.hour * 60 + now.minute
@@ -228,10 +233,12 @@ def _moo_buy(view: View, risk: float, stop_raw: float) -> Plan:
         close = calendar.close_time(now.date())
         if MOO_CUTOFF_MINUTES <= minutes < close.hour * 60 + close.minute:
             raise DeskError("Market-on-open closes at 9:28 New York. Send it after today's close for tomorrow's open.")
+    if basis not in {"pct", "l3"}:
+        raise DeskError("Market-on-open stops are % of price or the 3-day low")
     ref = view.ask if view.ask > 0 else view.last
     if ref <= 0:
         raise DeskError("No price yet")
-    stop = _resting_stop(ref, stop_raw)
+    stop = _resting_stop(ref, stop_level(view, basis, ref))
     qty = size_for_risk(risk, ref, stop, ref, view.account_size, view.max_position_pct)
     buy = Intent(view.symbol, "BUY", qty, "MKT", tif="OPG", outside_rth=False, label="buy at open")
     _buy_cap(view, buy)
@@ -241,8 +248,16 @@ def _moo_buy(view: View, risk: float, stop_raw: float) -> Plan:
 STOP_BASES = {"lod", "mid", "l3"}
 
 
-def stop_level(view: View, basis: str) -> float:
-    """The three stop levels: low of day, half the day's range, low of the last 3 days. One cent under."""
+def stop_level(view: View, basis: str, ref: float | None = None) -> float:
+    """Stop levels: low of day, half the day's range, low of the last 3 days (one cent under),
+    or "pct": stop_pct % under the entry price `ref`.
+    """
+    if basis == "pct":
+        if ref is None or ref <= 0:
+            raise DeskError("No price yet")
+        if not 0 < view.stop_pct <= 50:
+            raise DeskError("Set a stop % in the entry panel")
+        return ref * (1 - view.stop_pct / 100)
     if basis == "l3":
         if not view.low3 or view.low3 <= 0:
             raise DeskError("No 3-day low yet")
@@ -380,14 +395,14 @@ def build_plan(view: View, action: str, price: float | None, shares: int | None)
             intents=[Intent(symbol, "SELL", view.qty, "STP", stop_price=stop, tif="GTC", label="stop at mid")],
         )
 
-    if action in {"buy_100_lod", "buy_50_lod", "buy_50_mid", "buy_100_mid", "buy_100_l3", "buy_50_l3"}:
+    if action in RISK_BUYS:
         # The "100" keys risk 1R and the "50" keys half of it, R from Settings.
         risk = view.r_dollars if action.startswith("buy_100") else view.r_dollars / 2
-        return _risk_buy(view, risk, stop_level(view, action.rsplit("_", 1)[1]))
+        return _risk_buy(view, risk, stop_level(view, action.rsplit("_", 1)[1], round_up(_ask(view))))
 
     if action in MOO_ACTIONS:
         risk = view.r_dollars if action.startswith("moo_100") else view.r_dollars / 2
-        return _moo_buy(view, risk, stop_level(view, action.rsplit("_", 1)[1]))
+        return _moo_buy(view, risk, action.rsplit("_", 1)[1])
 
     if action == "stop_l3":
         _require_long(view.qty, view.qty)

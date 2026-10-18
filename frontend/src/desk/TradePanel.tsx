@@ -4,7 +4,7 @@ import type { Daily, Position, Preview, Quote, TrailMode, TrailState, WorkingOrd
 import { money, num, orderPrice, pct, px, signed, tone } from "./format";
 
 export type TrailConfig = { mode: TrailMode | "off"; length: number; mult: number; maKind: "ema" | "sma" };
-export type StopBasis = "lod" | "mid" | "l3";
+export type StopBasis = "lod" | "mid" | "l3" | "pct";
 export type Entry = { kind: "market" | "moo" | "orh1" | "orh5"; risk: "full" | "half"; basis: StopBasis };
 export type TradeTab = "entry" | "manage" | "trail" | "ticket";
 
@@ -22,13 +22,28 @@ const BASIS_LABEL: Record<StopBasis, string> = {
   lod: "Low of day − 1¢",
   mid: "Half the day's range − 1¢",
   l3: "3-day low − 1¢",
+  pct: "% of price",
 };
+
+// Stops each entry offers. ORH keeps its saved setting; the open has no regular-hours range yet.
+const BASES: Record<Entry["kind"], StopBasis[]> = {
+  market: ["lod", "mid", "l3", "pct"],
+  moo: ["pct", "l3"],
+  orh1: ["lod", "mid", "l3"],
+  orh5: ["lod", "mid", "l3"],
+};
+
+/** The stop an entry really uses: a saved choice the entry does not offer falls back to its first. */
+export function entryBasis(entry: Entry, orhStop: StopBasis): StopBasis {
+  if (entry.kind === "orh1" || entry.kind === "orh5") return orhStop;
+  return BASES[entry.kind].includes(entry.basis) ? entry.basis : BASES[entry.kind][0];
+}
 
 /** The hotkey action an entry setup stands for. ORH entries always size to 1R. */
 export function entryAction(entry: Entry): string {
   if (entry.kind === "orh1") return "buy_orh_1";
   if (entry.kind === "orh5") return "buy_orh_5";
-  return `${entry.kind === "moo" ? "moo" : "buy"}_${entry.risk === "half" ? "50" : "100"}_${entry.basis}`;
+  return `${entry.kind === "moo" ? "moo" : "buy"}_${entry.risk === "half" ? "50" : "100"}_${entryBasis(entry, "lod")}`;
 }
 
 export function loadEntry(): Entry {
@@ -37,7 +52,7 @@ export function loadEntry(): Entry {
     if (!saved) return DEFAULT_ENTRY;
     const kind = ["market", "moo", "orh1", "orh5"].includes(saved.kind) ? saved.kind : "market";
     const risk = saved.risk === "half" ? "half" : "full";
-    const basis = ["lod", "mid", "l3"].includes(saved.basis) ? saved.basis : "lod";
+    const basis = ["lod", "mid", "l3", "pct"].includes(saved.basis) ? saved.basis : "lod";
     return { kind, risk, basis };
   } catch {
     return DEFAULT_ENTRY;
@@ -71,6 +86,8 @@ type Props = {
   trail: TrailState | undefined;
   rDollars: number;
   orhStop: StopBasis;
+  stopPct: number;
+  onStopPct: (value: number) => void;
   confirmOrders: boolean;
   keys: Record<string, string>;
   entry: Entry;
@@ -158,6 +175,7 @@ export function TradePanel(props: Props) {
     lod: quote && quote.low > 0 ? quote.low - 0.01 : null,
     mid: quote && quote.low > 0 && quote.high > 0 ? (quote.high + quote.low) / 2 - 0.01 : null,
     l3: props.daily.low3 ? props.daily.low3 - 0.01 : null,
+    pct: quote && quote.ask > 0 && props.stopPct > 0 ? quote.ask * (1 - props.stopPct / 100) : null,
   };
   const flags: ReactNode[] = [];
   if (position?.belowEma10) flags.push(<span key="10" className="pill warn">&lt; 10 EMA</span>);
@@ -251,6 +269,8 @@ export function TradePanel(props: Props) {
               rDollars={props.rDollars}
               orhStop={props.orhStop}
               onOrhStop={props.onOrhStop}
+              stopPct={props.stopPct}
+              onStopPct={props.onStopPct}
               openingRange={props.openingRange}
               stops={stops}
               keys={props.keys}
@@ -386,6 +406,8 @@ function EntryPanel(props: {
   rDollars: number;
   orhStop: StopBasis;
   onOrhStop: (basis: StopBasis) => void;
+  stopPct: number;
+  onStopPct: (value: number) => void;
   openingRange: { m1: number | null; m5: number | null };
   stops: Record<StopBasis, number | null>;
   keys: Record<string, string>;
@@ -398,7 +420,7 @@ function EntryPanel(props: {
   const orh = entry.kind === "orh1" || entry.kind === "orh5";
   const moo = entry.kind === "moo";
   const risk = orh ? "full" : entry.risk;
-  const basis = orh ? props.orhStop : entry.basis;
+  const basis = entryBasis(entry, props.orhStop);
   const action = entryAction(entry);
   const combo = props.keys[action];
   const p = props.preview;
@@ -457,13 +479,14 @@ function EntryPanel(props: {
           else setEntry({ ...entry, basis: next });
         }}
       >
-        {(["lod", "mid", "l3"] as StopBasis[]).map((item) => (
+        {BASES[entry.kind].map((item) => (
           <option key={item} value={item}>
-            {BASIS_LABEL[item]}
+            {item === "pct" ? `${num(props.stopPct, 2)}% of price` : BASIS_LABEL[item]}
             {props.stops[item] != null ? `  ·  ${px(props.stops[item])}` : ""}
           </option>
         ))}
       </select>
+      {basis === "pct" ? <PctField value={props.stopPct} onCommit={props.onStopPct} /> : null}
 
       <div className="order-preview" aria-live="polite">
         <div className="entry-head">
@@ -503,6 +526,10 @@ function EntryPanel(props: {
                 </dd>
               </div>
               <div>
+                <dt title="Stop distance as a share of the entry price">Stop %</dt>
+                <dd className="num">{num(p?.ok && p.entry && stop != null ? ((p.entry - stop) / p.entry) * 100 : null, 2, "%")}</dd>
+              </div>
+              <div>
                 <dt title="Stop distance as a share of the average daily range">Stop / ADR</dt>
                 <dd className={`num ${p?.ok && p.stopAdr != null && p.stopAdr > 1 ? "down" : ""}`}>{num(p?.ok ? p.stopAdr : null, 2, "×")}</dd>
               </div>
@@ -537,6 +564,36 @@ function EntryPanel(props: {
         {props.confirmOrders ? "Shows a confirm first. Turn that off in Settings." : "Sends on click. Size and stop come from the desk, as previewed."}
       </p>
       </div>
+    </div>
+  );
+}
+
+/** The "% of price" stop size. Saved when the field is left or Enter is pressed. */
+function PctField(props: { value: number; onCommit: (value: number) => void }) {
+  const [draft, setDraft] = useState(String(props.value));
+  useEffect(() => setDraft(String(props.value)), [props.value]);
+  const commit = () => {
+    const value = Number(draft);
+    if (Number.isFinite(value) && value > 0 && value <= 50 && value !== props.value) props.onCommit(value);
+    else setDraft(String(props.value));
+  };
+  return (
+    <div className="field-line">
+      <label className="field-label" htmlFor="entry-stop-pct">
+        Stop under the entry (%)
+      </label>
+      <input
+        id="entry-stop-pct"
+        className="num"
+        inputMode="decimal"
+        style={{ width: 72 }}
+        value={draft}
+        onChange={(event) => setDraft(event.target.value)}
+        onBlur={commit}
+        onKeyDown={(event) => {
+          if (event.key === "Enter") (event.target as HTMLInputElement).blur();
+        }}
+      />
     </div>
   );
 }
