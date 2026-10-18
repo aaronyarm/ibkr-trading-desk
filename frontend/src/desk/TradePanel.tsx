@@ -421,6 +421,11 @@ function EntryPanel(props: {
   const moo = entry.kind === "moo";
   const risk = orh ? "full" : entry.risk;
   const basis = entryBasis(entry, props.orhStop);
+  // A % that is not one of the presets is a custom one, typed in the field under the picker.
+  const [customPick, setCustomPct] = useState(false);
+  const customPct = customPick || !PCT_PRESETS.includes(props.stopPct);
+  // The price the % stop is taken from (the ask), recovered from the page's own % stop level.
+  const pctRef = props.stops.pct != null && props.stopPct < 100 ? props.stops.pct / (1 - props.stopPct / 100) : null;
   const action = entryAction(entry);
   const combo = props.keys[action];
   const p = props.preview;
@@ -472,21 +477,43 @@ function EntryPanel(props: {
       </label>
       <select
         id="entry-stop"
-        value={basis}
+        value={basis === "pct" ? (customPct ? "pct" : `pct:${props.stopPct}`) : basis}
         onChange={(event) => {
-          const next = event.target.value as StopBasis;
+          const value = event.target.value;
+          if (value.startsWith("pct:")) {
+            const pct = Number(value.slice(4));
+            setCustomPct(false);
+            if (pct !== props.stopPct) props.onStopPct(pct);
+            setEntry({ ...entry, basis: "pct" });
+            return;
+          }
+          if (value === "pct") setCustomPct(true);
+          const next = value as StopBasis;
           if (orh) props.onOrhStop(next);
           else setEntry({ ...entry, basis: next });
         }}
       >
-        {BASES[entry.kind].map((item) => (
-          <option key={item} value={item}>
-            {item === "pct" ? `${num(props.stopPct, 2)}% of price` : BASIS_LABEL[item]}
-            {props.stops[item] != null ? `  ·  ${px(props.stops[item])}` : ""}
-          </option>
-        ))}
+        {BASES[entry.kind].flatMap((item) =>
+          item === "pct"
+            ? [
+                ...PCT_PRESETS.map((pct) => (
+                  <option key={`pct:${pct}`} value={`pct:${pct}`}>
+                    {pct}% of price{pctRef ? `  ·  ${px(pctRef * (1 - pct / 100))}` : ""}
+                  </option>
+                )),
+                <option key="pct" value="pct">
+                  Custom % of price{customPct ? ` (${num(props.stopPct, 2)}%)` : ""}
+                </option>,
+              ]
+            : [
+                <option key={item} value={item}>
+                  {BASIS_LABEL[item]}
+                  {props.stops[item] != null ? `  ·  ${px(props.stops[item])}` : ""}
+                </option>,
+              ],
+        )}
       </select>
-      {basis === "pct" ? <PctField value={props.stopPct} onCommit={props.onStopPct} /> : null}
+      {basis === "pct" && customPct ? <PctField value={props.stopPct} onCommit={props.onStopPct} /> : null}
 
       <div className="order-preview" aria-live="polite">
         <div className="entry-head">
@@ -597,13 +624,6 @@ function PctField(props: { value: number; onCommit: (value: number) => void }) {
             if (event.key === "Enter") (event.target as HTMLInputElement).blur();
           }}
         />
-      </div>
-      <div className="risk-toggle" role="group" aria-label="Stop % presets">
-        {PCT_PRESETS.map((item) => (
-          <button key={item} aria-pressed={props.value === item} className={props.value === item ? "on" : ""} onClick={() => props.onCommit(item)}>
-            {item}%
-          </button>
-        ))}
       </div>
     </>
   );
