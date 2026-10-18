@@ -24,13 +24,6 @@ const BASIS_LABEL: Record<StopBasis, string> = {
   l3: "3-day low − 1¢",
 };
 
-// A market-on-open buy is sent before the open, so its day levels are the premarket's.
-const MOO_BASIS_LABEL: Record<StopBasis, string> = {
-  lod: "Pre-market low − 1¢",
-  mid: "Middle of the pre-market range − 1¢",
-  l3: "3-day low − 1¢",
-};
-
 /** The hotkey action an entry setup stands for. ORH entries always size to 1R. */
 export function entryAction(entry: Entry): string {
   if (entry.kind === "orh1") return "buy_orh_1";
@@ -412,9 +405,7 @@ function EntryPanel(props: {
   const failed = p != null && !p.ok;
   const budget = risk === "half" ? props.rDollars / 2 : props.rDollars;
   const budgetR = risk === "half" ? 0.5 : 1;
-  // The desk's own premarket levels for a market-on-open stop; the page's day levels would be wrong.
-  const localStop = (item: StopBasis) => (moo && item !== "l3" ? null : props.stops[item]);
-  const stop = p?.ok && p.stop != null ? p.stop : localStop(basis);
+  const stop = p?.ok && p.stop != null ? p.stop : props.stops[basis];
   const fill = p?.ok && p.riskR != null ? Math.min(100, Math.max(0, (p.riskR / budgetR) * 100)) : 0;
   const orhLevel = entry.kind === "orh1" ? props.openingRange.m1 : entry.kind === "orh5" ? props.openingRange.m5 : null;
 
@@ -468,8 +459,8 @@ function EntryPanel(props: {
       >
         {(["lod", "mid", "l3"] as StopBasis[]).map((item) => (
           <option key={item} value={item}>
-            {(moo ? MOO_BASIS_LABEL : BASIS_LABEL)[item]}
-            {(item === basis ? stop : localStop(item)) != null ? `  ·  ${px(item === basis ? stop : localStop(item))}` : ""}
+            {BASIS_LABEL[item]}
+            {props.stops[item] != null ? `  ·  ${px(props.stops[item])}` : ""}
           </option>
         ))}
       </select>
@@ -520,7 +511,7 @@ function EntryPanel(props: {
               <span style={{ width: `${fill}%` }} />
             </div>
             {moo ? (
-              <p className="cap-note">Fills in the opening auction. Send by 9:28 New York. Low of day and half range use the pre-market range, so send those from 4:00. A gap up fills higher and risks more than shown.</p>
+              <p className="cap-note">Fills in the opening auction. Send by 9:28 New York. A gap up fills higher and risks more than shown.</p>
             ) : null}
             {p?.ok && p.riskR != null && p.riskR < budgetR * 0.9 ? (
               <p className="cap-note">Size capped by your position limits, so risk is under budget.</p>

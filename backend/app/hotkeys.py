@@ -96,8 +96,6 @@ class View:
     ema20: float | None = None
     # New York time for the market-on-open cutoff. None = now.
     now: datetime | None = None
-    # Today's premarket (high, low), None until loaded. Market-on-open stops use it before the open.
-    premarket: tuple[float, float] | None = None
 
 # Room above the trigger for an opening-range stop-limit: 0.5%, never less than 5 cents.
 ORH_SLIP = 0.005
@@ -218,26 +216,7 @@ def _risk_buy(view: View, risk: float, stop_raw: float) -> Plan:
     return Plan(cancel="symbol", intents=_with_stops(view, buy, stop, "protective stop"))
 
 
-def _moo_stop_level(view: View, basis: str, before_open: bool) -> tuple[float, str]:
-    """Stop for a market-on-open buy, and its label.
-
-    "Low of day" and "half range" for the open mean today's premarket: its low, or the middle of
-    its range, one cent under. They need the premarket of the day the order fills, so they work
-    only on a trading day before the open. The 3-day low works any time.
-    """
-    if basis == "l3":
-        return stop_level(view, basis), "protective stop"
-    if not before_open:
-        raise DeskError("Low of day for the open uses the pre-market low. Send it from 4:00 New York, or use the 3-day low.")
-    if not view.premarket:
-        raise DeskError("No pre-market range yet (it starts at 4:00 New York). Use the 3-day low.")
-    high, low = view.premarket
-    if basis == "mid":
-        return (high + low) / 2 - 0.01, "pre-market mid stop"
-    return low - 0.01, "pre-market low stop"
-
-
-def _moo_buy(view: View, risk: float, basis: str) -> Plan:
+def _moo_buy(view: View, risk: float, stop_raw: float) -> Plan:
     """Market-on-open buy (MKT, TIF OPG), sized to the risk off the ask, stop attached.
 
     The open price is unknown, so the size uses the ask (the last if there is no ask). A gap
@@ -245,12 +224,10 @@ def _moo_buy(view: View, risk: float, basis: str) -> Plan:
     """
     now = view.now or datetime.now(NY)
     minutes = now.hour * 60 + now.minute
-    trading = calendar.is_trading_day(now.date())
-    if trading:
+    if calendar.is_trading_day(now.date()):
         close = calendar.close_time(now.date())
         if MOO_CUTOFF_MINUTES <= minutes < close.hour * 60 + close.minute:
             raise DeskError("Market-on-open closes at 9:28 New York. Send it after today's close for tomorrow's open.")
-    stop_raw, label = _moo_stop_level(view, basis, trading and minutes < MOO_CUTOFF_MINUTES)
     ref = view.ask if view.ask > 0 else view.last
     if ref <= 0:
         raise DeskError("No price yet")
@@ -258,7 +235,7 @@ def _moo_buy(view: View, risk: float, basis: str) -> Plan:
     qty = size_for_risk(risk, ref, stop, ref, view.account_size, view.max_position_pct)
     buy = Intent(view.symbol, "BUY", qty, "MKT", tif="OPG", outside_rth=False, label="buy at open")
     _buy_cap(view, buy)
-    return Plan(cancel="symbol", intents=_with_stops(view, buy, stop, label))
+    return Plan(cancel="symbol", intents=_with_stops(view, buy, stop, "protective stop"))
 
 
 STOP_BASES = {"lod", "mid", "l3"}
@@ -410,7 +387,7 @@ def build_plan(view: View, action: str, price: float | None, shares: int | None)
 
     if action in MOO_ACTIONS:
         risk = view.r_dollars if action.startswith("moo_100") else view.r_dollars / 2
-        return _moo_buy(view, risk, action.rsplit("_", 1)[1])
+        return _moo_buy(view, risk, stop_level(view, action.rsplit("_", 1)[1]))
 
     if action == "stop_l3":
         _require_long(view.qty, view.qty)

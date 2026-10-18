@@ -39,13 +39,9 @@ def test_levels_use_the_last_finished_session():
     book.daily["RKLB"] = [Bar(utc(2020, 1, 2), 9, 12, 8, 11, 100), Bar(utc(2099, 1, 1), 11, 13, 10, 12, 100)]
     book.quotes["RKLB"] = Quote(0, 0, 12, 11, 13, 10, 100, open=11.5)
     book.premarket["RKLB"] = (11.8, 11.1)
-    book.premarket_day["RKLB"] = datetime.now(NY).date()
     got = levels(book, "RKLB")
     assert (got["prevHigh"], got["prevLow"], got["prevClose"]) == (12, 8, 11)
     assert got["open"] == 11.5 and got["pmHigh"] == 11.8 and got["pmLow"] == 11.1
-    # Yesterday's premarket range is not today's.
-    book.premarket_day["RKLB"] = date(2020, 1, 2)
-    assert levels(book, "RKLB")["pmLow"] is None
 
 
 def test_quote_carries_gap_halt_and_fundamentals():

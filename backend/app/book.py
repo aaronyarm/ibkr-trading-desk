@@ -145,8 +145,6 @@ class Book:
     fundamentals: dict[str, dict] = field(default_factory=dict)
     # Today's premarket high and low per symbol.
     premarket: dict[str, tuple[float, float]] = field(default_factory=dict)
-    # The New York day each premarket range is from, so yesterday's range is never used as today's.
-    premarket_day: dict[str, object] = field(default_factory=dict)
     # Symbols with a waiting price alert: they need a live quote.
     alert_symbols: list[str] = field(default_factory=list)
     or_high: dict[int, float] = field(default_factory=dict)
@@ -237,13 +235,6 @@ def _sell_stop(book: Book, order: Order, symbol: str) -> bool:
     )
 
 
-def premarket_today(book: Book, symbol: str) -> tuple[float, float] | None:
-    """Today's premarket (high, low) for the symbol, or None if it is not loaded for today."""
-    if book.premarket_day.get(symbol) != datetime.now(NY_TZ).date():
-        return None
-    return book.premarket.get(symbol)
-
-
 def make_view(book: Book) -> View:
     quote = book.quotes.get(book.symbol)
     if quote is None or quote.last <= 0:
@@ -274,7 +265,6 @@ def make_view(book: Book) -> View:
         or_high_5=book.or_high.get(5),
         ema10=stats.ema10 if stats else None,
         ema20=stats.ema20 if stats else None,
-        premarket=premarket_today(book, book.symbol),
     )
 
 
@@ -935,7 +925,7 @@ def levels(book: Book, symbol: str) -> dict:
     prior = [bar for bar in daily if datetime.fromtimestamp(bar.time, timezone.utc).date() < today]
     prev = prior[-1] if prior else None
     stats = book.stats.get(symbol)
-    pm = premarket_today(book, symbol)
+    pm = book.premarket.get(symbol)
     return {
         "symbol": symbol,
         "prevHigh": prev.high if prev else None,
