@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { FitList } from "./fit";
-import { Shield } from "./TradePanel";
+import { Shield, stopPctLabel } from "./TradePanel";
 import type { Account, DeskState, Fill, PastOrder, Position, WorkingOrder } from "./types";
 import { compact, money, num, orderPrice, pct, px, signed, tone } from "./format";
 
@@ -148,6 +148,7 @@ function Positions(props: { rows: Position[]; active: string; open: Map<string, 
               <th>R</th>
               <th title="Share of the account">Acct</th>
               <th>Stop</th>
+              <th title="Stop distance from your average cost. $100 cost with a $99 stop is 1%. + = stop over cost">Stop %</th>
               <th title="Risk to the stop, in R">Risk</th>
               <th>Trend</th>
             </tr>
@@ -178,6 +179,7 @@ function Positions(props: { rows: Position[]; active: string; open: Map<string, 
                   {row.stop == null ? "none" : px(row.stop)}
                   <BeMark row={row} />
                 </td>
+                <td className={row.stopPct != null && row.stopPct <= 0 ? "up" : ""}>{stopPctLabel(row.stopPct)}</td>
                 <td>{row.riskR == null ? "—" : num(row.riskR, 2)}</td>
                 <td className={row.belowEma20 ? "down" : row.belowEma10 ? "flat" : "up"}>
                   {row.belowEma20 ? "< 20E" : row.belowEma10 ? "< 10E" : row.belowEma10 == null ? "—" : "above"}

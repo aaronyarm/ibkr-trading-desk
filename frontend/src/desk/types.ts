@@ -57,6 +57,8 @@ export type Position = {
   pctAccount: number;
   stop: number | null;
   stopOrderId: string | null;
+  // Stop distance from the average cost, in %. Negative = stop over cost.
+  stopPct?: number | null;
   riskDollars: number | null;
   riskPct: number | null;
   openR: number;

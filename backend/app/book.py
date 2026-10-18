@@ -974,6 +974,10 @@ def _position_dict(book: Book, position: Position, last: float, stop: Order | No
         "pctAccount": round(position.qty * last / net * 100, 2),
         "stop": None if stop is None else stop.stop_price,
         "stopOrderId": None if stop is None else stop.id,
+        # Stop distance as a share of the average cost: $100 cost, $99 stop = 1%. Negative = stop over cost.
+        "stopPct": None
+        if stop is None or stop.stop_price is None or not position.avg
+        else round((position.avg - stop.stop_price) / position.avg * 100, 2),
         "riskDollars": None if risk is None else round(risk, 2),
         "riskPct": None if risk is None else round(risk / net * 100, 2),
         "openR": round(pnl / book.r_dollars, 2) if book.r_dollars else 0,

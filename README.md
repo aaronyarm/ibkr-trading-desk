@@ -4,7 +4,7 @@ A fast, keyboard-driven, long-only trading desk for Interactive Brokers, built f
 
 The order rules live on the server: every buy carries a protective stop, every sell stays inside the position, and nothing a button, hotkey, alert or second device sends can skip a check. The desk never sees your IBKR password.
 
-> **Status (2026-10-16):** paper and live both running on the server. Live passed a read-only check and a first 1-share round trip. 241 backend tests.
+> **Status (2026-10-16):** paper and live both running on the server. Live passed a read-only check and a first 1-share round trip. 253 backend tests.
 
 ## Documentation
 
@@ -21,7 +21,7 @@ The order rules live on the server: every buy carries a protective stop, every s
 ## At a glance
 
 **Trading**
-- Entries: ORH 1/5 min breakout stop-limits, 1R and ½R buys with low-of-day, midpoint or 3-day-low stops, $10-risk buys, freeroll adds, open tests. Sized from 1R = capital × risk %, capped by position %, shares and dollars.
+- Entries: ORH 1/5 min breakout stop-limits, 1R and ½R buys with low-of-day, midpoint or 3-day-low stops, $10-risk buys, freeroll adds, market-on-open buys, open tests. Sized from 1R = capital × risk %, capped by position %, shares and dollars.
 - Stops: low of day, midpoint, 3-day low, breakeven, 10/20 EMA, drag on the chart; GTC, with a choice of trigger hours. Trailing stops: chandelier, ATR, moving average.
 - Exits: sell 33/50/70%, flatten, trim at a clicked price, cancel, cancel all except stops, Close all (typed confirm).
 - Custom buttons (step lists with hotkeys) and alerts that can act (with an ask-first card).

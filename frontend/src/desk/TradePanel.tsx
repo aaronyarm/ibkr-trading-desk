@@ -5,7 +5,7 @@ import { money, num, orderPrice, pct, px, signed, tone } from "./format";
 
 export type TrailConfig = { mode: TrailMode | "off"; length: number; mult: number; maKind: "ema" | "sma" };
 export type StopBasis = "lod" | "mid" | "l3";
-export type Entry = { kind: "market" | "orh1" | "orh5"; risk: "full" | "half"; basis: StopBasis };
+export type Entry = { kind: "market" | "moo" | "orh1" | "orh5"; risk: "full" | "half"; basis: StopBasis };
 export type TradeTab = "entry" | "manage" | "trail" | "ticket";
 
 const ENTRY_KEY = "desk.entry.v1";
@@ -28,14 +28,14 @@ const BASIS_LABEL: Record<StopBasis, string> = {
 export function entryAction(entry: Entry): string {
   if (entry.kind === "orh1") return "buy_orh_1";
   if (entry.kind === "orh5") return "buy_orh_5";
-  return `buy_${entry.risk === "half" ? "50" : "100"}_${entry.basis}`;
+  return `${entry.kind === "moo" ? "moo" : "buy"}_${entry.risk === "half" ? "50" : "100"}_${entry.basis}`;
 }
 
 export function loadEntry(): Entry {
   try {
     const saved = JSON.parse(window.localStorage.getItem(ENTRY_KEY) ?? "null");
     if (!saved) return DEFAULT_ENTRY;
-    const kind = ["market", "orh1", "orh5"].includes(saved.kind) ? saved.kind : "market";
+    const kind = ["market", "moo", "orh1", "orh5"].includes(saved.kind) ? saved.kind : "market";
     const risk = saved.risk === "half" ? "half" : "full";
     const basis = ["lod", "mid", "l3"].includes(saved.basis) ? saved.basis : "lod";
     return { kind, risk, basis };
@@ -195,6 +195,12 @@ export function TradePanel(props: Props) {
               <dl className="pos-grid">
                 <Fact label="Avg cost" value={px(position.avgCost)} />
                 <Fact label="Stop" value={px(position.stop)} tone="stopc" />
+                <Fact
+                  label="Stop %"
+                  value={stopPctLabel(position.stopPct)}
+                  tone={position.stopPct != null && position.stopPct <= 0 ? "up" : undefined}
+                  title="Stop distance from your average cost. $100 cost with a $99 stop is 1%."
+                />
                 <Fact label="Open %" value={pct(position.openPnlPct)} tone={tone(position.openPnlPct)} />
                 <Fact label="Account" value={num(position.pctAccount, 1, "%")} />
                 <Fact
@@ -389,7 +395,8 @@ function EntryPanel(props: {
   onEntry: () => void;
 }) {
   const { entry, setEntry } = props;
-  const orh = entry.kind !== "market";
+  const orh = entry.kind === "orh1" || entry.kind === "orh5";
+  const moo = entry.kind === "moo";
   const risk = orh ? "full" : entry.risk;
   const basis = orh ? props.orhStop : entry.basis;
   const action = entryAction(entry);
@@ -414,6 +421,7 @@ function EntryPanel(props: {
       </label>
       <select id="entry-kind" value={entry.kind} onChange={(event) => setEntry({ ...entry, kind: event.target.value as Entry["kind"] })}>
         <option value="market">Buy now at the ask</option>
+        <option value="moo">Buy at the open (market-on-open)</option>
         <option value="orh1">Breakout over the 1-min opening range{props.openingRange.m1 ? ` (${px(props.openingRange.m1)})` : ""}</option>
         <option value="orh5">Breakout over the 5-min opening range{props.openingRange.m5 ? ` (${px(props.openingRange.m5)})` : ""}</option>
       </select>
@@ -460,7 +468,7 @@ function EntryPanel(props: {
       <div className="order-preview" aria-live="polite">
         <div className="entry-head">
           <h3>Order preview</h3>
-          <span className="faint">{orh ? `Buy stop over ${px(orhLevel)}` : "Buy limit at the ask"}</span>
+          <span className="faint">{orh ? `Buy stop over ${px(orhLevel)}` : moo ? "Market-on-open" : "Buy limit at the ask"}</span>
         </div>
         {failed ? (
           <p className="preview-error">{p.message}</p>
@@ -474,7 +482,7 @@ function EntryPanel(props: {
             </div>
             <dl className="preview-grid">
               <div>
-                <dt>{orh ? "Trigger" : "Entry"}</dt>
+                <dt title={moo ? "The open price is unknown; size and risk use the ask now" : undefined}>{orh ? "Trigger" : moo ? "Entry (est.)" : "Entry"}</dt>
                 <dd className="num">{px(p?.ok ? p.entry : null)}</dd>
               </div>
               <div>
@@ -502,6 +510,9 @@ function EntryPanel(props: {
             <div className="risk-meter" title="Risk to the stop against the budget">
               <span style={{ width: `${fill}%` }} />
             </div>
+            {moo ? (
+              <p className="cap-note">Fills in the opening auction. Send by 9:28 New York. A gap up fills higher and risks more than shown.</p>
+            ) : null}
             {p?.ok && p.riskR != null && p.riskR < budgetR * 0.9 ? (
               <p className="cap-note">Size capped by your position limits, so risk is under budget.</p>
             ) : null}
@@ -528,6 +539,12 @@ function EntryPanel(props: {
       </div>
     </div>
   );
+}
+
+/** Stop distance from cost: "1.00%" at risk, "+0.50%" when the stop is over cost (locked in). */
+export function stopPctLabel(value: number | null | undefined): string {
+  if (value == null) return "—";
+  return value <= 0 ? `+${num(-value, 2, "%")}` : num(value, 2, "%");
 }
 
 function Group(props: { title: string; children: ReactNode; aside?: ReactNode }) {

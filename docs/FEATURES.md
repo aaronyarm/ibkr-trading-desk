@@ -189,6 +189,7 @@ All entries are long only. Each one is sized from your risk unless it says other
 | Buy $10 risk | Limit 1 cent over the ask | $1 under the limit | $10 risk, at most 10 shares or $5,000 |
 | Freeroll add | Limit 0.3% over the ask | At the typed price | Sized so a stop at that price closes the whole position at breakeven: the open gain on the shares held pays for the new shares' loss |
 | Test buy at the open | Market-on-open | At the typed price | $20 risk |
+| 1R / ½R at the open (Entry › Buy at the open) | Market-on-open (MKT, TIF OPG): fills in the opening auction. Refused from 9:28 New York to the close on a trading day; sent after the close it waits for the next open | Low of day, midpoint or 3-day low | 1R / ½R, sized off the ask now (the last if no ask). A gap up fills higher and risks more than the preview |
 
 **Rules every entry follows:**
 - Limit prices round **up** onto the tick; stops round **down** (1 cent at $1 and above, 0.01 cent below $1).
@@ -290,7 +291,7 @@ With confirm mode on, a button needs a second click or key press.
 
 ## Book: positions, orders, fills, tape
 
-- **Positions**: a currency tag on any holding that does not trade in USD (its prices and P&L are in that currency), bought date and days in trade (from the desk's fill log; a position bought outside the desk shows the day the desk first saw it; a reconnect keeps the date), shares, average, last (the close when the market is shut and nothing has traded), P&L, R, protection status (positions without a stop are flagged), breakeven / locked R. A row opens the Trade tab on the phone.
+- **Positions**: a currency tag on any holding that does not trade in USD (its prices and P&L are in that currency), bought date and days in trade (from the desk's fill log; a position bought outside the desk shows the day the desk first saw it; a reconnect keeps the date), shares, average, last (the close when the market is shut and nothing has traded), P&L, R, protection status (positions without a stop are flagged), **Stop %** (stop distance from the average cost: $100 cost with a $99 stop is 1%; `+` and green when the stop is over cost), breakeven / locked R. A row opens the Trade tab on the phone.
 - **Orders**: Open (status, Cancel per order, Cancel all) and Done today (filled with fill price and partial fills, cancelled, inactive).
 - **Fills**: today's fills (reloaded from IB after a restart), with New York time, symbol, side, quantity, price and **P/L** (realized on closing fills, net of commission).
 - **Tape** (time and sales for the active symbol, tick by tick), **Depth** (market depth bars).

@@ -30,6 +30,7 @@ Holding a key sends one order, never a repeat. An identical buy pressed again wi
 | Buy $10 risk, $1 stop | Ctrl+P |
 | Freeroll add | Ctrl+= |
 | Test buy at the open | F10 |
+| 1R / ½R buy at the open (low of day, midpoint, 3-day low) | none |
 
 ## Stop
 

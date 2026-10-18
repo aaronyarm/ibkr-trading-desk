@@ -3,9 +3,17 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
+from zoneinfo import ZoneInfo
 
+from app import calendar
 from app.errors import DeskError
+
+NY = ZoneInfo("America/New_York")
+# IB takes market-on-open orders until 9:28 New York (Nasdaq's cutoff; NYSE's is 9:28 too).
+MOO_CUTOFF_MINUTES = 9 * 60 + 28
+MOO_ACTIONS = {f"moo_{size}_{basis}" for size in ("100", "50") for basis in ("lod", "mid", "l3")}
 
 
 def round_px(price: float) -> float:
@@ -86,6 +94,8 @@ class View:
     or_high_5: float | None = None
     ema10: float | None = None
     ema20: float | None = None
+    # New York time for the market-on-open cutoff. None = now.
+    now: datetime | None = None
 
 # Room above the trigger for an opening-range stop-limit: 0.5%, never less than 5 cents.
 ORH_SLIP = 0.005
@@ -202,6 +212,28 @@ def _risk_buy(view: View, risk: float, stop_raw: float) -> Plan:
         limit_price=round_up(view.ask),
         label="risk buy",
     )
+    _buy_cap(view, buy)
+    return Plan(cancel="symbol", intents=_with_stops(view, buy, stop, "protective stop"))
+
+
+def _moo_buy(view: View, risk: float, stop_raw: float) -> Plan:
+    """Market-on-open buy (MKT, TIF OPG), sized to the risk off the ask, stop attached.
+
+    The open price is unknown, so the size uses the ask (the last if there is no ask). A gap
+    up fills higher and risks more than the plan; a gap under the stop stops out at once.
+    """
+    now = view.now or datetime.now(NY)
+    minutes = now.hour * 60 + now.minute
+    if calendar.is_trading_day(now.date()):
+        close = calendar.close_time(now.date())
+        if MOO_CUTOFF_MINUTES <= minutes < close.hour * 60 + close.minute:
+            raise DeskError("Market-on-open closes at 9:28 New York. Send it after today's close for tomorrow's open.")
+    ref = view.ask if view.ask > 0 else view.last
+    if ref <= 0:
+        raise DeskError("No price yet")
+    stop = _resting_stop(ref, stop_raw)
+    qty = size_for_risk(risk, ref, stop, ref, view.account_size, view.max_position_pct)
+    buy = Intent(view.symbol, "BUY", qty, "MKT", tif="OPG", outside_rth=False, label="buy at open")
     _buy_cap(view, buy)
     return Plan(cancel="symbol", intents=_with_stops(view, buy, stop, "protective stop"))
 
@@ -352,6 +384,10 @@ def build_plan(view: View, action: str, price: float | None, shares: int | None)
         # The "100" keys risk 1R and the "50" keys half of it, R from Settings.
         risk = view.r_dollars if action.startswith("buy_100") else view.r_dollars / 2
         return _risk_buy(view, risk, stop_level(view, action.rsplit("_", 1)[1]))
+
+    if action in MOO_ACTIONS:
+        risk = view.r_dollars if action.startswith("moo_100") else view.r_dollars / 2
+        return _moo_buy(view, risk, stop_level(view, action.rsplit("_", 1)[1]))
 
     if action == "stop_l3":
         _require_long(view.qty, view.qty)
