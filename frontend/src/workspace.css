@@ -284,7 +284,7 @@
 .ws .chips, .ws .tabbar { display: none; }
 .ws.phone {
   grid-template-rows: auto minmax(0, 1fr) auto;
-  padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
+  padding: 0 env(safe-area-inset-right) 0 env(safe-area-inset-left);
 }
 .ws.phone .statusbar, .ws.phone .splitter, .ws.phone .metrics, .ws.phone .app-tools > [aria-label="Keyboard shortcuts"],
 .ws.phone .layout-tools, .ws.phone .watch-toggle, .ws.phone .sym-cell, .ws.phone .search-kbd, .ws.phone .book-summary { display: none !important; }
@@ -530,9 +530,24 @@
 /* Four keys sit 2 by 2 instead of 3 + 1 */
 .trade .keys:has(> :nth-child(4):last-child) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 
-/* iPhone: pin the desk to the screen edges. 100dvh comes up short in a home-screen
-   app on recent iOS and leaves a band under the tab bar. */
-.ws.phone { position: fixed; inset: 0; height: auto; padding-top: calc(env(safe-area-inset-top) + 4px); }
+/* Size every outer box to the visible viewport, not iOS's fixed-position
+   containing block. The tab bar owns the bottom safe area exactly once. */
+html.phone-viewport, .phone-viewport body, .phone-viewport #root {
+  height: var(--desk-height, 100dvh);
+  background: var(--surface);
+}
+html.phone-viewport { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+.ws.phone { position: relative; height: var(--desk-height, 100dvh); background: var(--surface); }
+/* Paint the top safe area as part of the sticky header. A separate shell inset
+   leaves iOS 27's Home Screen blur extending over the first row of controls.
+   Device-tested workaround: https://tips.ojapp.app/en/ios-27-pwa-top-blur-workaround-2/ */
+.ws.phone .appbar {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  padding-top: calc(6px + env(safe-area-inset-top));
+  background: var(--surface);
+}
 /* Notices sit just above the tab bar, so they never cover the top bar. */
 .ws.phone .toasts {
   top: auto; bottom: calc(env(safe-area-inset-bottom) + 56px);

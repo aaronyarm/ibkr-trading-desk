@@ -16,6 +16,7 @@ import { CHART_ONLY, CHART_PRESETS, IMMEDIATE, bindingFor, comboOf, keymap, look
 import { AlertsPanel, chime } from "./AlertsPanel";
 import { MacroButtons } from "./Macros";
 import { SessionClock } from "./SessionClock";
+import { usePhoneViewport } from "./viewport";
 import { TradePanel, entryAction, loadEntry, saveEntry, type Entry, type StopBasis, type TrailConfig } from "./TradePanel";
 import { BAR_SIZES, RANGES, type AuditEntry, type ChartMark, type Drawing, type NewsBrief, type PendingAction, type WorkingOrder, type DeskState, type Pane, type Events, type NewsDetail, type Pending, type Preview, type Quote } from "./types";
 
@@ -88,6 +89,7 @@ export function Desk(props: { popout?: string }) {
   const [flash, setFlash] = useState<"up" | "down" | null>(null);
   const [audit, setAudit] = useState<AuditEntry[]>([]);
   const phone = usePhone();
+  usePhoneViewport(phone);
   // A phone is always narrow, even held sideways.
   const narrow = useNarrow() || phone;
   // On a phone every panel lives behind a tab, so none can be closed away.
