@@ -13,11 +13,12 @@ const classes = new Set();
 const root = {style: {setProperty: (k,v)=>values.set(k,v), removeProperty: k=>values.delete(k)},
   classList: {add: k=>classes.add(k), remove: k=>classes.delete(k)}};
 const viewport = target({height: 874, scale: 1});
-const win = target({innerHeight: 874, visualViewport: viewport});
+const win = target({innerHeight: 874, visualViewport: viewport, matchMedia: ()=>({matches:false})});
+const nav = {standalone:false};
 const doc = target({documentElement: root});
 let cleanup;
 const exportsObject = {};
-vm.runInNewContext(code, {exports: exportsObject, window: win, document: doc,
+vm.runInNewContext(code, {exports: exportsObject, window: win, document: doc, navigator: nav,
   require: ()=>({useLayoutEffect: fn=>{cleanup=fn();}})});
 exportsObject.usePhoneViewport(true);
 assert.equal(values.get('--desk-height'), '874px');
@@ -43,4 +44,15 @@ assert.equal(values.get('--desk-height'), '800px', 'fallback without visualViewp
 cleanup();
 exportsObject.usePhoneViewport(false);
 assert.equal(values.size, 0, 'desktop untouched');
+nav.standalone = true; win.visualViewport = viewport; win.innerHeight = 812; viewport.height = 812;
+exportsObject.usePhoneViewport(true);
+assert.equal(values.get('--desk-height'), '100lvh', 'cold Home Screen launch must not use the short 812px measurement');
+assert(classes.has('phone-standalone'));
+doc.activeElement = {matches:()=>true}; viewport.height = 430;
+viewport.dispatchEvent(new Event('resize'));
+assert.equal(values.get('--desk-height'), '430px', 'Home Screen keyboard stays visible');
+doc.activeElement = null; viewport.height = 812;
+viewport.dispatchEvent(new Event('resize'));
+assert.equal(values.get('--desk-height'), '100lvh', 'Home Screen recovers full screen after keyboard');
+cleanup(); assert.equal(classes.size,0);
 console.log('Phone viewport: resize, keyboard, zoom, resume, cleanup, desktop passed');

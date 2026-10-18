@@ -537,10 +537,21 @@ html.phone-viewport, .phone-viewport body, .phone-viewport #root {
   background: var(--surface);
 }
 html.phone-viewport { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+.ios-status-surface { display: none; }
+/* iOS 27 detects a painted FIXED strip at the screen edge; a sticky header
+   alone does not reliably stop its system blur. No input interception.
+   https://modernwebweekly.substack.com/p/so-whats-up-with-the-ios27-blur */
+.phone-standalone .ios-status-surface {
+  display: block;
+  position: fixed;
+  inset: 0 0 auto;
+  height: 6px;
+  z-index: 40;
+  background: var(--surface);
+  pointer-events: none;
+}
 .ws.phone { position: relative; height: var(--desk-height, 100dvh); background: var(--surface); }
-/* Paint the top safe area as part of the sticky header. A separate shell inset
-   leaves iOS 27's Home Screen blur extending over the first row of controls.
-   Device-tested workaround: https://tips.ojapp.app/en/ios-27-pwa-top-blur-workaround-2/ */
+/* The header paints the top safe area; controls remain below it. */
 .ws.phone .appbar {
   position: sticky;
   top: 0;

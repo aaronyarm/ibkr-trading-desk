@@ -383,5 +383,7 @@ function viewportInfo(): string {
   const style = getComputedStyle(probe);
   const safe = `${parseFloat(style.paddingTop)}/${parseFloat(style.paddingBottom)}`;
   probe.remove();
-  return `Screen ${screen.width}×${screen.height} · window ${window.innerWidth}×${window.innerHeight} · safe ${safe} · ${standalone}`;
+  const visual = window.visualViewport;
+  const shell = document.querySelector(".ws")?.getBoundingClientRect();
+  return `Mobile 2 · Screen ${screen.width}×${screen.height} · window ${window.innerWidth}×${window.innerHeight} · visual ${visual?.height.toFixed(0) ?? "—"} · desk ${shell?.height.toFixed(0) ?? "—"} · safe ${safe} · ${standalone}`;
 }
