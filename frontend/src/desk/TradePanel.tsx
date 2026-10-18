@@ -569,6 +569,8 @@ function EntryPanel(props: {
 }
 
 /** The "% of price" stop size. Saved when the field is left or Enter is pressed. */
+const PCT_PRESETS = [0.5, 1, 2];
+
 function PctField(props: { value: number; onCommit: (value: number) => void }) {
   const [draft, setDraft] = useState(String(props.value));
   useEffect(() => setDraft(String(props.value)), [props.value]);
@@ -578,23 +580,32 @@ function PctField(props: { value: number; onCommit: (value: number) => void }) {
     else setDraft(String(props.value));
   };
   return (
-    <div className="field-line">
-      <label className="field-label" htmlFor="entry-stop-pct">
-        Stop under the entry (%)
-      </label>
-      <input
-        id="entry-stop-pct"
-        className="num"
-        inputMode="decimal"
-        style={{ width: 72 }}
-        value={draft}
-        onChange={(event) => setDraft(event.target.value)}
-        onBlur={commit}
-        onKeyDown={(event) => {
-          if (event.key === "Enter") (event.target as HTMLInputElement).blur();
-        }}
-      />
-    </div>
+    <>
+      <div className="field-line">
+        <label className="field-label" htmlFor="entry-stop-pct">
+          Stop under the entry (%)
+        </label>
+        <input
+          id="entry-stop-pct"
+          className="num"
+          inputMode="decimal"
+          style={{ width: 72 }}
+          value={draft}
+          onChange={(event) => setDraft(event.target.value)}
+          onBlur={commit}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") (event.target as HTMLInputElement).blur();
+          }}
+        />
+      </div>
+      <div className="risk-toggle" role="group" aria-label="Stop % presets">
+        {PCT_PRESETS.map((item) => (
+          <button key={item} aria-pressed={props.value === item} className={props.value === item ? "on" : ""} onClick={() => props.onCommit(item)}>
+            {item}%
+          </button>
+        ))}
+      </div>
+    </>
   );
 }
 
