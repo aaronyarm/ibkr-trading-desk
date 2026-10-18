@@ -97,18 +97,22 @@ export function SettingsDialog(props: {
 
   const typed = Number(draft.tradingCapital) || 0;
   const live = props.settings.balance;
-  const capital = typed > 0 ? (live > 0 ? Math.min(typed, live) : typed) : live;
+  const cash = Math.max(props.settings.cash ?? 0, 0);
+  const capital = draft.capitalFromCash
+    ? live > 0 ? Math.min(cash, live) : cash
+    : typed > 0 ? (live > 0 ? Math.min(typed, live) : typed) : live;
   const pct = Number(draft.riskPct);
   const rValue = Number.isFinite(pct) ? (capital * pct) / 100 : 0;
   const capPct = Number(draft.maxPositionPct);
   const capValue = Number.isFinite(capPct) ? (capital * capPct) / 100 : 0;
 
-  const field = (key: Exclude<keyof typeof draft, "confirmOrders" | "stopExt">, label: string, hint: string) => (
+  const field = (key: Exclude<keyof typeof draft, "confirmOrders" | "stopExt" | "capitalFromCash">, label: string, hint: string, disabled = false) => (
     <label className="field">
       <span>{label}</span>
       <input
         className="num"
         inputMode="decimal"
+        disabled={disabled}
         value={draft[key]}
         onChange={(event) => setDraft((current) => ({ ...current, [key]: event.target.value }))}
       />
@@ -132,6 +136,7 @@ export function SettingsDialog(props: {
               props.onSave({
                 ...props.settings,
                 tradingCapital: Number(draft.tradingCapital) || 0,
+                capitalFromCash: draft.capitalFromCash,
                 riskPct: Number(draft.riskPct),
                 maxPositionPct: Number(draft.maxPositionPct),
                 maxShares: Number(draft.maxShares),
@@ -161,10 +166,26 @@ export function SettingsDialog(props: {
           <small className="faint">{props.settings.balance ? "net liquidation, live" : ""}</small>
         </div>
         <div className="grid-3 fields">
-          {field("tradingCapital", "Trading capital ($)", "0 = the whole balance")}
+          {draft.capitalFromCash
+            ? field("tradingCapital", "Trading capital ($)", `Follows cash: ${money(cash)}`, true)
+            : field("tradingCapital", "Trading capital ($)", "0 = the whole balance")}
           {field("riskPct", "Risk per trade (%)", "Of trading capital")}
           {field("maxPositionPct", "Max position (%)", "Of capital. 100 = no cap")}
         </div>
+        <label className="toggle">
+          <input
+            type="checkbox"
+            checked={draft.capitalFromCash}
+            onChange={(event) => setDraft((current) => ({ ...current, capitalFromCash: event.target.checked }))}
+          />
+          <span>
+            Trading capital = cash balance
+            <small>
+              Capital follows the account's free cash ({money(props.settings.cash ?? 0)} now) and updates as it changes, so 1R shrinks as
+              cash is spent. No cash means no new entries.
+            </small>
+          </span>
+        </label>
         <div className="r-preview">
           <span>
             {money(capital)} × {Number.isFinite(pct) ? pct : 0}% =
@@ -239,6 +260,7 @@ export function SettingsDialog(props: {
 function toDraft(settings: Settings) {
   return {
     tradingCapital: String(settings.tradingCapital ?? 0),
+    capitalFromCash: Boolean(settings.capitalFromCash),
     riskPct: String(settings.riskPct ?? 0.25),
     maxPositionPct: String(settings.maxPositionPct ?? 25),
     maxShares: String(settings.maxShares),

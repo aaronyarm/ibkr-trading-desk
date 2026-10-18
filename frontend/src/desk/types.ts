@@ -249,6 +249,9 @@ export type Events = { symbol: string; status: string; news: NewsBrief[] };
 
 export type Settings = {
   tradingCapital: number;
+  // Trading capital follows the account's cash balance instead of tradingCapital.
+  capitalFromCash?: boolean;
+  cash?: number;
   riskPct: number;
   maxPositionPct: number;
   orhStop: "lod" | "mid" | "l3";

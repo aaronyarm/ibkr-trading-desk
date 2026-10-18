@@ -362,6 +362,8 @@ class Desk:
             clean[key] = str(number)
         if "confirmOrders" in values:
             clean["confirm_orders"] = "1" if values["confirmOrders"] else "0"
+        if "capitalFromCash" in values:
+            clean["capital_from_cash"] = "1" if values["capitalFromCash"] else "0"
         if "stopExt" in values:
             clean["stop_ext"] = "1" if values["stopExt"] else "0"
         if "orhStop" in values:

@@ -17,6 +17,8 @@ STOP_TYPES = {"STP", "STP LMT"}
 # Store key, Book attribute, parser. Each one is editable from the settings panel.
 SETTINGS = (
     ("trading_capital", "trading_capital", float),
+    # Trading capital follows the account's cash balance instead of the typed figure.
+    ("capital_from_cash", "capital_from_cash", lambda value: str(value) in {"1", "true", "True"}),
     ("risk_pct", "risk_pct", float),
     ("max_position_pct", "max_position_pct", float),
     ("orh_stop", "orh_stop", str),
@@ -120,6 +122,7 @@ class Book:
     realized: float = 40
     # Set by the trader. Capital 0 means the whole balance.
     trading_capital: float = 30_000
+    capital_from_cash: bool = False
     risk_pct: float = 0.25
     max_position_pct: float = 25
     orh_stop: str = "lod"
@@ -155,7 +158,7 @@ class Book:
 
 # Sizing and loss limits are kept apart for live, so paper's numbers never size a real-money order.
 PER_MODE = frozenset({
-    "trading_capital", "risk_pct", "max_position_pct", "max_shares", "max_notional", "max_loss_r", "max_losers",
+    "trading_capital", "capital_from_cash", "risk_pct", "max_position_pct", "max_shares", "max_notional", "max_loss_r", "max_losers",
 })
 # Live starts small and on the real balance: capital 0 means "use the account's net liquidation".
 LIVE_DEFAULTS = {
@@ -196,9 +199,15 @@ def balance(book: Book) -> float:
 
 
 def apply_risk(book: Book) -> None:
-    """1R = trading capital x risk %. Capital never counts for more than the balance."""
+    """1R = trading capital x risk %. Capital never counts for more than the balance.
+
+    With capital_from_cash the capital is the account's cash (IB TotalCashValue), never below zero.
+    """
     live = balance(book)
-    capital = book.trading_capital if book.trading_capital > 0 else live
+    if book.capital_from_cash:
+        capital = max(book.cash, 0)
+    else:
+        capital = book.trading_capital if book.trading_capital > 0 else live
     if live > 0:
         capital = min(capital, live)
     book.account_size = max(capital, 0)
@@ -244,6 +253,8 @@ def make_view(book: Book) -> View:
         raise DeskError("No quote yet")
     apply_risk(book)
     if book.r_dollars <= 0:
+        if book.capital_from_cash:
+            raise DeskError("Trading capital follows cash, and there is no free cash")
         raise DeskError("Set a trading capital and risk % in Settings")
     position = book.positions.get(book.symbol)
     stats = book.stats.get(book.symbol)
@@ -826,6 +837,8 @@ def public_state(book: Book, mode: str, ready: bool, message: str) -> dict:
         "history": book.history[:60],
         "settings": {
             "tradingCapital": book.trading_capital,
+            "capitalFromCash": book.capital_from_cash,
+            "cash": round(book.cash, 2),
             "riskPct": book.risk_pct,
             "maxPositionPct": book.max_position_pct,
             "orhStop": book.orh_stop,

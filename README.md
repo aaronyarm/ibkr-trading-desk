@@ -4,7 +4,7 @@ A fast, keyboard-driven, long-only trading desk for Interactive Brokers, built f
 
 The order rules live on the server: every buy carries a protective stop, every sell stays inside the position, and nothing a button, hotkey, alert or second device sends can skip a check. The desk never sees your IBKR password.
 
-> **Status (2026-10-16):** paper and live both running on the server. Live passed a read-only check and a first 1-share round trip. 261 backend tests.
+> **Status (2026-10-16):** paper and live both running on the server. Live passed a read-only check and a first 1-share round trip. 266 backend tests.
 
 ## Documentation
 

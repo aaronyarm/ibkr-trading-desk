@@ -55,7 +55,7 @@ Everything the desk does, grouped by where you meet it on screen. Each section s
 
 **Desktop**
 
-- **App bar** (top): mode and connect, account metrics, layout and settings buttons.
+- **App bar** (top): mode and connect, account metrics (day P&L, unrealized, net liq, cash, buying power), layout and settings buttons. Cash is IB's total cash value; it shows red when negative (margin).
 - **Watchlist** (left; a drawer under 1180 px wide).
 - **Symbol bar, charts and the book** (middle).
 - **Trade panel** (right).
@@ -283,6 +283,7 @@ With confirm mode on, a button needs a second click or key press.
 ## Risk and position sizing
 
 - **1R = trading capital × risk %.** Capital 0 means the whole balance. Capital never counts for more than the real balance (IB net liquidation).
+- **Trading capital = cash balance** (Settings switch, per mode): capital follows the account's cash (IB total cash value) and updates as it changes, so 1R shrinks as cash is spent. Negative or zero cash counts as no capital and blocks new entries; exits always work.
 - **Shares = floor(1R ÷ (entry − stop))**, computed without float drift.
 - **Max position %**: a risk buy never builds a position larger than this share of trading capital (default 25%, 100 = no cap). With a wide stop it can risk less than 1R; the preview shows the real R.
 - **Size caps**: max shares and max order value per buy order. Live has its own caps (defaults 2,000 shares and $5,000).
@@ -405,6 +406,7 @@ Every request, refusal, send, IB status change, fill, rejection, realized P&L, t
 | Setting | Default | Notes |
 |---|---|---|
 | Trading capital | 0 (= balance) | Per mode |
+| Trading capital = cash balance | Off | Per mode. On: capital follows cash |
 | Risk % | 0.25 live | Per mode. 1R = capital × % |
 | Max position % | 25 | Per mode. 100 = no cap |
 | ORH stop | Low of day | Low of day, midpoint or 3-day low |
