@@ -9,8 +9,8 @@ Sections: **Added** (new features), **Changed** (behaviour changes), **Fixed** (
 ## 2026-10-18 — Market-on-open entry, stop %
 
 ### Added
-- **Buy at the open (market-on-open).** New choice in Trade › Entry: a market-on-open buy (MKT, TIF OPG) that fills in the opening auction, sized to 1R or ½R off the ask, with a GTC stop under the low of day, the midpoint or the 3-day low attached. Refused from 9:28 New York to the close on a trading day; sent after the close it waits for the next open. Hotkey actions `moo_100_*` / `moo_50_*` (no default keys). A gap up fills higher than the preview and risks more. ([MOO])
-- **Stop % on positions.** The Positions table and the Trade panel show the stop's distance from the average cost: $100 cost with a $99 stop is 1%. When the stop is over cost it shows `+` in green. ([MOO])
+- **Buy at the open (market-on-open).** New choice in Trade › Entry: a market-on-open buy (MKT, TIF OPG) that fills in the opening auction, sized to 1R or ½R off the ask, with a GTC stop under the low of day, the midpoint or the 3-day low attached. Refused from 9:28 New York to the close on a trading day; sent after the close it waits for the next open. Hotkey actions `moo_100_*` / `moo_50_*` (no default keys). A gap up fills higher than the preview and risks more. ([374aa22])
+- **Stop % on positions.** The Positions table and the Trade panel show the stop's distance from the average cost: $100 cost with a $99 stop is 1%. When the stop is over cost it shows `+` in green. ([374aa22])
 
 ## 2026-10-17 — Gateway alerts, weekend prices, Bought dates
 
@@ -252,3 +252,4 @@ Sections: **Added** (new features), **Changed** (behaviour changes), **Fixed** (
 [1871240]: https://github.com/aaronyarm/trading-tool-v2/commit/1871240
 [0f9ff90]: https://github.com/aaronyarm/trading-tool-v2/commit/0f9ff90
 [1f0383f]: https://github.com/aaronyarm/trading-tool-v2/commit/1f0383f
+[374aa22]: https://github.com/aaronyarm/trading-tool-v2/commit/374aa22
