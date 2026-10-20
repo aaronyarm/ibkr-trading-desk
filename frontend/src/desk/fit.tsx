@@ -1,8 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
 /**
- * Nothing on the desk scrolls. A list measures its box, shows the rows that fit,
+ * Most desk lists do not scroll. A list measures its box, shows the rows that fit,
  * and pages through the rest. The mouse wheel turns pages.
+ * The positions, orders and fills tables scroll instead (ScrollList).
  */
 export function useFitRows(rowHeight: number, reserve = 0) {
   const ref = useRef<HTMLDivElement>(null);
@@ -49,6 +50,15 @@ export function Pager(props: { page: number; pages: number; onPage: (page: numbe
       <button aria-label="Next page" disabled={props.page >= props.pages - 1} onClick={() => props.onPage(props.page + 1)}>
         ›
       </button>
+    </div>
+  );
+}
+
+/** A box that fills its parent and scrolls its rows under a fixed table head. */
+export function ScrollList<T>(props: { items: T[]; className?: string; empty?: ReactNode; children: (items: T[]) => ReactNode }) {
+  return (
+    <div className={`fit scroll ${props.className ?? ""}`}>
+      {props.items.length === 0 && props.empty ? props.empty : props.children(props.items)}
     </div>
   );
 }

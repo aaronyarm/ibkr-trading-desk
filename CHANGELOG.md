@@ -6,6 +6,11 @@ Sections: **Added** (new features), **Changed** (behaviour changes), **Fixed** (
 
 ---
 
+## 2026-10-20 — Sortable, scrolling book tables
+
+### Changed
+- **Positions, Orders and Fills scroll and sort.** The three tables scroll in one list instead of paging (1/2), with the header row pinned. Click any column header to sort: up, then down, then back to the desk's order; empty values last; the choice is remembered per table. Frontend only. ([COMMIT])
+
 ## 2026-10-18 — Market-on-open entry, % of price stop, stop %
 
 ### Added

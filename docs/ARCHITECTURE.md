@@ -61,7 +61,7 @@ One Python process (the desk) owns the IB connection, the order path, alerts, tr
 | `Macros.tsx` | Custom buttons editor |
 | `Dialogs.tsx` | Settings, hotkey editor, Close all confirm |
 | `LogPanel.tsx`, `NewsPanel.tsx` | Audit log and news tabs |
-| `LayoutMenu.tsx`, `layout.ts`, `Splitter.tsx`, `fit.tsx` | Layouts, saved layouts, dividers, no-scroll paging |
+| `LayoutMenu.tsx`, `layout.ts`, `Splitter.tsx`, `fit.tsx`, `sort.tsx` | Layouts, saved layouts, dividers, no-scroll paging (`FitList`) and scrolling book tables (`ScrollList`), click-to-sort table headers |
 | `SessionClock.tsx` | New York session clock |
 | `keys.ts` | Hotkey catalogue, defaults, chart presets, immediate actions |
 | `apply.ts`, `bus.ts`, `types.ts`, `format.ts` | Applying socket updates, pop-out messaging, types, formatting |

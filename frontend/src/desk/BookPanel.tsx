@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { FitList } from "./fit";
+import { FitList, ScrollList } from "./fit";
+import { useSort } from "./sort";
 import { Shield, stopPctLabel } from "./TradePanel";
 import type { Account, DeskState, Fill, PastOrder, Position, WorkingOrder } from "./types";
 import { compact, money, num, orderPrice, pct, px, signed, tone } from "./format";
@@ -7,8 +8,6 @@ import { compact, money, num, orderPrice, pct, px, signed, tone } from "./format
 export type DockTab = "positions" | "orders" | "fills" | "alerts" | "tape" | "news" | "log" | "account";
 
 const HOLD_MS = 700;
-const ROW = 26;
-const HEAD = 26;
 
 type Props = {
   state: DeskState;
@@ -131,26 +130,47 @@ function OpenMark(props: { count: number | undefined }) {
   );
 }
 
+const trendRank = (row: Position) => (row.belowEma10 == null ? null : row.belowEma20 ? 2 : row.belowEma10 ? 1 : 0);
+
 function Positions(props: { rows: Position[]; active: string; open: Map<string, number>; onSymbol: (symbol: string) => void }) {
+  const { sorted, th } = useSort(
+    "desk.sort.positions",
+    {
+      symbol: (row: Position) => row.symbol,
+      bought: (row) => row.openedDay,
+      day: (row) => row.daysHeld,
+      qty: (row) => row.qty,
+      avg: (row) => row.avgCost,
+      last: (row) => row.last,
+      open: (row) => row.openPnl,
+      r: (row) => row.openR,
+      acct: (row) => row.pctAccount,
+      stop: (row) => row.stop,
+      stopPct: (row) => row.stopPct,
+      risk: (row) => row.riskR,
+      trend: trendRank,
+    },
+    props.rows,
+  );
   return (
-    <FitList items={props.rows} rowHeight={ROW} reserve={HEAD} empty={<p className="empty">No open positions.</p>}>
+    <ScrollList items={sorted} empty={<p className="empty">No open positions.</p>}>
       {(visible) => (
         <table>
           <thead>
             <tr>
-              <th>Symbol</th>
-              <th title="Date the position was opened (New York). From the desk's own fills; a position bought elsewhere shows the day the desk first saw it">Bought</th>
-              <th title="Sessions in the trade; the entry day is day 1">Day</th>
-              <th>Qty</th>
-              <th>Avg</th>
-              <th>Last</th>
-              <th>Open</th>
-              <th>R</th>
-              <th title="Share of the account">Acct</th>
-              <th>Stop</th>
-              <th title="Stop distance from your average cost. $100 cost with a $99 stop is 1%. + = stop over cost">Stop %</th>
-              <th title="Risk to the stop, in R">Risk</th>
-              <th>Trend</th>
+              {th("symbol", "Symbol")}
+              {th("bought", "Bought", "Date the position was opened (New York). From the desk's own fills; a position bought elsewhere shows the day the desk first saw it")}
+              {th("day", "Day", "Sessions in the trade; the entry day is day 1")}
+              {th("qty", "Qty")}
+              {th("avg", "Avg")}
+              {th("last", "Last")}
+              {th("open", "Open")}
+              {th("r", "R")}
+              {th("acct", "Acct", "Share of the account")}
+              {th("stop", "Stop")}
+              {th("stopPct", "Stop %", "Stop distance from your average cost. $100 cost with a $99 stop is 1%. + = stop over cost")}
+              {th("risk", "Risk", "Risk to the stop, in R")}
+              {th("trend", "Trend", "Above both EMAs, under the 10 EMA, then under the 20 EMA")}
             </tr>
           </thead>
           <tbody>
@@ -189,7 +209,7 @@ function Positions(props: { rows: Position[]; active: string; open: Map<string, 
           </tbody>
         </table>
       )}
-    </FitList>
+    </ScrollList>
   );
 }
 
@@ -204,6 +224,20 @@ function Orders(props: {
   const [view, setView] = useState<"open" | "today">("open");
   const open = view === "open";
   const items: (WorkingOrder | PastOrder)[] = open ? props.rows : props.history;
+  const { sorted, th } = useSort(
+    "desk.sort.orders",
+    {
+      status: (row: WorkingOrder | PastOrder) => row.status,
+      symbol: (row) => row.symbol,
+      side: (row) => row.side,
+      qty: (row) => row.qty,
+      type: (row) => row.type,
+      price: (row) => ("time" in row && row.fillPrice ? row.fillPrice : orderPrice(row)),
+      tif: (row) => row.tif,
+      label: (row) => ("time" in row ? row.time : row.label),
+    },
+    items,
+  );
   return (
     <div className="orders-panel">
       <div className="panel-bar">
@@ -222,25 +256,22 @@ function Orders(props: {
           </button>
         ) : null}
       </div>
-      <FitList
-        items={items}
-        rowHeight={ROW}
-        reserve={HEAD}
-        resetKey={view}
+      <ScrollList
+        items={sorted}
         empty={<p className="empty">{open ? "No open orders." : "No finished orders yet today."}</p>}
       >
         {(visible) => (
           <table>
             <thead>
               <tr>
-                <th>Status</th>
-                <th>Symbol</th>
-                <th>Side</th>
-                <th>Qty</th>
-                <th>Type</th>
-                <th>Price</th>
-                <th>TIF</th>
-                <th>{open ? "Label" : "Time"}</th>
+                {th("status", "Status")}
+                {th("symbol", "Symbol")}
+                {th("side", "Side")}
+                {th("qty", "Qty")}
+                {th("type", "Type")}
+                {th("price", "Price")}
+                {th("tif", "TIF")}
+                {th("label", open ? "Label" : "Time")}
                 <th aria-label="Actions" />
               </tr>
             </thead>
@@ -284,24 +315,36 @@ function Orders(props: {
             </tbody>
           </table>
         )}
-      </FitList>
+      </ScrollList>
     </div>
   );
 }
 
 function Fills(props: { rows: Fill[] }) {
+  const { sorted, th } = useSort(
+    "desk.sort.fills",
+    {
+      time: (row: Fill) => row.time,
+      symbol: (row) => row.symbol,
+      side: (row) => row.side,
+      qty: (row) => row.qty,
+      price: (row) => row.price,
+      pnl: (row) => row.pnl,
+    },
+    props.rows,
+  );
   return (
-    <FitList items={props.rows} rowHeight={ROW} reserve={HEAD} empty={<p className="empty">No fills yet.</p>}>
+    <ScrollList items={sorted} empty={<p className="empty">No fills yet.</p>}>
       {(visible) => (
         <table>
           <thead>
             <tr>
-              <th>Time</th>
-              <th>Symbol</th>
-              <th>Side</th>
-              <th>Qty</th>
-              <th>Price</th>
-              <th title="Realized P/L of a closing fill, net of commission">P/L</th>
+              {th("time", "Time")}
+              {th("symbol", "Symbol")}
+              {th("side", "Side")}
+              {th("qty", "Qty")}
+              {th("price", "Price")}
+              {th("pnl", "P/L", "Realized P/L of a closing fill, net of commission")}
             </tr>
           </thead>
           <tbody>
@@ -318,7 +361,7 @@ function Fills(props: { rows: Fill[] }) {
           </tbody>
         </table>
       )}
-    </FitList>
+    </ScrollList>
   );
 }
 
