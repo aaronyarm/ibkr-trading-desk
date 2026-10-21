@@ -9,7 +9,7 @@ Sections: **Added** (new features), **Changed** (behaviour changes), **Fixed** (
 ## 2026-10-21 — Trade marks on pinned charts
 
 ### Fixed
-- **My trades on pinned charts.** A chart pinned to a symbol other than the desk's showed no fill arrows or stop marks. The desk now sends each pinned chart its own marks (`paneMarks`). Checked that marks land on the right bar on every timeframe, 1 min to monthly. ([COMMIT])
+- **My trades on pinned charts.** A chart pinned to a symbol other than the desk's showed no fill arrows or stop marks. The desk now sends each pinned chart its own marks (`paneMarks`). Checked that marks land on the right bar on every timeframe, 1 min to monthly. ([9eb4d85])
 
 ## 2026-10-21 — ½R breakouts, % stops on breakouts, VWAP trail
 
@@ -277,3 +277,4 @@ Sections: **Added** (new features), **Changed** (behaviour changes), **Fixed** (
 [eaea663]: https://github.com/aaronyarm/trading-tool-v2/commit/eaea663
 [392cc99]: https://github.com/aaronyarm/trading-tool-v2/commit/392cc99
 [86af71a]: https://github.com/aaronyarm/trading-tool-v2/commit/86af71a
+[9eb4d85]: https://github.com/aaronyarm/trading-tool-v2/commit/9eb4d85
