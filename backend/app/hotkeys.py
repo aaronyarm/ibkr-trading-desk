@@ -15,6 +15,8 @@ NY = ZoneInfo("America/New_York")
 MOO_CUTOFF_MINUTES = 9 * 60 + 28
 MOO_ACTIONS = {f"moo_{size}_{basis}" for size in ("100", "50") for basis in ("pct", "l3")}
 RISK_BUYS = {f"buy_{size}_{basis}" for size in ("100", "50") for basis in ("lod", "mid", "l3", "pct")}
+# Opening range breakouts: buy_orh_1 / buy_orh_5 risk 1R, the _50 keys half of it.
+ORH_BUYS = {"buy_orh_1", "buy_orh_5", "buy_orh_1_50", "buy_orh_5_50"}
 
 
 def round_px(price: float) -> float:
@@ -89,7 +91,7 @@ class View:
     max_position_pct: float = 25
     # Lowest low of the last three sessions, today included. None until daily bars arrive.
     low3: float | None = None
-    # Where an ORH entry puts its stop: "lod", "mid" (half the day's range) or "l3".
+    # Where an ORH entry puts its stop: "lod", "mid" (half the day's range), "l3" or "pct" (stop_pct under the trigger).
     orh_stop: str = "lod"
     # The "% of price" stop: 1 = 1% under the entry price.
     stop_pct: float = 1.0
@@ -246,6 +248,7 @@ def _moo_buy(view: View, risk: float, basis: str) -> Plan:
 
 
 STOP_BASES = {"lod", "mid", "l3"}
+ORH_STOP_BASES = STOP_BASES | {"pct"}
 
 
 def stop_level(view: View, basis: str, ref: float | None = None) -> float:
@@ -268,16 +271,30 @@ def stop_level(view: View, basis: str, ref: float | None = None) -> float:
     return low - 0.01
 
 
-def _orh_buy(view: View, minutes: int) -> Plan:
-    """Buy stop-limit one cent over the opening range high, stop under the low of day, sized to 1R."""
+def _orh_buy(view: View, minutes: int, risk: float) -> Plan:
+    """Buy stop-limit one cent over the opening range high, sized to the risk.
+
+    The stop is the saved ORH choice: low of day (default), half range, 3-day low, or
+    stop_pct % under the trigger.
+    """
     orh = view.or_high_1 if minutes == 1 else view.or_high_5
     if not orh:
         raise DeskError(f"The {minutes} min opening range is not set yet")
     entry = round_up(orh + 0.01)
     if entry <= view.last:
         raise DeskError("Price is already over the opening range high")
-    stop = _resting_stop(view.last, stop_level(view, view.orh_stop if view.orh_stop in STOP_BASES else "lod"))
-    qty = size_for_risk(view.r_dollars, entry, stop, entry, view.account_size, view.max_position_pct)
+    basis = view.orh_stop if view.orh_stop in ORH_STOP_BASES else "lod"
+    # A % stop under the trigger may sit over today's last. That is fine for the attached stop,
+    # which only works once the buy fills. A stop for shares already held works at once, so
+    # it still has to be under the last.
+    raw = stop_level(view, basis, entry)
+    if basis == "pct" and view.qty > 0 and round_down(raw) >= view.last:
+        raise DeskError(
+            f"A {view.stop_pct:g}% stop under the trigger ({round_down(raw):.2f}) is over the last. "
+            "It would sell the shares you hold now. Pick a wider % or another stop."
+        )
+    stop = _resting_stop(view.last if view.qty > 0 or basis != "pct" else entry, raw)
+    qty = size_for_risk(risk, entry, stop, entry, view.account_size, view.max_position_pct)
     limit = round_up(max(entry * (1 + ORH_SLIP), entry + 0.05))
     buy = Intent(
         view.symbol,
@@ -466,8 +483,9 @@ def build_plan(view: View, action: str, price: float | None, shares: int | None)
             intents=[Intent(symbol, "SELL", qty, "LMT", limit_price=round_px(price), label="trim at click")]
         )
 
-    if action in {"buy_orh_1", "buy_orh_5"}:
-        return _orh_buy(view, 1 if action == "buy_orh_1" else 5)
+    if action in ORH_BUYS:
+        risk = view.r_dollars / 2 if action.endswith("_50") else view.r_dollars
+        return _orh_buy(view, 1 if action.startswith("buy_orh_1") else 5, risk)
 
     if action in {"stop_ema10", "stop_ema20"}:
         _require_long(view.qty, view.qty)

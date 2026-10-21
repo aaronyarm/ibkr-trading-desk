@@ -76,6 +76,26 @@ def test_orh_is_a_buy_stop_limit_bracket_sized_to_one_r():
         build_plan(_view(or_high_5=None), "buy_orh_5", None, None)
 
 
+def test_orh_half_r_and_pct_stop():
+    full = build_plan(_view(), "buy_orh_5", None, None).intents[0]
+    half = build_plan(_view(), "buy_orh_5_50", None, None).intents
+    assert half[0].order_type == "STP LMT" and half[0].stop_price == 10.41
+    assert half[0].qty == int(25 / (10.41 - 9.49)) and half[0].qty < full.qty
+    assert half[1].attach and half[1].qty == half[0].qty
+    assert build_plan(_view(), "buy_orh_1_50", None, None).intents[0].stop_price == 10.21
+    # % stop sits under the trigger, not the last: 2% under 10.41 = 10.2018 -> 10.20
+    plan = build_plan(_view(orh_stop="pct", stop_pct=2.0), "buy_orh_5_50", None, None)
+    buy, stop = plan.intents
+    assert stop.stop_price == 10.20
+    assert buy.qty == int(25 / (10.41 - 10.20))
+    # Holding shares, the same stop would sell them at once: refused.
+    with pytest.raises(DeskError, match="would sell the shares you hold"):
+        build_plan(_view(qty=100, orh_stop="pct", stop_pct=2.0), "buy_orh_5_50", None, None)
+    # A wide enough % works while holding: 5% under 10.41 = 9.88, under the last.
+    held = build_plan(_view(qty=100, orh_stop="pct", stop_pct=5.0), "buy_orh_5_50", None, None)
+    assert all(i.stop_price == 9.88 for i in held.intents if i.side == "SELL")
+
+
 def test_ema_stops_and_manual_buy_stop():
     plan = build_plan(_view(qty=100, ema10=9.8, ema20=9.6), "stop_ema20", None, None)
     assert plan.intents[0].stop_price == 9.59 and plan.cancel == "symbol"
@@ -239,6 +259,36 @@ def test_trail_levels():
     assert next_stop(13.0, 12.5, 15) == 13.0
     with pytest.raises(DeskError):
         make_trail("X", "atr", 22, 0)
+
+
+def test_vwap_trail_level_and_hours():
+    from datetime import datetime
+    from app.trail import NY, regular_hours
+
+    daily = _daily()
+    width = atr(daily)
+    assert trail_level(Trail("X", "vwap", 22, 0), daily, 15.9, 16.0, 15.5) == 15.49
+    assert trail_level(Trail("X", "vwap", 22, 0.5), daily, 15.9, 16.0, 15.5) == round(15.5 - 0.5 * width - 0.01, 2)
+    # No VWAP (outside regular hours, or IB has not sent one): no level, the stop stays.
+    assert trail_level(Trail("X", "vwap", 22, 0), daily, 15.9, 16.0, 0.0) is None
+    assert make_trail("X", "vwap", 22, 0).mode == "vwap"
+    assert regular_hours(datetime(2026, 10, 21, 10, 0, tzinfo=NY))
+    assert not regular_hours(datetime(2026, 10, 21, 9, 0, tzinfo=NY))
+    assert not regular_hours(datetime(2026, 10, 21, 16, 0, tzinfo=NY))
+    assert not regular_hours(datetime(2026, 10, 24, 11, 0, tzinfo=NY))
+
+
+def test_vwap_trail_raises_the_demo_stop():
+    async def go():
+        desk = Desk()
+        stop = next(o for o in desk.fake.book.orders if o.id == "s1")
+        quote = desk.fake.book.quotes["RKLB"]
+        quote.vwap = round(quote.last - 0.30, 2)
+        await desk.control({"type": "trail", "symbol": "RKLB", "mode": "vwap", "length": 22, "mult": 0})
+        assert stop.stop_price == round(quote.vwap - 0.01, 2)
+        assert desk.state()["trails"]["RKLB"]["mode"] == "vwap"
+
+    _run(go())
 
 
 def test_trail_raises_the_demo_stop_and_never_lowers_it():

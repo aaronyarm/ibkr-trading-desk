@@ -17,6 +17,8 @@ const ACTIONS: { action: string; label: string; timeOnly?: boolean; noSymbol?: b
   { action: "", label: "Just alert" },
   { action: "buy_orh_5", label: "Buy over 5 min ORH" },
   { action: "buy_orh_1", label: "Buy over 1 min ORH" },
+  { action: "buy_orh_5_50", label: "Buy ½R over 5 min ORH" },
+  { action: "buy_orh_1_50", label: "Buy ½R over 1 min ORH" },
   { action: "buy_100_lod", label: "Buy 1R, stop under LOD" },
   { action: "buy_50_lod", label: "Buy ½R, stop under LOD" },
   { action: "buy_100_mid", label: "Buy 1R, stop under midpoint" },

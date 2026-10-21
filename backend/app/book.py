@@ -46,6 +46,8 @@ class Quote:
     # Today's opening price, and whether IB reports the symbol halted.
     open: float = 0.0
     halted: bool = False
+    # Today's volume-weighted average price from IB's RT Volume ticks. 0 until IB sends one.
+    vwap: float = 0.0
 
 
 @dataclass
@@ -464,6 +466,7 @@ class FakeBroker:
             high=round(last * 1.02, 2),
             low=round(last * 0.97, 2),
             volume=1_000_000,
+            vwap=round(last * 0.995, 2),
         )
         self.book.daily[symbol] = self.history(symbol, "1 day", "1Y")
         self.book.stats[symbol] = daily_stats(self.book.daily[symbol])
@@ -590,6 +593,8 @@ class FakeBroker:
             quote.high = max(quote.high, quote.last)
             quote.low = min(quote.low, quote.last)
             quote.volume += self._rng.randint(0, 400)
+            # Demo VWAP drifts toward the last, like a real one through the day.
+            quote.vwap = round(quote.vwap + (quote.last - quote.vwap) * 0.002, decimals) if quote.vwap else quote.last
             self._touch_bars(symbol, quote.last)
         active = self.book.quotes.get(self.book.symbol)
         if active and self._rng.random() < 0.35:
@@ -909,6 +914,7 @@ def _quote_dict(book: Book, symbol: str, quote: Quote) -> dict:
         "high": quote.high,
         "low": quote.low,
         "volume": quote.volume,
+        "vwap": quote.vwap or None,
         "adr": stats.adr if stats else None,
         "rvol": rvol,
         "fromHigh": from_high,

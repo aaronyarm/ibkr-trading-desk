@@ -6,6 +6,8 @@ export type Binding = { id: string; label: string; group: string; defaultKey: st
 export const BINDINGS: Binding[] = [
   { id: "buy_orh_1", label: "Buy over the 1 min opening range high", group: "Entry", defaultKey: "F8" },
   { id: "buy_orh_5", label: "Buy over the 5 min opening range high", group: "Entry", defaultKey: "F9" },
+  { id: "buy_orh_1_50", label: "½R buy over the 1 min opening range high", group: "Entry", defaultKey: "" },
+  { id: "buy_orh_5_50", label: "½R buy over the 5 min opening range high", group: "Entry", defaultKey: "" },
   { id: "buy_100_lod", label: "1R buy, stop under the low of day", group: "Entry", defaultKey: "Ctrl+2" },
   { id: "buy_50_lod", label: "½R buy, stop under the low of day", group: "Entry", defaultKey: "Ctrl+3" },
   { id: "buy_100_mid", label: "1R buy, stop at half the day's range", group: "Entry", defaultKey: "Ctrl+Y" },

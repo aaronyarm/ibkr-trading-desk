@@ -24,7 +24,7 @@ from app.errors import DeskError
 KINDS = {"above", "below", "orh1", "orh5", "chg_up", "chg_down", "rvol", "time"}
 NEEDS_VALUE = {"above", "below", "chg_up", "chg_down", "rvol"}
 # Actions an alert may run. Entries need a symbol; macro:<id> runs a custom button.
-ENTRY_ACTIONS = {"buy_orh_1", "buy_orh_5", "buy_100_lod", "buy_50_lod", "buy_100_mid", "buy_100_l3"}
+ENTRY_ACTIONS = {"buy_orh_1", "buy_orh_5", "buy_orh_1_50", "buy_orh_5_50", "buy_100_lod", "buy_50_lod", "buy_100_mid", "buy_100_l3"}
 OTHER_ACTIONS = {"cancel_entries", "close_check"}
 MAX_ACTIVE = 200
 # A restart during the alert minute still catches it. Hours later does not.
@@ -73,6 +73,8 @@ def describe_action(action: str) -> str:
     return {
         "buy_orh_1": "buy over the 1 min ORH",
         "buy_orh_5": "buy over the 5 min ORH",
+        "buy_orh_1_50": "buy ½R over the 1 min ORH",
+        "buy_orh_5_50": "buy ½R over the 5 min ORH",
         "buy_100_lod": "buy 1R, stop under low of day",
         "buy_50_lod": "buy ½R, stop under low of day",
         "buy_100_mid": "buy 1R, stop under day midpoint",

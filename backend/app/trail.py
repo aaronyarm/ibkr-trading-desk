@@ -3,12 +3,18 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
+from datetime import datetime, time
+from zoneinfo import ZoneInfo
+
+from app import calendar
 
 from app.bars import Bar, atr, moving_average
 from app.errors import DeskError
 from app.hotkeys import round_px
 
-MODES = {"chandelier", "atr", "ma"}
+MODES = {"chandelier", "atr", "ma", "vwap"}
+NY = ZoneInfo("America/New_York")
+OPEN = time(9, 30)
 MA_KINDS = {"ema", "sma"}
 
 
@@ -18,7 +24,7 @@ class Trail:
     mode: str = "chandelier"
     # Chandelier: lookback for the highest high. MA: the average's period. ATR mode ignores it.
     length: int = 22
-    # ATR multiple. For the MA mode it is an extra cushion under the average and may be 0.
+    # ATR multiple. For the MA and VWAP modes it is an extra cushion under the line and may be 0.
     mult: float = 3.0
     ma_kind: str = "ema"
 
@@ -38,16 +44,36 @@ def make_trail(symbol: str, mode: str, length, mult, ma_kind: str = "ema") -> Tr
         raise DeskError("Trail settings look wrong") from None
     if not 2 <= length <= 200:
         raise DeskError("Trail length has to be 2 to 200 days")
-    if not 0 <= mult <= 10 or (mode != "ma" and mult == 0):
+    if not 0 <= mult <= 10 or (mode not in {"ma", "vwap"} and mult == 0):
         raise DeskError("ATR multiple has to be above 0 and at most 10")
     if ma_kind not in MA_KINDS:
         raise DeskError("Average is EMA or SMA")
     return Trail(symbol, mode, length, mult, ma_kind)
 
 
-def trail_level(trail: Trail, daily: list[Bar], last: float, high: float) -> float | None:
-    """Where the stop belongs now. `high` is today's live high so a chandelier lifts intraday."""
-    if not daily or last <= 0:
+def regular_hours(now: datetime | None = None) -> bool:
+    """True from 9:30 New York to the close on a trading day."""
+    now = (now or datetime.now(NY)).astimezone(NY)
+    return calendar.is_trading_day(now.date()) and OPEN <= now.time() < calendar.close_time(now.date())
+
+
+def trail_level(trail: Trail, daily: list[Bar], last: float, high: float, vwap: float = 0.0) -> float | None:
+    """Where the stop belongs now. `high` is today's live high so a chandelier lifts intraday.
+
+    VWAP mode trails under today's VWAP (less mult x ATR). The caller passes vwap=0 outside
+    regular hours, so a stale or pre-market VWAP never moves a stop.
+    """
+    if last <= 0:
+        return None
+    if trail.mode == "vwap":
+        if vwap <= 0:
+            return None
+        width = atr(daily) if trail.mult else 0.0
+        if width is None:
+            return None
+        level = round_px(vwap - trail.mult * width - 0.01)
+        return level if level > 0 else None
+    if not daily:
         return None
     width = atr(daily)
     if width is None:

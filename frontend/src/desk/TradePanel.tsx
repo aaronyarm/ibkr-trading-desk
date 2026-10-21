@@ -16,6 +16,7 @@ const TRAIL_DEFAULTS: Record<TrailMode, { length: number; mult: number }> = {
   chandelier: { length: 22, mult: 3 },
   atr: { length: 14, mult: 2 },
   ma: { length: 20, mult: 0 },
+  vwap: { length: 22, mult: 0 },
 };
 
 const BASIS_LABEL: Record<StopBasis, string> = {
@@ -29,8 +30,8 @@ const BASIS_LABEL: Record<StopBasis, string> = {
 const BASES: Record<Entry["kind"], StopBasis[]> = {
   market: ["lod", "mid", "l3", "pct"],
   moo: ["pct", "l3"],
-  orh1: ["lod", "mid", "l3"],
-  orh5: ["lod", "mid", "l3"],
+  orh1: ["lod", "mid", "l3", "pct"],
+  orh5: ["lod", "mid", "l3", "pct"],
 };
 
 /** The stop an entry really uses: a saved choice the entry does not offer falls back to its first. */
@@ -39,10 +40,11 @@ export function entryBasis(entry: Entry, orhStop: StopBasis): StopBasis {
   return BASES[entry.kind].includes(entry.basis) ? entry.basis : BASES[entry.kind][0];
 }
 
-/** The hotkey action an entry setup stands for. ORH entries always size to 1R. */
+/** The hotkey action an entry setup stands for. */
 export function entryAction(entry: Entry): string {
-  if (entry.kind === "orh1") return "buy_orh_1";
-  if (entry.kind === "orh5") return "buy_orh_5";
+  const half = entry.risk === "half" ? "_50" : "";
+  if (entry.kind === "orh1") return `buy_orh_1${half}`;
+  if (entry.kind === "orh5") return `buy_orh_5${half}`;
   return `${entry.kind === "moo" ? "moo" : "buy"}_${entry.risk === "half" ? "50" : "100"}_${entryBasis(entry, "lod")}`;
 }
 
@@ -343,7 +345,7 @@ export function TradePanel(props: Props) {
             </>
           ) : null}
 
-          {tab === "trail" ? <TrailPanel trail={props.trail} daily={props.daily} disabled={off || flat} onTrail={props.onTrail} /> : null}
+          {tab === "trail" ? <TrailPanel trail={props.trail} daily={props.daily} vwap={props.quote?.vwap ?? null} disabled={off || flat} onTrail={props.onTrail} /> : null}
 
           {tab === "ticket" ? (
             <>
@@ -419,22 +421,29 @@ function EntryPanel(props: {
   const { entry, setEntry } = props;
   const orh = entry.kind === "orh1" || entry.kind === "orh5";
   const moo = entry.kind === "moo";
-  const risk = orh ? "full" : entry.risk;
+  const risk = entry.risk;
   const basis = entryBasis(entry, props.orhStop);
   // A % that is not one of the presets is a custom one, typed in the field under the picker.
   const [customPick, setCustomPct] = useState(false);
   const customPct = customPick || !PCT_PRESETS.includes(props.stopPct);
   // The price the % stop is taken from (the ask), recovered from the page's own % stop level.
-  const pctRef = props.stops.pct != null && props.stopPct < 100 ? props.stops.pct / (1 - props.stopPct / 100) : null;
+  const orhLevel = entry.kind === "orh1" ? props.openingRange.m1 : entry.kind === "orh5" ? props.openingRange.m5 : null;
+  // For a breakout the % is taken from the trigger, one cent over the opening range high.
+  const pctRef = orh
+    ? orhLevel != null
+      ? orhLevel + 0.01
+      : null
+    : props.stops.pct != null && props.stopPct < 100
+      ? props.stops.pct / (1 - props.stopPct / 100)
+      : null;
   const action = entryAction(entry);
   const combo = props.keys[action];
   const p = props.preview;
   const failed = p != null && !p.ok;
   const budget = risk === "half" ? props.rDollars / 2 : props.rDollars;
   const budgetR = risk === "half" ? 0.5 : 1;
-  const stop = p?.ok && p.stop != null ? p.stop : props.stops[basis];
+  const stop = p?.ok && p.stop != null ? p.stop : orh && basis === "pct" ? (pctRef != null ? pctRef * (1 - props.stopPct / 100) : null) : props.stops[basis];
   const fill = p?.ok && p.riskR != null ? Math.min(100, Math.max(0, (p.riskR / budgetR) * 100)) : 0;
-  const orhLevel = entry.kind === "orh1" ? props.openingRange.m1 : entry.kind === "orh5" ? props.openingRange.m5 : null;
 
   return (
     <div className="entry">
@@ -463,8 +472,6 @@ function EntryPanel(props: {
             key={item}
             aria-pressed={risk === item}
             className={risk === item ? "on" : ""}
-            disabled={orh && item === "half"}
-            title={orh && item === "half" ? "Opening range breakouts always size to 1R" : undefined}
             onClick={() => setEntry({ ...entry, risk: item })}
           >
             {item === "half" ? "½R" : "1R"} <span className="num">{money(item === "half" ? props.rDollars / 2 : props.rDollars).replace(".00", "")}</span>
@@ -484,7 +491,8 @@ function EntryPanel(props: {
             const pct = Number(value.slice(4));
             setCustomPct(false);
             if (pct !== props.stopPct) props.onStopPct(pct);
-            setEntry({ ...entry, basis: "pct" });
+            if (orh) props.onOrhStop("pct");
+            else setEntry({ ...entry, basis: "pct" });
             return;
           }
           if (value === "pct") setCustomPct(true);
@@ -672,10 +680,11 @@ export function Shield() {
 function trailName(trail: TrailState): string {
   if (trail.mode === "chandelier") return `Chandelier ${trail.length}d · ${trail.mult}× ATR`;
   if (trail.mode === "atr") return `${trail.mult}× ATR`;
+  if (trail.mode === "vwap") return `VWAP${trail.mult ? ` − ${trail.mult}× ATR` : ""}`;
   return `${trail.length} ${trail.maKind.toUpperCase()}${trail.mult ? ` − ${trail.mult}× ATR` : ""}`;
 }
 
-function TrailPanel(props: { trail: TrailState | undefined; daily: Daily; disabled: boolean; onTrail: (config: TrailConfig) => void }) {
+function TrailPanel(props: { trail: TrailState | undefined; daily: Daily; vwap: number | null; disabled: boolean; onTrail: (config: TrailConfig) => void }) {
   const [mode, setMode] = useState<TrailMode>(props.trail?.mode ?? "chandelier");
   const [length, setLength] = useState(String(props.trail?.length ?? 22));
   const [mult, setMult] = useState(String(props.trail?.mult ?? 3));
@@ -703,26 +712,28 @@ function TrailPanel(props: { trail: TrailState | undefined; daily: Daily; disabl
       ? "Highest high of the last N days, minus k × ATR."
       : mode === "atr"
         ? "Last price minus k × ATR."
-        : "A daily moving average, minus an optional ATR cushion.";
+        : mode === "vwap"
+          ? "Today's VWAP, minus an optional ATR cushion. Moves only in regular hours (9:30 to the close)."
+          : "A daily moving average, minus an optional ATR cushion.";
   return (
     <div className="trail">
       <div className="seg wide" role="tablist" aria-label="Trail type">
-        {(["chandelier", "atr", "ma"] as TrailMode[]).map((item) => (
+        {(["chandelier", "atr", "ma", "vwap"] as TrailMode[]).map((item) => (
           <button key={item} className={mode === item ? "on" : ""} onClick={() => pick(item)}>
-            {item === "chandelier" ? "Chandelier" : item === "atr" ? "ATR" : "Moving avg"}
+            {item === "chandelier" ? "Chandelier" : item === "atr" ? "ATR" : item === "ma" ? "Moving avg" : "VWAP"}
           </button>
         ))}
       </div>
       <p className="quiet">{explain}</p>
       <div className="trail-row">
-        {mode !== "atr" ? (
+        {mode !== "atr" && mode !== "vwap" ? (
           <label className="field">
             <span>{mode === "ma" ? "Period" : "High of (days)"}</span>
             <input className="num" inputMode="numeric" value={length} onChange={(event) => setLength(event.target.value)} />
           </label>
         ) : null}
         <label className="field">
-          <span>{mode === "ma" ? "ATR cushion" : "ATR ×"}</span>
+          <span>{mode === "ma" || mode === "vwap" ? "ATR cushion" : "ATR ×"}</span>
           <input className="num" inputMode="decimal" value={mult} onChange={(event) => setMult(event.target.value)} />
         </label>
         {mode === "ma" ? (
@@ -734,17 +745,25 @@ function TrailPanel(props: { trail: TrailState | undefined; daily: Daily; disabl
             </select>
           </label>
         ) : (
-          <div className="field">
-            <span>ATR 14</span>
-            <span className="num field-value">{px(props.daily.atr)}</span>
-          </div>
+          <>
+            {mode === "vwap" ? (
+              <div className="field">
+                <span>VWAP</span>
+                <span className="num field-value">{px(props.vwap)}</span>
+              </div>
+            ) : null}
+            <div className="field">
+              <span>ATR 14</span>
+              <span className="num field-value">{px(props.daily.atr)}</span>
+            </div>
+          </>
         )}
       </div>
       <div className="trail-status">
         {props.trail ? (
           <span>
             {trailName(props.trail)} · level <b>{px(level)}</b>
-            {level == null ? " · waiting on daily bars" : ""}
+            {level == null ? (props.trail.mode === "vwap" ? " · waiting on VWAP (regular hours only)" : " · waiting on daily bars") : ""}
           </span>
         ) : (
           <span>Raises the stop only. Never lowers it.</span>

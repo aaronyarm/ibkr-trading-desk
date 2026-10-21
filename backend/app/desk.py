@@ -43,7 +43,7 @@ from app.held import Held
 from app.price_alerts import PriceAlerts, describe, describe_action
 from app.news import NewsService
 from app.store import Store
-from app.trail import Trail, make_trail, next_stop, trail_level
+from app.trail import Trail, make_trail, next_stop, regular_hours, trail_level
 
 log = logging.getLogger("desk")
 SYMBOL = re.compile(r"[A-Z][A-Z0-9.]{0,7}")
@@ -57,7 +57,7 @@ DROP_REMIND = 3 * 3600
 LOGGED_OUT_TIMEOUTS = 2
 UNPROTECTED_GRACE = 30
 FEED_GRACE = 30
-ORH_ACTIONS = {"buy_orh_1", "buy_orh_5"}
+ORH_ACTIONS = {"buy_orh_1", "buy_orh_5", "buy_orh_1_50", "buy_orh_5_50"}
 # Markets feeds the market strip; Main is where the desk lands. Both can be cleared, not deleted.
 PROTECTED_LISTS = {"Markets", "Main"}
 BENCHMARK = "SPY"
@@ -367,8 +367,8 @@ class Desk:
         if "stopExt" in values:
             clean["stop_ext"] = "1" if values["stopExt"] else "0"
         if "orhStop" in values:
-            if values["orhStop"] not in {"lod", "mid", "l3"}:
-                raise DeskError("ORH stop is low of day, half range or 3-day low")
+            if values["orhStop"] not in {"lod", "mid", "l3", "pct"}:
+                raise DeskError("ORH stop is low of day, half range, 3-day low or % of price")
             clean["orh_stop"] = values["orhStop"]
         if "hotkeys" in values:
             keys = _check_hotkeys(values["hotkeys"])
@@ -405,13 +405,18 @@ class Desk:
         await self.trail_once()
         await self._send(self.state())
 
+    def _vwap_live(self) -> bool:
+        """VWAP trails act in regular hours only. The demo book has no clock to respect."""
+        return self.mode not in BROKER_MODES or regular_hours()
+
     def _trail_view(self, book) -> dict:
         view = {}
+        rth = self._vwap_live()
         for symbol, trail in self.trails.items():
             quote = book.quotes.get(symbol)
             level = None
             if quote is not None:
-                level = trail_level(trail, book.daily.get(symbol, []), quote.last, quote.high)
+                level = trail_level(trail, book.daily.get(symbol, []), quote.last, quote.high, quote.vwap if rth else 0.0)
             view[symbol] = {**trail.as_dict(), "level": level}
         return view
 
@@ -432,12 +437,13 @@ class Desk:
                 return
             broker = self._active()
             book = broker.book
+            rth = self._vwap_live()
             for symbol, trail in self.trails.items():
                 position = book.positions.get(symbol)
                 quote = book.quotes.get(symbol)
                 if position is None or position.qty <= 0 or quote is None or quote.last <= 0:
                     continue
-                level = trail_level(trail, book.daily.get(symbol, []), quote.last, quote.high)
+                level = trail_level(trail, book.daily.get(symbol, []), quote.last, quote.high, quote.vwap if rth else 0.0)
                 stop = _primary_stop(book, symbol)
                 target = next_stop(level, stop.stop_price if stop else None, quote.last)
                 if target is None:

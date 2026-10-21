@@ -168,7 +168,7 @@ Each chart follows the desk's symbol, or is **pinned** to its own symbol from th
 Tabs: **Trade**, **Manage**, **Trail**, **Ticket**, **News**. The chosen tab is remembered.
 
 - **Position header**: shares, average, P&L, R, days in trade ("In trade"), breakeven mark (BE) and locked R.
-- **Entry planner** (Trade): pick the entry (now, ORH 1 min, ORH 5 min), the size (1R or ½R) and the stop basis (low of day, midpoint, 3-day low). The preview under it comes from the desk's own planning code and refreshes every second, so the size shown is the size sent. One click sends.
+- **Entry planner** (Trade): pick the entry (now, at the open, ORH 1 min, ORH 5 min), the size (1R or ½R, breakouts included) and the stop basis (low of day, midpoint, 3-day low, % of price). The preview under it comes from the desk's own planning code and refreshes every second, so the size shown is the size sent. One click sends.
 - **Manage**: move the stop (low of day, midpoint, 3-day low, breakeven), scale out (33%, 50% near the last, 70% with the rest stopped at cost), flatten.
 - **Trail**: per-symbol trailing stop setup (see [Trailing stops](#trailing-stops)).
 - **Ticket**: a manual order: side, shares, type (MKT, LMT, STP, STP LMT) and price.
@@ -182,7 +182,7 @@ All entries are long only. Each one is sized from your risk unless it says other
 
 | Action | Order | Stop | Size |
 |---|---|---|---|
-| ORH 1 / 5 min (F8 / F9) | Buy stop-limit 1 cent over the 1 or 5 min opening range high; limit 0.5% higher (at least 5 cents). Regular hours only | Low of day, midpoint or 3-day low (Settings › ORH stop) | 1R |
+| ORH 1 / 5 min (F8 / F9; ½R: `buy_orh_1_50` / `buy_orh_5_50`, no default keys) | Buy stop-limit 1 cent over the 1 or 5 min opening range high; limit 0.5% higher (at least 5 cents). Regular hours only | Low of day, midpoint, 3-day low, or % of price under the trigger (Settings › ORH stop, or Entry › Protective stop). The % stop may sit over today's last while flat (it only works once the buy fills); holding shares, it must be under the last or the order is refused | 1R / ½R |
 | 1R / ½R, low of day | Limit at the ask | 1 cent under the low of day | 1R / ½R |
 | 1R / ½R, midpoint | Limit at the ask | Half the day's range | 1R / ½R |
 | 1R / ½R, 3-day low | Limit at the ask | 1 cent under the lowest low of the last 3 sessions | 1R / ½R |
@@ -250,6 +250,7 @@ Per symbol, in the Trail tab:
 | Chandelier | Highest high of N days minus k × ATR |
 | ATR | Last minus k × ATR |
 | Moving average | EMA or SMA of N days, with an optional ATR cushion |
+| VWAP | Today's VWAP (IB RT Volume) minus 1 cent, with an optional ATR cushion. Moves only from 9:30 New York to the close; outside those hours, or before IB sends a VWAP, the stop stays where it is |
 
 The trail checks every 10 seconds and only ever **raises** the stop, never through the last. If a trailed position has no stop, it places one. It raises **every** sell stop on the symbol, not only the largest. Trails are saved on the server.
 
@@ -316,7 +317,7 @@ Set from the Alerts tab or the chart bell. Checked once a second on the server a
 | Time | A New York time of day, on NYSE trading days |
 
 - **Repeat**: re-arms once its condition clears (a time alert fires once a day).
-- **Actions**: an alert can buy (ORH 1/5, 1R or ½R with a low-of-day, midpoint or 3-day-low stop), run a custom button, cancel unfilled entries, or send a position check. Trading actions **ask first** by default: a card with Send / Drop waits 2 minutes, and Telegram says so. On live, an entry from an alert always needs that OK.
+- **Actions**: an alert can buy (ORH 1/5 at 1R or ½R, 1R or ½R with a low-of-day, midpoint or 3-day-low stop), run a custom button, cancel unfilled entries, or send a position check. Trading actions **ask first** by default: a card with Send / Drop waits 2 minutes, and Telegram says so. On live, an entry from an alert always needs that OK.
 - **Presets**: cancel unfilled entries at 10:30; position check at 15:45.
 - EP gappers can get a 5 min ORH alert automatically (Alerts tab toggle).
 - A chime plays on the page when an alert fires (Sound toggle).
@@ -410,7 +411,7 @@ Every request, refusal, send, IB status change, fill, rejection, realized P&L, t
 | Trading capital = cash balance | Off | Per mode. On: capital follows cash |
 | Risk % | 0.25 live | Per mode. 1R = capital × % |
 | Max position % | 25 | Per mode. 100 = no cap |
-| ORH stop | Low of day | Low of day, midpoint or 3-day low |
+| ORH stop | Low of day | Low of day, midpoint, 3-day low or % of price |
 | Max shares | 10,000 paper / 2,000 live | Per buy order, per mode |
 | Max order value | $50,000 paper / $5,000 live | Per buy order, per mode |
 | Max quote age | 15 s | Older quotes block entries, 4:00–20:00 |

@@ -21,6 +21,8 @@ Holding a key sends one order, never a repeat. An identical buy pressed again wi
 |---|---|
 | Buy over the 1 min opening range high | F8 |
 | Buy over the 5 min opening range high | F9 |
+| ½R buy over the 1 min opening range high | — |
+| ½R buy over the 5 min opening range high | — |
 | 1R buy, stop under the low of day | Ctrl+2 |
 | ½R buy, stop under the low of day | Ctrl+3 |
 | 1R buy, stop at half the day's range | Ctrl+Y |

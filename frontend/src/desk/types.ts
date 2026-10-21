@@ -17,6 +17,8 @@ export type Quote = {
   high: number;
   low: number;
   volume: number;
+  // Today's VWAP from IB (RT Volume). Null until IB sends one.
+  vwap?: number | null;
   adr: number | null;
   rvol: number | null;
   fromHigh: number | null;
@@ -254,7 +256,7 @@ export type Settings = {
   cash?: number;
   riskPct: number;
   maxPositionPct: number;
-  orhStop: "lod" | "mid" | "l3";
+  orhStop: "lod" | "mid" | "l3" | "pct";
   // The "% of price" stop: 1 = 1% under the entry.
   stopPct?: number;
   balance: number;
@@ -281,7 +283,7 @@ export type Daily = {
   low3: number | null;
 };
 
-export type TrailMode = "chandelier" | "atr" | "ma";
+export type TrailMode = "chandelier" | "atr" | "ma" | "vwap";
 export type TrailState = {
   symbol: string;
   mode: TrailMode;

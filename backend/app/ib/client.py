@@ -467,7 +467,8 @@ class IbBroker:
             except Exception as exc:
                 log.warning("no contract for %s: %s", symbol, exc)
                 continue
-            ticker = self.ib.reqMktData(contract, "", False, False)
+            # 233 = RT Volume: carries IB's running VWAP for the VWAP trail.
+            ticker = self.ib.reqMktData(contract, "233", False, False)
 
             def handler(ticker, symbol=symbol):
                 self._on_ticker(symbol, ticker)
@@ -1129,6 +1130,9 @@ class IbBroker:
         volume = _num(ticker.volume)
         if volume:
             quote.volume = int(volume)
+        vwap = _num(getattr(ticker, "vwap", None))
+        if vwap and vwap > 0:
+            quote.vwap = vwap
         opened = _num(getattr(ticker, "open", None))
         if opened and opened > 0:
             quote.open = opened
