@@ -9,9 +9,9 @@ Sections: **Added** (new features), **Changed** (behaviour changes), **Fixed** (
 ## 2026-10-21 — ½R breakouts, % stops on breakouts, VWAP trail
 
 ### Added
-- **½R opening range breakouts.** The ½R button now works for the 1 and 5 min ORH entries. New hotkey actions `buy_orh_1_50` / `buy_orh_5_50` (no default keys); F8 / F9 stay 1R. Alerts can run them too. ([COMMIT])
-- **% of price stop on breakouts.** The ORH stop list offers 0.5%, 1%, 2% and Custom %, taken under the trigger (ORH + 1¢). While flat the stop may sit over today's last, since the attached stop works only after the buy fills. While holding shares the same stop would sell them at once, so the order is refused with a clear message. ([COMMIT])
-- **VWAP trail.** New Trail mode: the stop follows today's VWAP minus 1¢, with an optional ATR cushion, up only. Moves only in regular hours. Quote streams now request IB generic tick 233 (RT Volume), which carries IB's running VWAP. ([COMMIT])
+- **½R opening range breakouts.** The ½R button now works for the 1 and 5 min ORH entries. New hotkey actions `buy_orh_1_50` / `buy_orh_5_50` (no default keys); F8 / F9 stay 1R. Alerts can run them too. ([86af71a])
+- **% of price stop on breakouts.** The ORH stop list offers 0.5%, 1%, 2% and Custom %, taken under the trigger (ORH + 1¢). While flat the stop may sit over today's last, since the attached stop works only after the buy fills. While holding shares the same stop would sell them at once, so the order is refused with a clear message. ([86af71a])
+- **VWAP trail.** New Trail mode: the stop follows today's VWAP minus 1¢, with an optional ATR cushion, up only. Moves only in regular hours. Quote streams now request IB generic tick 233 (RT Volume), which carries IB's running VWAP. ([86af71a])
 
 ## 2026-10-20 — Sortable, scrolling book tables
 
@@ -271,3 +271,4 @@ Sections: **Added** (new features), **Changed** (behaviour changes), **Fixed** (
 [d95a2a2]: https://github.com/aaronyarm/trading-tool-v2/commit/d95a2a2
 [eaea663]: https://github.com/aaronyarm/trading-tool-v2/commit/eaea663
 [392cc99]: https://github.com/aaronyarm/trading-tool-v2/commit/392cc99
+[86af71a]: https://github.com/aaronyarm/trading-tool-v2/commit/86af71a
