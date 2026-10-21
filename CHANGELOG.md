@@ -6,6 +6,11 @@ Sections: **Added** (new features), **Changed** (behaviour changes), **Fixed** (
 
 ---
 
+## 2026-10-21 — Trade marks on pinned charts
+
+### Fixed
+- **My trades on pinned charts.** A chart pinned to a symbol other than the desk's showed no fill arrows or stop marks. The desk now sends each pinned chart its own marks (`paneMarks`). Checked that marks land on the right bar on every timeframe, 1 min to monthly. ([COMMIT])
+
 ## 2026-10-21 — ½R breakouts, % stops on breakouts, VWAP trail
 
 ### Added

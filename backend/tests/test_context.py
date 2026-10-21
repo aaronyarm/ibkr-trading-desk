@@ -69,6 +69,23 @@ def test_marks_hold_fills_and_stop_placements():
     asyncio.run(go())
 
 
+def test_pinned_charts_get_their_own_trade_marks():
+    async def go():
+        desk = Desk()
+        await desk.submit({"type": "manual", "id": "b1", "side": "BUY", "qty": 10, "orderType": "MKT"})
+        await desk.control({"type": "pane", "paneId": "g3", "link": "RKLB", "barSize": "1 day", "range": "1Y"})
+        await desk.control({"type": "symbol", "symbol": "NVDL"})
+        state = desk.state()
+        assert state["symbol"] == "NVDL"
+        pinned = state["paneMarks"]["RKLB"]
+        assert any(mark["kind"] == "fill" and mark["qty"] == 10 for mark in pinned)
+        # The desk's own symbol rides in "marks", not twice.
+        await desk.control({"type": "symbol", "symbol": "RKLB"})
+        assert "RKLB" not in desk.state()["paneMarks"]
+
+    asyncio.run(go())
+
+
 def test_stop_line_parsing():
     from app.desk import STOP_SENT
 

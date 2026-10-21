@@ -107,7 +107,7 @@ Each chart follows the desk's symbol, or is **pinned** to its own symbol from th
 
 | Level | Where | What |
 |---|---|---|
-| My trades | All | Fill arrows and stop placements, from the audit log |
+| My trades | All, linked and pinned | Fill arrows and stop placements, from the audit log, for the mode you are connected to (live trades on live, paper trades on paper). Every timeframe, 1 min to monthly; a trade older than the chart's first bar is off the chart |
 | RS line vs SPY | Daily | Relative strength line; a dot marks an RS 1-year high before price makes one. Not shown on SPY itself |
 | Prior day H / L / C | Intraday | Yesterday's high, low and close |
 | Today's open | Intraday | |

@@ -164,6 +164,7 @@ class Desk:
         payload["alerts"] = self.price_alerts.view()
         payload["epOrhAlerts"] = self.store.get_setting(EP_ORH_KEY) == "1"
         payload["marks"] = self.marks(payload["symbol"])
+        payload["paneMarks"] = self._pane_marks(payload["symbol"])
         payload["benchmark"] = self._benchmark()
         payload["epFeed"] = {"enabled": bool(ep_feed.feed_url()), "list": ep_feed.LIST_NAME, "refreshing": self.ep_refreshing}
         self.held.annotate(self.mode, payload["positions"], settled=bool(payload.get("ready")))
@@ -699,9 +700,12 @@ class Desk:
         # Marks and the benchmark change rarely; a book push carries them only when they do.
         marks = self.marks(payload["symbol"])
         marks_key = f"{payload['symbol']}|{len(marks)}|{marks[-1]['t'] if marks else 0}"
+        pane_marks = self._pane_marks(payload["symbol"])
+        marks_key += "|" + ",".join(f"{sym}:{len(rows)}:{rows[-1]['t'] if rows else 0}" for sym, rows in sorted(pane_marks.items()))
         if marks_key != self._pushed_marks:
             self._pushed_marks = marks_key
             payload["marks"] = marks
+            payload["paneMarks"] = pane_marks
         bench = self._benchmark()
         bench_key = f"{len(bench)}|{bench[-1][0] if bench else 0}"
         if bench_key != self._pushed_bench:
@@ -966,6 +970,14 @@ class Desk:
                     marks.append({"t": stamp, "kind": "stop", "price": float(found.group(1)), "label": "trail" if kind == "trail" else ""})
         self._marks[key] = marks
         return marks
+
+    def _pane_marks(self, desk_symbol: str) -> dict[str, list[dict]]:
+        """Marks for charts pinned to another symbol, so a pinned chart shows its trades too."""
+        return {
+            pane.link: self.marks(pane.link)
+            for pane in self._active().book.panes
+            if pane.link and pane.link != desk_symbol
+        }
 
     def _benchmark(self) -> list[list[float]]:
         """SPY daily closes for the relative-strength line: [time, close]."""

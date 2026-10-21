@@ -590,7 +590,7 @@ export function Desk(props: { popout?: string }) {
         barSizes={BAR_SIZES}
         ranges={RANGES}
         levels={state.levels ?? null}
-        marks={own ? state.marks ?? [] : NO_MARKS}
+        marks={own ? state.marks ?? NO_MARKS : state.paneMarks?.[target] ?? NO_MARKS}
         benchmark={state.benchmark ?? []}
         overlays={layout.overlays}
         onOverlays={(next) => setLayout((current) => ({ ...current, overlays: next }))}

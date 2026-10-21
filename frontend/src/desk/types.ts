@@ -169,6 +169,8 @@ export type DeskState = {
   epOrhAlerts?: boolean;
   levels?: Levels;
   marks?: ChartMark[];
+  // Marks for charts pinned to a symbol other than the desk's, by symbol.
+  paneMarks?: Record<string, ChartMark[]>;
   benchmark?: [number, number][];
   gateway?: GatewayInfo;
   epFeed?: EpFeed;
