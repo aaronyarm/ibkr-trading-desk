@@ -907,7 +907,8 @@ export function Desk(props: { popout?: string }) {
                   setFocused(pane.id);
                 }}
               >
-                {pane.barSize}
+                {/* A pinned chart shows another symbol, so its tab names it. */}
+                {pane.link ? `${pane.link} · ${pane.barSize}` : pane.barSize}
               </button>
             ))}
           </div>

@@ -6,6 +6,11 @@ Sections: **Added** (new features), **Changed** (behaviour changes), **Fixed** (
 
 ---
 
+## 2026-10-22 — Phone chart chips name pinned charts
+
+### Fixed
+- **Phone chart chips.** The chips read `1 day · 5 min · 1 day · 5 min`. The second daily was the pinned SPY chart, so picking it looked like the desk's symbol showing the wrong daily. A pinned chart's chip now names its symbol (`SPY · 1 day`).
+
 ## 2026-10-21 — Trade marks on pinned charts
 
 ### Fixed
