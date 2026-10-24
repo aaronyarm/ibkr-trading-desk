@@ -34,6 +34,7 @@ class _EchoIB:
             "openOrderEvent",
             "positionEvent",
             "pnlEvent",
+            "pnlSingleEvent",
             "commissionReportEvent",
             "accountValueEvent",
             "accountSummaryEvent",

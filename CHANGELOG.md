@@ -6,6 +6,11 @@ Sections: **Added** (new features), **Changed** (behaviour changes), **Fixed** (
 
 ---
 
+## 2026-10-25 — Day P&L per position
+
+### Added
+- **Day P&L column on Positions.** Today's P&L on each holding, sortable, with R on hover. In live it is IB's per-position daily P&L (`reqPnLSingle`, one stream per held conId, cancelled when the position closes and renewed on reconnect), so it matches the account's Day P&L. When IB has sent nothing yet, and in the demo book, the desk estimates it: shares held overnight from yesterday's close, shares bought today from their fill. 271 tests.
+
 ## 2026-10-22 — Phone chart chips name pinned charts
 
 ### Fixed

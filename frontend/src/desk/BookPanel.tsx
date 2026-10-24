@@ -143,6 +143,7 @@ function Positions(props: { rows: Position[]; active: string; open: Map<string, 
       avg: (row) => row.avgCost,
       last: (row) => row.last,
       open: (row) => row.openPnl,
+      dayPnl: (row) => row.dayPnl,
       r: (row) => row.openR,
       acct: (row) => row.pctAccount,
       stop: (row) => row.stop,
@@ -165,6 +166,7 @@ function Positions(props: { rows: Position[]; active: string; open: Map<string, 
               {th("avg", "Avg")}
               {th("last", "Last")}
               {th("open", "Open")}
+              {th("dayPnl", "Day P&L", "Today's P&L on the holding. Held overnight: from yesterday's close. Bought today: from the fill. Live figures come from IB")}
               {th("r", "R")}
               {th("acct", "Acct", "Share of the account")}
               {th("stop", "Stop")}
@@ -192,6 +194,9 @@ function Positions(props: { rows: Position[]; active: string; open: Map<string, 
                 <td>{px(row.last)}</td>
                 <td className={tone(row.openPnl)} title={pct(row.openPnlPct)}>
                   {money(row.openPnl)}
+                </td>
+                <td className={row.dayPnl == null ? "" : tone(row.dayPnl)} title={row.dayR == null ? undefined : `${signed(row.dayR)}R`}>
+                  {row.dayPnl == null ? "—" : money(row.dayPnl)}
                 </td>
                 <td className={tone(row.openR)}>{signed(row.openR)}</td>
                 <td>{num(row.pctAccount, 0, "%")}</td>

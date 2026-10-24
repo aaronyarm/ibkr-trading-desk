@@ -390,3 +390,47 @@ def test_three_day_low_reaches_the_page_and_orh_stop_saves():
             await desk.control({"type": "settings", "values": {"orhStop": "ema"}})
 
     _run(go())
+
+
+def test_positions_show_day_pnl_from_ib_or_an_estimate():
+    """Each position row carries today's P&L: IB's own figure in live, an estimate in the demo book."""
+    from types import SimpleNamespace
+
+    from app.book import Fill, Position, Quote, public_state
+    from app.ib.client import IbBroker
+    from app.store import Store
+
+    asked, cancelled = [], []
+    broker = IbBroker(Store(), lambda: None)
+    broker.ib = SimpleNamespace(
+        reqPnLSingle=lambda account, model, con_id: asked.append((account, con_id)) or object(),
+        cancelPnLSingle=lambda account, model, con_id: cancelled.append(con_id),
+    )
+    broker.book.account_id = "U1"
+    contract = SimpleNamespace(symbol="LMT", secType="STK", conId=77, currency="USD")
+    broker._take_position(SimpleNamespace(contract=contract, account="U1", position=10, avgCost=550.0))
+    broker._take_position(SimpleNamespace(contract=contract, account="U1", position=12, avgCost=551.0))
+    assert asked == [("U1", 77)]
+    broker.book.quotes["LMT"] = Quote(580, 580.1, 580, 551.5, 582, 577, 1000)
+
+    # No IB figure yet: estimated from yesterday's close.
+    row = public_state(broker.book, "live", True, "")["positions"][0]
+    assert row["dayPnl"] == round((580 - 551.5) * 12, 2)
+
+    broker._on_pnl_single(SimpleNamespace(account="U2", conId=77, dailyPnL=1.0))
+    broker._on_pnl_single(SimpleNamespace(account="U1", conId=77, dailyPnL=342.5))
+    row = public_state(broker.book, "live", True, "")["positions"][0]
+    assert row["dayPnl"] == 342.5
+    assert row["dayR"] == round(342.5 / broker.book.r_dollars, 2)
+
+    # Closed: the stream is cancelled and the figure dropped.
+    broker._take_position(SimpleNamespace(contract=contract, account="U1", position=0, avgCost=0.0))
+    assert cancelled == [77] and "LMT" not in broker.book.day_pnl
+
+    # Demo estimate: shares bought today count from their fill, not yesterday's close.
+    book = broker.book
+    book.positions["ABC"] = Position("ABC", 15, 10.0)
+    book.quotes["ABC"] = Quote(12, 12.1, 12, 10, 12, 9, 1000)
+    book.fills = [Fill("10:00:00", "ABC", "BUY", 5, 11.0)]
+    row = next(item for item in public_state(book, "paper", True, "")["positions"] if item["symbol"] == "ABC")
+    assert row["dayPnl"] == round(10 * 2 + 5 * 1, 2)

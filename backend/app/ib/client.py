@@ -115,6 +115,8 @@ class IbBroker:
         self._tickers: dict[str, tuple[object, object]] = {}
         self._depth_symbol = ""
         self._pnl = None
+        # Per-position P&L streams: symbol -> (conId, stream).
+        self._pnl_single: dict[str, tuple[int, object]] = {}
         self._attempt = 0
         # Reconnect attempts in a row that timed out: the port is open but the Gateway never answers,
         # which is what a logged-out Gateway (stuck on a login dialog) looks like.
@@ -245,6 +247,7 @@ class IbBroker:
         self.ib.openOrderEvent += self._on_status
         self.ib.positionEvent += self._on_position
         self.ib.pnlEvent += self._on_pnl
+        self.ib.pnlSingleEvent += self._on_pnl_single
         self.ib.commissionReportEvent += self._on_commission
         self.ib.accountValueEvent += self._on_account_value
         self.ib.accountSummaryEvent += self._on_account_value
@@ -274,6 +277,8 @@ class IbBroker:
         self.book.positions.clear()
         for position in self.ib.positions():
             self._take_position(position)
+        for symbol in [symbol for symbol in self._pnl_single if symbol not in self.book.positions]:
+            self._drop_pnl_single(symbol)
         self._load_fills()
         self.book.orders = []
         for trade in self.ib.openTrades():
@@ -877,6 +882,7 @@ class IbBroker:
         qty = int(position.position)
         if qty == 0:
             self.book.positions.pop(contract.symbol, None)
+            self._drop_pnl_single(contract.symbol)
             return
         con_id = int(getattr(contract, "conId", 0) or 0)
         if con_id and self._position_conids.get(contract.symbol) != con_id:
@@ -886,6 +892,44 @@ class IbBroker:
         currency = str(getattr(contract, "currency", "") or "USD").upper()
         self.book.positions[contract.symbol] = Position(contract.symbol, qty, float(position.avgCost), currency)
         self.ensure_quote(contract.symbol)
+        self._want_pnl_single(contract.symbol, con_id)
+
+    def _want_pnl_single(self, symbol: str, con_id: int) -> None:
+        """Stream IB's own day P&L for a held position. It matches the account's Day P&L."""
+        if not con_id or not self.book.account_id or self.ib is None:
+            return
+        held = self._pnl_single.get(symbol)
+        if held is not None and held[0] == con_id:
+            return
+        self._drop_pnl_single(symbol)
+        try:
+            self._pnl_single[symbol] = (con_id, self.ib.reqPnLSingle(self.book.account_id, "", con_id))
+        except Exception as exc:
+            log.warning("day P&L stream for %s failed: %s", symbol, exc)
+
+    def _drop_pnl_single(self, symbol: str) -> None:
+        self.book.day_pnl.pop(symbol, None)
+        held = self._pnl_single.pop(symbol, None)
+        if held is None or self.ib is None:
+            return
+        try:
+            self.ib.cancelPnLSingle(self.book.account_id, "", held[0])
+        except Exception:
+            pass
+
+    def _on_pnl_single(self, value) -> None:
+        if getattr(value, "account", self.book.account_id) != self.book.account_id:
+            return
+        con_id = int(getattr(value, "conId", 0) or 0)
+        symbol = next((symbol for symbol, held in self._pnl_single.items() if held[0] == con_id), None)
+        if symbol is None:
+            return
+        daily = _num(getattr(value, "dailyPnL", None))
+        if daily is None:
+            self.book.day_pnl.pop(symbol, None)
+        else:
+            self.book.day_pnl[symbol] = daily
+        self.on_change()
 
     def _take_trade(self, trade) -> None:
         contract = trade.contract
@@ -1270,6 +1314,9 @@ class IbBroker:
             self._forget_streams()
             self._histories.clear()
             self._pnl = None
+            # The streams died with the link. The next sync asks for them again.
+            self._pnl_single.clear()
+            self.book.day_pnl.clear()
             self.on_change()
         except Exception:
             log.exception("cleanup after the Gateway drop failed")

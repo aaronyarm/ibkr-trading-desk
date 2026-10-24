@@ -64,6 +64,9 @@ export type Position = {
   riskDollars: number | null;
   riskPct: number | null;
   openR: number;
+  // Today's P&L on the holding: IB's own figure in live. null until there is a price.
+  dayPnl?: number | null;
+  dayR?: number | null;
   riskR: number | null;
   belowEma10: boolean | null;
   belowEma20: boolean | null;

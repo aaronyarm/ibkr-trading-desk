@@ -142,6 +142,8 @@ class Book:
     buying_override: float | None = None
     excess_override: float | None = None
     unreal_override: float | None = None
+    # Today's P&L per held symbol, from IB's per-position P&L stream. Missing = the desk estimates it.
+    day_pnl: dict[str, float] = field(default_factory=dict)
     confirm_orders: bool = False
     stop_ext: bool = True
     max_loss_r: float = 3
@@ -987,6 +989,9 @@ def _position_dict(book: Book, position: Position, last: float, stop: Order | No
     pnl = (last - position.avg) * position.qty
     stats = book.stats.get(position.symbol)
     risk = None if stop is None or stop.stop_price is None else max(0, last - stop.stop_price) * position.qty
+    day = book.day_pnl.get(position.symbol)
+    if day is None:
+        day = _day_estimate(book, position, last)
     return {
         "symbol": position.symbol,
         "currency": position.currency,
@@ -1005,6 +1010,8 @@ def _position_dict(book: Book, position: Position, last: float, stop: Order | No
         "riskDollars": None if risk is None else round(risk, 2),
         "riskPct": None if risk is None else round(risk / net * 100, 2),
         "openR": round(pnl / book.r_dollars, 2) if book.r_dollars else 0,
+        "dayPnl": None if day is None else round(day, 2),
+        "dayR": None if day is None or not book.r_dollars else round(day / book.r_dollars, 2),
         "riskR": None if risk is None or not book.r_dollars else round(risk / book.r_dollars, 2),
         # Stop at or over cost: the trade can no longer lose. lockedR is what the stop guarantees.
         "breakeven": None if stop is None or stop.stop_price is None else stop.stop_price >= position.avg,
@@ -1014,6 +1021,25 @@ def _position_dict(book: Book, position: Position, last: float, stop: Order | No
         "belowEma10": _below(last, stats.ema10 if stats else None),
         "belowEma20": _below(last, stats.ema20 if stats else None),
     }
+
+
+def _day_estimate(book: Book, position: Position, last: float) -> float | None:
+    """Today's P&L on the shares held, when IB sends none (the demo book).
+
+    Shares held overnight count from yesterday's close. Shares bought today count from their fill.
+    """
+    quote = book.quotes.get(position.symbol)
+    if quote is None or quote.prev <= 0 or last <= 0:
+        return None
+    day = (last - quote.prev) * position.qty
+    left = position.qty
+    for fill in book.fills:
+        if fill.symbol != position.symbol or fill.side != "BUY" or left <= 0:
+            continue
+        qty = min(fill.qty, left)
+        day += (quote.prev - fill.price) * qty
+        left -= qty
+    return day
 
 
 def _below(last: float, average: float | None) -> bool | None:
