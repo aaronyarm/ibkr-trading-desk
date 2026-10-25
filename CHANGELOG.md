@@ -6,6 +6,18 @@ Sections: **Added** (new features), **Changed** (behaviour changes), **Fixed** (
 
 ---
 
+## 2026-10-25 — Faster, smoother page
+
+### Changed
+- **Charts stop redoing history work on every tick.** Bar dates, news buckets, the legend lookup, label widths and RS leads are recomputed only when a bar is added; a tick touches only the forming bar.
+- **Formatters built once** (`money`, the session clock, bar dates), and intraday VWAP no longer builds a date string per bar per tick.
+- **No forced layout per update**: the Settings dialog's viewport readout ran on every desk update even with the dialog closed.
+- **Hidden phone tabs pause** (`Frozen`): charts, Book, Trade and Lists skip rendering while off screen and catch up when shown.
+- Session clock memoised.
+- `DESK_DEMO_TICK` env var speeds the demo book up for page benchmarks.
+
+Measured at 10 updates/s: desktop script time −33%; slow-CPU desktop dropped frames 112 → 43; phone at slow CPU −54% script time and dropped frames 35 → 0. Details in docs/ARCHITECTURE.md (Page performance). 275 tests.
+
 ## 2026-10-25 — Core holdings and trade risk
 
 ### Added

@@ -17,6 +17,7 @@ import { AlertsPanel, chime } from "./AlertsPanel";
 import { MacroButtons } from "./Macros";
 import { SessionClock } from "./SessionClock";
 import { PhoneStatus } from "./PhoneStatus";
+import { Frozen } from "./Frozen";
 import { usePhoneViewport } from "./viewport";
 import { TradePanel, entryAction, loadEntry, saveEntry, type Entry, type StopBasis, type TrailConfig } from "./TradePanel";
 import { BAR_SIZES, RANGES, type AuditEntry, type ChartMark, type Drawing, type NewsBrief, type PendingAction, type WorkingOrder, type DeskState, type Pane, type Events, type NewsDetail, type Pending, type Preview, type Quote } from "./types";
@@ -697,6 +698,8 @@ export function Desk(props: { popout?: string }) {
   const guard = state.guard;
   const fitKey = `${layout.charts}|${layout.dir}|${railOpen}|${dockOpen}|${watchColumn}|${shownPanes.length}`;
   const watchlist = (
+    <Frozen paused={narrow && tab !== "watch" && !drawer}>
+      {() => (
     <Watchlist
       state={state}
       quotes={quotes}
@@ -705,6 +708,8 @@ export function Desk(props: { popout?: string }) {
       onEpRefresh={() => control({ type: "epRefresh" })}
       onClose={drawer ? () => setDrawer(false) : undefined}
     />
+      )}
+    </Frozen>
   );
 
   return (
@@ -1002,7 +1007,7 @@ export function Desk(props: { popout?: string }) {
               return (
                 <Fragment key={pane.id}>
                   <div className="pane-slot" style={shownPanes.length > 2 ? undefined : first ? { flex: `0 0 ${layout.split * 100}%` } : { flex: "1 1 0" }}>
-                    {chartView(pane, fitKey, shownPanes.length === 1 && !narrow)}
+                    <Frozen paused={narrow && tab !== "chart"}>{() => chartView(pane, fitKey, shownPanes.length === 1 && !narrow)}</Frozen>
                   </div>
                   {first ? (
                     <Splitter
@@ -1042,6 +1047,8 @@ export function Desk(props: { popout?: string }) {
                 onDrag={(delta) => setLayout((current) => ({ ...current, dock: clamp(current.dock - delta, LIMITS.dock) }))}
                 onReset={() => setLayout((current) => ({ ...current, dock: DEFAULT_LAYOUT.dock }))}
               />
+              <Frozen paused={narrow && tab !== "book"}>
+                {() => (
               <BookPanel
                 state={state}
                 onSymbol={pickFromBook}
@@ -1090,6 +1097,8 @@ export function Desk(props: { popout?: string }) {
                 onCancel={(orderId) => send({ type: "cancel", orderId })}
                 onCancelAll={() => state.orders.forEach((order) => send({ type: "cancel", orderId: order.id }))}
               />
+                )}
+              </Frozen>
             </>
           ) : null}
         </section>
@@ -1103,6 +1112,8 @@ export function Desk(props: { popout?: string }) {
               onDrag={(delta) => setLayout((current) => ({ ...current, rail: clamp(current.rail - delta, LIMITS.rail) }))}
               onReset={() => setLayout((current) => ({ ...current, rail: DEFAULT_LAYOUT.rail }))}
             />
+            <Frozen paused={narrow && tab !== "trade"}>
+              {() => (
             <TradePanel
               buttons={
                 <MacroButtons
@@ -1153,6 +1164,8 @@ export function Desk(props: { popout?: string }) {
               ready={ready}
               locked={guard?.locked ? guard.reason : ""}
             />
+              )}
+            </Frozen>
           </>
         ) : null}
       </div>

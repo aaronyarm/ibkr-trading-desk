@@ -13,9 +13,10 @@ export function ema(bars: Bar[], period = 9): { time: number; value: number }[] 
 export function vwap(bars: Bar[], resetDaily: boolean): { time: number; value: number }[] {
   let pv = 0;
   let volume = 0;
-  let day = "";
+  let day = -1;
   return bars.map((bar) => {
-    const stamp = new Date(bar.time * 1000).toISOString().slice(0, 10);
+    // The UTC day number: the same day test as the date string, without building one per bar per tick.
+    const stamp = Math.floor(bar.time / 86400);
     if (resetDaily && stamp !== day) {
       pv = 0;
       volume = 0;

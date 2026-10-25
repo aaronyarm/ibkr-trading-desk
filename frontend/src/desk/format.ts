@@ -1,10 +1,10 @@
+// toLocaleString with options builds a formatter on every call; money is formatted dozens of times per update.
+const MONEY = new Intl.NumberFormat("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
 export function money(value: number | null | undefined): string {
   if (value == null || Number.isNaN(value)) return "—";
   const sign = value < 0 ? "-" : "";
-  return `${sign}$${Math.abs(value).toLocaleString("en-US", {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  })}`;
+  return `${sign}$${MONEY.format(Math.abs(value))}`;
 }
 
 const SYMBOLS: Record<string, string> = { USD: "$", GBP: "£", EUR: "€", CHF: "CHF ", CAD: "C$", JPY: "¥" };

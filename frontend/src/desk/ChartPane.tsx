@@ -184,7 +184,17 @@ export function ChartPane(props: Props) {
   const headTallest = useRef(0);
   // Readouts get fixed widths sized for the longest price on the chart, so hovering bars with
   // shorter or longer numbers never changes the header's width.
-  const priceCh = useMemo(() => Math.max(4, ...props.bars.map((bar) => px(bar.high).length)), [props.bars]);
+  // A tick only changes the forming bar. Work over the whole history is keyed to when a bar is added or
+  // the history replaced (timesKey), and the forming bar is folded in on its own.
+  const barsRef = useRef(props.bars);
+  barsRef.current = props.bars;
+  const formingBar = props.bars[props.bars.length - 1];
+  const timesKey = `${props.symbol}|${props.barSize}|${props.bars.length}|${props.bars[0]?.time ?? 0}|${formingBar?.time ?? 0}`;
+  const historyCh = useMemo(
+    () => Math.max(4, ...barsRef.current.slice(0, -1).map((bar) => px(bar.high).length)),
+    [timesKey], // eslint-disable-line react-hooks/exhaustive-deps
+  );
+  const priceCh = Math.max(historyCh, formingBar ? px(formingBar.high).length : 0);
   useEffect(() => {
     const head = headRef.current;
     if (!head) return;
@@ -242,17 +252,22 @@ export function ChartPane(props: Props) {
   ordersRef.current = props.orders;
 
   // Bars by time for the crosshair legend, buckets of news by bar for markers and tooltips.
-  const byTime = useMemo(() => new Map(props.bars.map((bar) => [bar.time, bar])), [props.bars]);
+  const byTime = useMemo(
+    () => new Map(barsRef.current.map((bar) => [bar.time, bar])),
+    [timesKey], // eslint-disable-line react-hooks/exhaustive-deps
+  );
+  // The forming bar's values move every tick; the legend must show them.
+  if (formingBar) byTime.set(formingBar.time, formingBar);
   const buckets = useMemo(
     () => {
       if (props.newsMode === "off") return new Map<number, Bucket>();
       const shown = props.newsMode === "all" ? props.news : props.news.filter((item) => item.sentiment === props.newsMode);
-      return bucketNews(props.bars, shown, props.barSize);
+      return bucketNews(barsRef.current, shown, props.barSize);
     },
-    [props.bars, props.news, props.barSize, props.newsMode],
+    [timesKey, props.news, props.barSize, props.newsMode], // eslint-disable-line react-hooks/exhaustive-deps
   );
   const barLabel = (time: number) => (intraday ? newsTime(time) : DAY_LABEL.format(new Date(time * 1000)));
-  const days = useMemo(() => barDays(props.bars, props.barSize), [props.bars, props.barSize]);
+  const days = useMemo(() => barDays(barsRef.current, props.barSize), [timesKey, props.barSize]); // eslint-disable-line react-hooks/exhaustive-deps
   const live = useRef({
     byTime, buckets, armed: props.armed, onNewsOpen: props.onNewsOpen, onNewsHover: props.onNewsHover, barLabel,
     bars: props.bars, days, paneId: props.paneId, barSize: props.barSize, onDrawing: props.onDrawing, onDisarm: props.onDisarm,
@@ -461,7 +476,19 @@ export function ChartPane(props: Props) {
   // RS of the benchmark against itself is a flat line.
   const showRs = props.barSize === "1 day" && props.overlays.includes("rs") && props.symbol !== "SPY";
   const rsPoints = useMemo(() => (showRs ? rsLine(props.bars, props.benchmark) : []), [showRs, props.bars, props.benchmark]);
-  const rsDots = useMemo(() => rsLeads(props.bars, rsPoints), [props.bars, rsPoints]);
+  // Leads on settled bars change only when a bar is added; on a tick only the forming bar is rechecked.
+  const rsPointsRef = useRef(rsPoints);
+  rsPointsRef.current = rsPoints;
+  const settledLeads = useMemo(
+    () => {
+      const points = rsPointsRef.current;
+      const last = points[points.length - 1]?.time;
+      return rsLeads(barsRef.current, points).filter((time) => time !== last);
+    },
+    [timesKey, showRs, props.benchmark.length, rsPoints.length], // eslint-disable-line react-hooks/exhaustive-deps
+  );
+  const formingLead = rsPoints.length > 1 ? rsLeads(props.bars, rsPoints, rsPoints.length - 1)[0] ?? null : null;
+  const rsDots = useMemo(() => (formingLead == null ? settledLeads : [...settledLeads, formingLead]), [settledLeads, formingLead]);
   useEffect(() => {
     const rs = rsRef.current;
     if (!rs) return;

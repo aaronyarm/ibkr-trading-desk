@@ -30,11 +30,14 @@ export function rsLine(bars: Bar[], benchmark: [number, number][]): { time: numb
   return raw.map((point) => ({ time: point.time, value: (point.value / base) * 100 }));
 }
 
-/** Days where RS made a new 1-year high while price did not: strength showing before the breakout. */
-export function rsLeads(bars: Bar[], rs: { time: number; value: number }[]): number[] {
+/**
+ * Days where RS made a new 1-year high while price did not: strength showing before the breakout.
+ * `from` checks only the points from that index on: a chart rechecks just the forming bar on a tick.
+ */
+export function rsLeads(bars: Bar[], rs: { time: number; value: number }[], from = 1): number[] {
   const closeAt = new Map(bars.map((bar) => [bar.time, bar.close]));
   const out: number[] = [];
-  for (let index = 1; index < rs.length; index += 1) {
+  for (let index = Math.max(1, from); index < rs.length; index += 1) {
     const from = Math.max(0, index - RS_LOOKBACK);
     let rsHigh = -Infinity;
     let priceHigh = -Infinity;

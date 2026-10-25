@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import re
 import time
 from collections import OrderedDict
@@ -705,8 +706,10 @@ class Desk:
         self.audit.close()
 
     async def run_ticks(self) -> None:
+        # DESK_DEMO_TICK speeds the demo book up to live-like rates for page benchmarks.
+        step = float(os.environ.get("DESK_DEMO_TICK", "1") or 1)
         while True:
-            await asyncio.sleep(1)
+            await asyncio.sleep(step)
             if self.mode != "demo":
                 continue
             try:

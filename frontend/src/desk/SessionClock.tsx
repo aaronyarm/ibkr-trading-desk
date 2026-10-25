@@ -1,21 +1,24 @@
-import { useEffect, useState } from "react";
+import { memo, useEffect, useState } from "react";
 import type { CalendarDay } from "./types";
 
 // New York session clock: the market's phase and how long until the next one.
 // Holidays and 1 pm early closes come from the desk's NYSE calendar.
 
+// Building a DateTimeFormat costs far more than using one; the clock asks every second.
+const NY_PARTS = new Intl.DateTimeFormat("en-US", {
+  timeZone: "America/New_York",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  weekday: "short",
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+  hourCycle: "h23",
+});
+
 function nyParts(now: Date): { date: string; weekday: number; seconds: number; clock: string } {
-  const parts = new Intl.DateTimeFormat("en-US", {
-    timeZone: "America/New_York",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    weekday: "short",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    hourCycle: "h23",
-  }).formatToParts(now);
+  const parts = NY_PARTS.formatToParts(now);
   const get = (type: string) => parts.find((part) => part.type === type)?.value ?? "0";
   const weekday = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].indexOf(get("weekday"));
   const seconds = Number(get("hour")) * 3600 + Number(get("minute")) * 60 + Number(get("second"));
@@ -69,22 +72,24 @@ export function sessionStatus(now: Date, calendar: CalendarDay[]): { phase: stri
   return { phase: holiday ? `Closed · ${holiday}` : "Closed", next: `Premarket in ${span(ahead * 86400 - seconds + 4 * 3600)}`, tone: "closed" };
 }
 
-export function SessionClock(props: { calendar: CalendarDay[] }) {
+// Memoised: it keeps its own one-second clock, so desk updates need not re-render it.
+export const SessionClock = memo(function SessionClock(props: { calendar: CalendarDay[] }) {
   const [now, setNow] = useState(() => new Date());
   useEffect(() => {
     const timer = window.setInterval(() => setNow(new Date()), 1000);
     return () => window.clearInterval(timer);
   }, []);
   const status = sessionStatus(now, props.calendar);
-  const soon = props.calendar.find((item) => item.date >= nyParts(now).date);
+  const ny = nyParts(now);
+  const soon = props.calendar.find((item) => item.date >= ny.date);
   return (
     <div
       className={`session-clock ${status.tone}`}
       title={`New York time.${soon ? ` Next: ${soon.name} ${soon.date}${soon.close ? " (closes 1 pm)" : " (closed)"}.` : ""}`}
     >
-      <span className="num">{nyParts(now).clock} ET</span>
+      <span className="num">{ny.clock} ET</span>
       <b>{status.phase}</b>
       <span className="faint">{status.next}</span>
     </div>
   );
-}
+});

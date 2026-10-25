@@ -127,10 +127,24 @@ export function ago(stamp: number, now = Date.now() / 1000): string {
 
 const NY_DAY_KEY = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit" });
 
+// Formatting a date is slow and a chart asks for every bar's date on every update. A bar's time never
+// changes its date, so each is formatted once. Cleared when it grows past any chart's worth of bars.
+const NY_DAYS = new Map<number, string>();
+const UTC_DAYS = new Map<number, string>();
+function dayOf(cache: Map<number, string>, time: number, format: (time: number) => string): string {
+  let day = cache.get(time);
+  if (day === undefined) {
+    if (cache.size > 50_000) cache.clear();
+    day = format(time);
+    cache.set(time, day);
+  }
+  return day;
+}
+
 /** The New York date of each bar, as YYYY-MM-DD, for matching across bar sizes. */
 export function barDays(bars: Bar[], barSize: string): string[] {
-  if (DAILY.has(barSize) || LONG.has(barSize)) return bars.map((bar) => new Date(bar.time * 1000).toISOString().slice(0, 10));
-  return bars.map((bar) => NY_DAY_KEY.format(new Date(bar.time * 1000)));
+  if (DAILY.has(barSize) || LONG.has(barSize)) return bars.map((bar) => dayOf(UTC_DAYS, bar.time, (time) => new Date(time * 1000).toISOString().slice(0, 10)));
+  return bars.map((bar) => dayOf(NY_DAYS, bar.time, (time) => NY_DAY_KEY.format(new Date(time * 1000))));
 }
 
 /**

@@ -137,3 +137,15 @@ SQLite in WAL mode with `synchronous=normal`, at `backend/data/desk.sqlite`.
 | `test_drag_stop.py`, `test_stop_session.py` | Stop drags, stop trigger hours |
 | `test_price_alerts.py`, `test_macros.py` | Alerts and custom buttons |
 | `test_calendar.py`, `test_context.py`, `test_news.py`, `test_ops.py` | Calendar, daily context, news, server ops |
+
+## Page performance
+
+The server sends at most one book push per 100 ms (`PUSH_DELAY`), and every push re-renders the desk. Keeping that cheap:
+
+- **History work is keyed to new bars, not ticks.** A tick only changes the forming bar. In `ChartPane`, anything computed over the whole history (bar dates, news buckets, the bar lookup for the legend, price-label width, RS leads) is keyed to `timesKey` (symbol, bar size, bar count, first and last bar time) and the forming bar is folded in separately. RS leads recheck only the forming bar on a tick (`rsLeads(..., from)`).
+- **Formatters are built once.** `Intl.DateTimeFormat` / `NumberFormat` construction is slow; `money`, `nyParts` and `barDays` reuse module-level formatters, and `barDays` caches each bar time's date. Intraday VWAP compares UTC day numbers instead of building a date string per bar.
+- **Nothing forces a layout per update.** The Settings dialog's viewport readout (which measures the page) runs only while the dialog is open.
+- **Hidden phone tabs pause.** `Frozen` skips re-rendering the charts, Book, Trade and Lists while their phone tab is not on screen; the part catches up in one render when shown. Data keeps arriving and server-side monitoring is unaffected.
+- `SessionClock` is memoised; it keeps its own one-second clock.
+
+Measured on the demo book at 10 updates/s (`DESK_DEMO_TICK=0.1`), headless Chrome, 20 s: desktop script time 77 → 52 ms/s; at 4× CPU throttle 419 → 281 ms/s with dropped frames (> 33 ms) 112 → 43; phone at 4× 353 → 161 ms/s, dropped frames 35 → 0. Phone Book/Trade/Lists tabs cost about half what they did. What remains is mostly the chart library painting its series, about once per update per chart.

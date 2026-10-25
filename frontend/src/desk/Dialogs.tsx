@@ -221,7 +221,8 @@ export function SettingsDialog(props: {
           {field("maxLosers", "Max losing trades", "Per day. 0 turns it off")}
         </div>
       </div>
-      <p className="quiet viewport-info">{viewportInfo()}</p>
+      {/* It forces a layout: only while the dialog is open, never on every desk update. */}
+      {props.open ? <p className="quiet viewport-info">{viewportInfo()}</p> : null}
       <div className="dialog-section">
         <span className="label">Stops trigger</span>
         <p className="quiet">
