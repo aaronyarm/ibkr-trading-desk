@@ -6,6 +6,13 @@ Sections: **Added** (new features), **Changed** (behaviour changes), **Fixed** (
 
 ---
 
+## 2026-10-25 — Phone header menu, clearer chart chips, heavier stop lines
+
+### Changed
+- **Phone app bar is one row when connected.** Settings and Disconnect moved into a `⋯` menu; the connection dot lives in the status line. Disconnect in the menu says when it would cancel a pending IB login and needs a second tap.
+- **Chart chips name every chart.** `RKLB D · RKLB 5m · SPY D · QQQ 5m`, with a pin icon on pinned charts, on one row.
+- **Your lines stand out.** Working sell stop 3 px, average cost (brighter) and trail 2 px; studies and levels stay at 1 px.
+
 ## 2026-10-25 — IB login waits for the phone, phone status line, Trade tab follows the position, currencies
 
 ### Fixed

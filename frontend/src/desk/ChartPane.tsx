@@ -641,21 +641,24 @@ export function ChartPane(props: Props) {
     if (!candles || drag.current) return;
     for (const line of lines.current.values()) candles.removePriceLine(line);
     lines.current.clear();
-    const add = (key: string, price: number, color: string, title: string, style = LineStyle.Solid, width: 1 | 2 = 1) => {
+    // Your own lines (cost, stops, trail, orders) are drawn heavier than the studies and levels behind them.
+    const add = (key: string, price: number, color: string, title: string, style = LineStyle.Solid, width: 1 | 2 | 3 = 1) => {
       const hold = held.current.get(key);
       if (hold && (Math.abs(hold.price - price) < 0.005 || Date.now() >= hold.until)) held.current.delete(key);
       else if (hold) price = hold.price;
       lines.current.set(key, candles.createPriceLine({ price, color, title, lineStyle: style, lineWidth: width }));
     };
-    if (props.avgCost) add("avg", props.avgCost, C.avg, "Avg", LineStyle.Dashed);
+    if (props.avgCost) add("avg", props.avgCost, C.high52, "Avg", LineStyle.Dashed, 2);
     if (orh1) add("orh1", orh1, C.orh, "ORH 1", LineStyle.Dotted);
     if (orh5 && orh5 !== orh1) add("orh5", orh5, C.orh, "ORH 5", LineStyle.Dotted);
-    if (props.trailLevel) add("trail", props.trailLevel, C.stop, "Trail", LineStyle.SparseDotted);
+    if (props.trailLevel) add("trail", props.trailLevel, C.stop, "Trail", LineStyle.SparseDotted, 2);
     for (const order of ordersRef.current) {
       const price = orderPrice(order);
       if (price == null) continue;
       const look = orderLine(order);
-      add(order.id, price, look.color, look.title, order.active ? LineStyle.Solid : LineStyle.Dashed, 2);
+      // A working sell stop is the line that protects the position: heaviest on the chart.
+      const protective = order.side === "SELL" && order.type.startsWith("STP") && order.active;
+      add(order.id, price, look.color, look.title, order.active ? LineStyle.Solid : LineStyle.Dashed, protective ? 3 : 2);
     }
     for (const drawing of drawingsRef.current) {
       if (drawing.kind === "h") add(`d:${drawing.id}`, drawing.p1, C.line, "", LineStyle.Dashed, 1);
@@ -1280,7 +1283,7 @@ function inSession(stamp: number): boolean {
   return minutes >= 570 && minutes < 960;
 }
 
-const SHORT: Record<string, string> = {
+export const SHORT: Record<string, string> = {
   "1 min": "1m",
   "3 min": "3m",
   "5 min": "5m",

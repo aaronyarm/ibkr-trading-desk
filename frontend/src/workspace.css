@@ -320,7 +320,7 @@
 .ws.phone .sym-price .last { font-size: 18px; }
 .ws.phone[data-tab="chart"] .book { display: none; }
 .ws.phone[data-tab="chart"] .chips { display: flex; gap: 6px; padding: 6px 10px; overflow-x: auto; flex: none; background: var(--surface); border-bottom: 1px solid var(--line); }
-.ws.phone .chips button { border: 1px solid var(--line); background: transparent; color: var(--muted); border-radius: 999px; padding: 5px 14px; font-size: 13px; }
+.ws.phone .chips button { flex: none; white-space: nowrap; display: inline-flex; align-items: center; border: 1px solid var(--line); background: transparent; color: var(--muted); border-radius: 999px; padding: 5px 11px; font-size: 13px; }
 .ws.phone .chips button.on { color: var(--text); border-color: var(--accent); background: var(--accent-soft); }
 .ws.phone[data-tab="book"] .charts, .ws.phone[data-tab="book"] .chips { display: none; }
 .ws.phone[data-tab="book"] .book { flex: 1 1 auto; height: auto; }
@@ -597,3 +597,16 @@ html.phone-viewport { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 .phone-status-line .down { color: var(--down); }
 .phone-status-line .flat { color: var(--stop); }
 .phone-status-detail { flex: 1 0 100%; color: var(--text); white-space: normal; }
+
+/* Phone menu: Settings and Disconnect behind one button, so the app bar stays a single row. */
+.phone-menu { position: relative; margin-left: auto; }
+.phone-menu .icon-btn { width: 34px; height: 34px; }
+.phone-menu-list { position: absolute; right: 0; top: calc(100% + 4px); z-index: 40; min-width: 200px; display: flex; flex-direction: column; padding: 4px; background: var(--raised); border: 1px solid var(--line-strong); border-radius: var(--radius); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35); }
+.phone-menu-list button { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 10px 12px; background: none; border: 0; border-radius: 6px; color: var(--text); font: inherit; font-size: 14px; text-align: left; }
+.phone-menu-list button:active { background: var(--hover); }
+.phone-menu-list button.danger { color: var(--down); }
+.phone-menu-list .faint { font-size: 11.5px; }
+.ws.phone .appbar > .dot { display: none; }
+.ws.phone .chips button { gap: 5px; }
+.ws.phone .chips button b { font-weight: 600; color: var(--text); }
+.chips button .pin { flex: none; color: var(--muted); }

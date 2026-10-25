@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { applyBook, applyTick } from "./apply";
 import { BookPanel, type DockTab } from "./BookPanel";
-import { ChartPane, type Goto } from "./ChartPane";
+import { ChartPane, SHORT, type Goto } from "./ChartPane";
 import { ChartGuard } from "./ChartGuard";
 import { DEFAULT_LAYOUT, LIMITS, clamp, loadLayout, saveLayout, useNarrow, usePhone, type Layout } from "./layout";
 import { Watchlist } from "./Watchlist";
@@ -60,6 +60,16 @@ export function Desk(props: { popout?: string }) {
   const [mobilePane, setMobilePane] = useState("m");
   // Stop / Disconnect while a live login waits on the phone: the first click only asks, the second cancels.
   const [stopAsked, setStopAsked] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!menuOpen) return;
+    const close = (event: PointerEvent) => {
+      if (!menuRef.current?.contains(event.target as Node)) setMenuOpen(false);
+    };
+    document.addEventListener("pointerdown", close);
+    return () => document.removeEventListener("pointerdown", close);
+  }, [menuOpen]);
   useEffect(() => {
     if (!stopAsked) return;
     const timer = window.setTimeout(() => setStopAsked(false), 5000);
@@ -784,7 +794,7 @@ export function Desk(props: { popout?: string }) {
               </button>
             ) : null}
           </form>
-        ) : (
+        ) : narrow ? null : (
           <button
             className={`btn ghost ${stopAsked ? "danger" : ""}`}
             title={stopTitle ?? (gatewayModes?.[state.mode === "live" ? "live" : "paper"]?.managed ? "Disconnect and stop Gateway. It stays logged out until you connect." : "Disconnect")}
@@ -798,14 +808,48 @@ export function Desk(props: { popout?: string }) {
             Demo
           </button>
         ) : null}
-        <div className="app-tools">
-          <button className="icon-btn" title={`Keyboard (${keys.help || "?"})`} aria-label="Keyboard shortcuts" onClick={() => setKeysOpen(true)}>
-            <Icon path="M3 7h18v10H3zM6 10h1M9 10h1M12 10h1M15 10h1M18 10h0M7 14h10" />
-          </button>
-          <button className="icon-btn" title="Settings" aria-label="Settings" onClick={() => setSettingsOpen(true)}>
-            <Icon path="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0M14 4v4M8 10v4M16 16v4" />
-          </button>
-        </div>
+        {narrow && broker ? (
+          // Phone, connected: Settings and Disconnect share one menu so the bar stays one row.
+          <div className="phone-menu" ref={menuRef}>
+            <button className="icon-btn" aria-label="Menu" aria-expanded={menuOpen} onClick={() => setMenuOpen((open) => !open)}>
+              <Icon path="M5 12h.01M12 12h.01M19 12h.01" />
+            </button>
+            {menuOpen ? (
+              <div className="phone-menu-list" role="menu">
+                <button
+                  role="menuitem"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    setSettingsOpen(true);
+                  }}
+                >
+                  Settings
+                </button>
+                <button
+                  role="menuitem"
+                  className={stopAsked ? "danger" : ""}
+                  onClick={() => {
+                    const asking = loginPending && !stopAsked;
+                    stopGateway();
+                    if (!asking) setMenuOpen(false);
+                  }}
+                >
+                  {stopAsked ? "Cancel IB login? Tap again" : "Disconnect"}
+                  {loginPending && !stopAsked ? <span className="faint">IB is logging in. This cancels it.</span> : null}
+                </button>
+              </div>
+            ) : null}
+          </div>
+        ) : (
+          <div className="app-tools">
+            <button className="icon-btn" title={`Keyboard (${keys.help || "?"})`} aria-label="Keyboard shortcuts" onClick={() => setKeysOpen(true)}>
+              <Icon path="M3 7h18v10H3zM6 10h1M9 10h1M12 10h1M15 10h1M18 10h0M7 14h10" />
+            </button>
+            <button className="icon-btn" title="Settings" aria-label="Settings" onClick={() => setSettingsOpen(true)}>
+              <Icon path="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0M14 4v4M8 10v4M16 16v4" />
+            </button>
+          </div>
+        )}
         {narrow ? (
           <PhoneStatus
             connected={connected}
@@ -933,14 +977,21 @@ export function Desk(props: { popout?: string }) {
             {state.panes.map((pane) => (
               <button
                 key={pane.id}
-                className={mobilePane === pane.id ? "on" : ""}
+                className={`${mobilePane === pane.id ? "on" : ""} ${pane.link ? "pinned" : ""}`}
+                aria-label={`Show the ${pane.link || state.symbol} ${pane.barSize} chart${pane.link ? " (pinned)" : ""}`}
                 onClick={() => {
                   setMobilePane(pane.id);
                   setFocused(pane.id);
                 }}
               >
-                {/* A pinned chart shows another symbol, so its tab names it. */}
-                {pane.link ? `${pane.link} · ${pane.barSize}` : pane.barSize}
+                {/* Each chip is a chart, named by symbol and timeframe; the timeframe itself changes in the chart's own header. */}
+                {pane.link ? (
+                  <svg className="pin" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true">
+                    <path d="M9 4h6l-1 6 4 4H6l4-4zM12 14v7" />
+                  </svg>
+                ) : null}
+                {pane.link || state.symbol}
+                <b>{SHORT[pane.barSize] ?? pane.barSize}</b>
               </button>
             ))}
           </div>
