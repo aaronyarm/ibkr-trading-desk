@@ -434,3 +434,30 @@ def test_positions_show_day_pnl_from_ib_or_an_estimate():
     book.fills = [Fill("10:00:00", "ABC", "BUY", 5, 11.0)]
     row = next(item for item in public_state(book, "paper", True, "")["positions"] if item["symbol"] == "ABC")
     assert row["dayPnl"] == round(10 * 2 + 5 * 1, 2)
+
+
+def test_foreign_holdings_count_in_dollars_for_r_and_account_share():
+    """A GBP holding shows pounds on its row, but its R, account share and the totals are in dollars."""
+    from types import SimpleNamespace
+
+    from app.book import Position, Quote, public_state
+    from app.ib.client import IbBroker
+    from app.store import Store
+
+    broker = IbBroker(Store(), lambda: None)
+    broker.book.account_id = "U1"
+    broker._on_account_value(SimpleNamespace(account="U1", tag="ExchangeRate", currency="GBP", value="1.25"))
+    broker._on_account_value(SimpleNamespace(account="U1", tag="ExchangeRate", currency="BASE", value="1"))
+    assert broker.book.fx == {"GBP": 1.25}
+
+    book = broker.book
+    book.net_override = 10_000
+    book.positions = {"VWRP": Position("VWRP", 100, 100.0, "GBP")}
+    book.quotes["VWRP"] = Quote(108, 108.1, 108, 104, 109, 103, 1000)
+    book.day_pnl["VWRP"] = 400.0
+    row = public_state(book, "live", True, "")["positions"][0]
+    assert row["openPnl"] == 800.0  # pounds, as IB shows it
+    r = book.r_dollars  # recomputed from the risk settings by public_state
+    assert row["openR"] == round(1000 / r, 2)  # £800 = $1,000
+    assert row["dayPnl"] == 400.0 and row["dayR"] == round(500 / r, 2)
+    assert row["pctAccount"] == 135.0  # £10,800 = $13,500 of $10,000

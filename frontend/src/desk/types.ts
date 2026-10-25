@@ -129,7 +129,8 @@ export type Print = { time: string; price: number; size: number; side: "buy" | "
 export type LastBar = { paneId: string; symbol: string; bar: Bar };
 
 export type GatewayMode = { enabled: boolean; managed: boolean; reason: string; account?: string };
-export type GatewayInfo = { modes: { paper: GatewayMode; live: GatewayMode }; connecting: boolean };
+// approvalSince: epoch seconds the live login started waiting on the IBKR Mobile approval, or null.
+export type GatewayInfo = { modes: { paper: GatewayMode; live: GatewayMode }; connecting: boolean; approvalSince?: number | null };
 
 export type EpFeed = { enabled: boolean; list: string; refreshing: boolean };
 

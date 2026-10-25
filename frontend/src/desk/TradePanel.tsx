@@ -171,6 +171,15 @@ export function TradePanel(props: Props) {
       // A remembered tab is a convenience only.
     }
   };
+  // Lead with the useful tab: Entry when flat, Manage once shares are held. Runs when the symbol or
+  // the holding changes, so a tab picked by hand stays until then. Ticket is never taken away.
+  useEffect(() => {
+    setTabState((current) => {
+      if (flat && (current === "manage" || current === "trail")) return "entry";
+      if (!flat && current === "entry") return "manage";
+      return current;
+    });
+  }, [props.symbol, flat]);
 
   const quote = props.quote;
   const stops: Record<StopBasis, number | null> = {

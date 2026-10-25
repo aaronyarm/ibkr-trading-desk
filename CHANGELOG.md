@@ -6,6 +6,19 @@ Sections: **Added** (new features), **Changed** (behaviour changes), **Fixed** (
 
 ---
 
+## 2026-10-25 — IB login waits for the phone, phone status line, Trade tab follows the position, currencies
+
+### Fixed
+- **Live login no longer gives up on the phone approval.** Connect (and the resume after a desk restart) waited 150 s for Gateway, then said it did not finish logging in. The IBKR Mobile push often takes longer, and the natural next step, Disconnect then Connect, restarted Gateway and cancelled the push. Now a live login waits as long as the Gateway unit runs, says it is waiting on IBKR Mobile, and sends up to 3 Telegram reminders 15 min apart. Paper keeps the 150 s limit. `gateway.approvalSince` tells the page.
+- **Stop / Disconnect ask first while a live login is pending.** The first click turns the button into "Cancel IB login?"; a second click within 5 s goes through.
+- **Currencies.** A GBP or EUR holding's Open and Day P&L show in its own currency (£, €). Its R, Acct %, risk and locked R are converted to dollars at IB's `ExchangeRate` account value. The Positions "Unrealized" total is now IB's dollar figure, not a sum that mixed pounds into dollars. IB's per-position day P&L is in the holding's currency (checked: VWRP −£13.20 = −0.12 × 110).
+
+### Added
+- **Phone status line.** The desktop status bar is hidden on phones; a line under the app bar now shows mode, orders on/off or the login wait, quote age or why entries are blocked, and the session. Tap for the full status.
+- **Trade tab follows the position.** Entry when flat, Manage when holding; switches on symbol or holding change only.
+
+274 tests.
+
 ## 2026-10-25 — Day P&L per position
 
 ### Added

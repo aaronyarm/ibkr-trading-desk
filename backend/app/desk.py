@@ -137,6 +137,8 @@ class Desk:
         self.message = ""
         # True while Connect waits for Gateway to start and log in.
         self.connecting = False
+        # Wall-clock time the live login started waiting on the phone approval. None when not waiting.
+        self.approval_since: float | None = None
         self._connect_task: asyncio.Task | None = None
         self.lock = asyncio.Lock()
         self.seen: OrderedDict[str, None] = OrderedDict()
@@ -168,7 +170,7 @@ class Desk:
         payload["benchmark"] = self._benchmark()
         payload["epFeed"] = {"enabled": bool(ep_feed.feed_url()), "list": ep_feed.LIST_NAME, "refreshing": self.ep_refreshing}
         self.held.annotate(self.mode, payload["positions"], settled=bool(payload.get("ready")))
-        payload["gateway"] = {"modes": gateway.modes(), "connecting": self.connecting}
+        payload["gateway"] = {"modes": gateway.modes(), "connecting": self.connecting, "approvalSince": self.approval_since}
         payload["settings"]["hotkeys"] = self.hotkeys
         payload["settings"]["staleSeconds"] = self._setting_number("stale_seconds")
         payload["settings"]["repeatSeconds"] = self._setting_number("repeat_seconds")
@@ -578,22 +580,48 @@ class Desk:
         await self._connect_when_up(target)
 
     async def _connect_when_up(self, target: gateway.Target) -> None:
+        """Connect once Gateway answers.
+
+        A live login waits on the IBKR Mobile approval, which can take as long as the trader takes. While
+        the unit runs the desk keeps waiting: giving up invited a Disconnect and Connect, and that restart
+        cancels the very push the trader was about to approve. Paper has no approval, so it keeps a deadline.
+        """
         loop = asyncio.get_running_loop()
-        deadline = loop.time() + gateway.LOGIN_WAIT_SECONDS
-        while True:
-            try:
-                await self.connect(target.host, target.port, target.client_id, target.mode, target.account)
-                return
-            except GatewayUnreachable as exc:
-                if loop.time() >= deadline:
-                    self.message = f"Gateway did not finish logging in. Check the IBC log on the server. {exc.message}"
-                    raise
-                if not await gateway.unit_active(target.unit):
-                    self.message = "Gateway stopped while logging in. Check the IBC log on the server."
-                    raise DeskError(self.message) from exc
-                self.message = "Gateway is logging in to IB…"
-                await self._send(self.state())
-                await asyncio.sleep(gateway.RETRY_SECONDS)
+        started = loop.time()
+        deadline = started + gateway.LOGIN_WAIT_SECONDS
+        reminded = 0
+        last_reminder = 0.0
+        try:
+            while True:
+                try:
+                    await self.connect(target.host, target.port, target.client_id, target.mode, target.account)
+                    return
+                except GatewayUnreachable as exc:
+                    if not await gateway.unit_active(target.unit):
+                        self.message = "Gateway stopped while logging in. Check the IBC log on the server."
+                        raise DeskError(self.message) from exc
+                    waited = loop.time() - started
+                    if target.mode == "live" and waited >= gateway.APPROVAL_HINT_SECONDS:
+                        if self.approval_since is None:
+                            self.approval_since = time.time()
+                        self.message = gateway.APPROVAL_MESSAGE
+                        due = reminded == 0 or loop.time() - last_reminder >= gateway.APPROVAL_REMIND_SECONDS
+                        if due and reminded < gateway.APPROVAL_REMINDERS:
+                            self.alerts.notify(
+                                "IB login is waiting for your approval in IBKR Mobile. Approve it there; do not press Disconnect.",
+                                category="gateway",
+                            )
+                            reminded += 1
+                            last_reminder = loop.time()
+                    elif target.mode != "live" and loop.time() >= deadline:
+                        self.message = f"Gateway did not finish logging in. Check the IBC log on the server. {exc.message}"
+                        raise
+                    else:
+                        self.message = "Gateway is logging in to IB…"
+                    await self._send(self.state())
+                    await asyncio.sleep(gateway.RETRY_SECONDS)
+        finally:
+            self.approval_since = None
 
     async def disconnect_mode(self) -> None:
         """Disconnect, and on the server stop Gateway too so it stays logged out until Connect."""
@@ -713,7 +741,7 @@ class Desk:
             payload["benchmark"] = bench
         payload["epFeed"] = {"enabled": bool(ep_feed.feed_url()), "list": ep_feed.LIST_NAME, "refreshing": self.ep_refreshing}
         self.held.annotate(self.mode, payload["positions"], settled=bool(payload.get("ready")))
-        payload["gateway"] = {"modes": gateway.modes(), "connecting": self.connecting}
+        payload["gateway"] = {"modes": gateway.modes(), "connecting": self.connecting, "approvalSince": self.approval_since}
         payload["settings"]["hotkeys"] = self.hotkeys
         payload["settings"]["staleSeconds"] = self._setting_number("stale_seconds")
         payload["settings"]["repeatSeconds"] = self._setting_number("repeat_seconds")

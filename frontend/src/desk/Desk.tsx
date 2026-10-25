@@ -16,6 +16,7 @@ import { CHART_ONLY, CHART_PRESETS, IMMEDIATE, bindingFor, comboOf, keymap, look
 import { AlertsPanel, chime } from "./AlertsPanel";
 import { MacroButtons } from "./Macros";
 import { SessionClock } from "./SessionClock";
+import { PhoneStatus } from "./PhoneStatus";
 import { usePhoneViewport } from "./viewport";
 import { TradePanel, entryAction, loadEntry, saveEntry, type Entry, type StopBasis, type TrailConfig } from "./TradePanel";
 import { BAR_SIZES, RANGES, type AuditEntry, type ChartMark, type Drawing, type NewsBrief, type PendingAction, type WorkingOrder, type DeskState, type Pane, type Events, type NewsDetail, type Pending, type Preview, type Quote } from "./types";
@@ -57,6 +58,13 @@ export function Desk(props: { popout?: string }) {
   const [pending, setPending] = useState<Pending[]>([]);
   const [focused, setFocused] = useState("m");
   const [mobilePane, setMobilePane] = useState("m");
+  // Stop / Disconnect while a live login waits on the phone: the first click only asks, the second cancels.
+  const [stopAsked, setStopAsked] = useState(false);
+  useEffect(() => {
+    if (!stopAsked) return;
+    const timer = window.setTimeout(() => setStopAsked(false), 5000);
+    return () => window.clearTimeout(timer);
+  }, [stopAsked]);
   const [tab, setTab] = useState<PhoneTab>("chart");
   const [drawer, setDrawer] = useState(false);
   const [entry, setEntryState] = useState<Entry>(loadEntry);
@@ -493,6 +501,17 @@ export function Desk(props: { popout?: string }) {
   const gatewayModes = state.gateway?.modes;
   const broker = state.mode === "paper" || state.mode === "live";
   const connecting = Boolean(state.gateway?.connecting);
+  // A live login in flight: Connect waiting on the phone, or the desk reconnecting after a Gateway restart.
+  const loginPending = state.gateway?.approvalSince != null || (state.mode === "live" && !state.ready);
+  const stopGateway = () => {
+    if (loginPending && !stopAsked) {
+      setStopAsked(true);
+      return;
+    }
+    setStopAsked(false);
+    control({ type: "disconnect" });
+  };
+  const stopTitle = loginPending ? "IB is logging in. Stopping now cancels the login waiting on your phone, and IB will need a new approval." : undefined;
   const feed = state.health;
   const health = !connected || state.mode === "down" || (feed && !feed.ok) ? "bad" : state.ready ? "ok" : "warn";
   const statusText = !connected ? "Desk service offline" : state.message || state.note;
@@ -760,18 +779,18 @@ export function Desk(props: { popout?: string }) {
               {connecting ? "Logging in…" : pickMode === "live" ? "Connect live" : "Connect"}
             </button>
             {connecting ? (
-              <button type="button" className="btn ghost" onClick={() => control({ type: "disconnect" })}>
-                Stop
+              <button type="button" className={`btn ghost ${stopAsked ? "danger" : ""}`} title={stopTitle} onClick={stopGateway}>
+                {stopAsked ? "Cancel IB login?" : "Stop"}
               </button>
             ) : null}
           </form>
         ) : (
           <button
-            className="btn ghost"
-            title={gatewayModes?.[state.mode === "live" ? "live" : "paper"]?.managed ? "Disconnect and stop Gateway. It stays logged out until you connect." : "Disconnect"}
-            onClick={() => control({ type: "disconnect" })}
+            className={`btn ghost ${stopAsked ? "danger" : ""}`}
+            title={stopTitle ?? (gatewayModes?.[state.mode === "live" ? "live" : "paper"]?.managed ? "Disconnect and stop Gateway. It stays logged out until you connect." : "Disconnect")}
+            onClick={stopGateway}
           >
-            Disconnect
+            {stopAsked ? "Cancel IB login?" : "Disconnect"}
           </button>
         )}
         {state.mode === "down" ? (
@@ -787,6 +806,19 @@ export function Desk(props: { popout?: string }) {
             <Icon path="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0M14 4v4M8 10v4M16 16v4" />
           </button>
         </div>
+        {narrow ? (
+          <PhoneStatus
+            connected={connected}
+            mode={state.mode}
+            ready={ready}
+            delayed={state.delayed}
+            loginPending={loginPending}
+            feed={feed}
+            health={health}
+            detail={healthTitle ? `${statusText} · ${healthTitle}` : statusText}
+            calendar={state.calendar ?? []}
+          />
+        ) : null}
       </header>
 
       <div className="ws-body">

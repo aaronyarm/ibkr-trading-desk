@@ -288,6 +288,11 @@ class IbBroker:
                 self._take_summary(item.tag, item.value)
         except Exception as exc:
             log.warning("account summary failed: %s", exc)
+        try:
+            for item in self.ib.accountValues():
+                self._take_rate(item)
+        except Exception as exc:
+            log.warning("exchange rates failed: %s", exc)
         if self.book.account_id and self._pnl is None:
             try:
                 self._pnl = self.ib.reqPnL(self.book.account_id)
@@ -1000,8 +1005,21 @@ class IbBroker:
         elif tag == "RealizedPnL":
             self.book.realized = number
 
+    def _take_rate(self, value) -> bool:
+        """IB's ExchangeRate account value: dollars per unit of a currency the account holds."""
+        if getattr(value, "tag", "") != "ExchangeRate":
+            return False
+        currency = str(getattr(value, "currency", "") or "").upper()
+        rate = _num(getattr(value, "value", None))
+        if currency and currency not in {"BASE", "USD"} and rate and rate > 0:
+            self.book.fx[currency] = rate
+        return True
+
     def _on_account_value(self, value) -> None:
         if self.book.account_id and getattr(value, "account", "") not in {"", self.book.account_id}:
+            return
+        if self._take_rate(value):
+            self.on_change()
             return
         if getattr(value, "currency", "") not in {"", "USD"}:
             return
@@ -1304,6 +1322,9 @@ class IbBroker:
         log.warning("Gateway connection lost (want=%s, reconnecting=%s)", self.want, self._reconnecting)
         self.ready = False
         self.book.note = "Gateway disconnected. Orders are off until it syncs again."
+        if self.mode == "live":
+            # A Gateway restart logs in again and may wait on the phone. Disconnect would cancel that login.
+            self.book.note += " If IB asks, approve the login in IBKR Mobile and leave the desk running."
         # Reconnect first: nothing below may stand in its way.
         self.ensure_reconnect()
         try:

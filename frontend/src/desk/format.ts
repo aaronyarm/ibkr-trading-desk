@@ -7,6 +7,15 @@ export function money(value: number | null | undefined): string {
   })}`;
 }
 
+const SYMBOLS: Record<string, string> = { USD: "$", GBP: "£", EUR: "€", CHF: "CHF ", CAD: "C$", JPY: "¥" };
+
+/** Money in a holding's own currency: a London ETF's P&L is in pounds, not dollars. */
+export function moneyIn(value: number | null | undefined, currency?: string): string {
+  const text = money(value);
+  if (!currency || currency === "USD" || text === "—") return text;
+  return text.replace("$", SYMBOLS[currency] ?? `${currency} `);
+}
+
 export function px(value: number | null | undefined): string {
   if (value == null || Number.isNaN(value)) return "—";
   return Math.abs(value) >= 1 ? value.toFixed(2) : value.toFixed(4);

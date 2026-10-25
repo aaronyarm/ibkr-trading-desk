@@ -26,6 +26,15 @@ MODES = ("paper", "live")
 # Gateway takes 20-60 s to log in after a start; leave room for a slow IB login server.
 LOGIN_WAIT_SECONDS = 150.0
 RETRY_SECONDS = 3.0
+# A live Gateway that is running but not answering after this long is waiting on the IBKR Mobile approval.
+APPROVAL_HINT_SECONDS = 20.0
+# Telegram reminders while the approval waits, and how many before the desk stops nagging.
+APPROVAL_REMIND_SECONDS = 900.0
+APPROVAL_REMINDERS = 3
+APPROVAL_MESSAGE = (
+    "Waiting for you to approve the IB login in IBKR Mobile. Leave it running: "
+    "Stop or Disconnect cancels this login and IB has to send a new push."
+)
 WANT_KEY = "gateway_want"
 
 

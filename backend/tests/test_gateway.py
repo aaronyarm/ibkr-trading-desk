@@ -281,3 +281,43 @@ def test_restart_does_not_resume_live_once_the_server_turns_it_off(unit):
     _run(desk.resume_gateway())
     assert seen == []
     assert not any(call.startswith("start") for call in calls)
+
+
+def test_live_login_waits_for_the_phone_approval_past_the_paper_deadline(both, monkeypatch):
+    """A live login waits on IBKR Mobile as long as the Gateway runs. Giving up invited a restart that cancelled the push."""
+    monkeypatch.setattr(gateway, "LOGIN_WAIT_SECONDS", 0)
+    monkeypatch.setattr(gateway, "APPROVAL_HINT_SECONDS", 0)
+    monkeypatch.setattr(gateway, "RETRY_SECONDS", 0)
+    desk = Desk()
+    sent = []
+    desk.alerts.notify = lambda text, **kw: sent.append(text) or True
+    seen_while_waiting = []
+    real_send = desk._send
+
+    async def send(message):
+        seen_while_waiting.append((desk.message, desk.approval_since))
+        await real_send(message)
+
+    desk._send = send
+    seen = _fake_connect(desk, failures=5)
+    _run(desk.connect_mode("live"))
+    assert len(seen) == 6 and desk.mode == "live"
+    assert any(message == gateway.APPROVAL_MESSAGE and since for message, since in seen_while_waiting)
+    # One Telegram nudge for the wait, plus the usual "logging in" heads-up when the unit started.
+    assert sum("waiting for your approval" in text for text in sent) == 1
+    assert desk.approval_since is None
+
+
+def test_live_login_still_stops_when_the_gateway_stops(both, monkeypatch):
+    calls, active = both
+    monkeypatch.setattr(gateway, "RETRY_SECONDS", 0)
+    desk = Desk()
+
+    async def connect(host, port, client_id, mode="paper", account=""):
+        active.discard("ibgateway-live")
+        raise GatewayUnreachable("Gateway did not connect. Connection refused")
+
+    desk.connect = connect
+    with pytest.raises(DeskError, match="stopped while logging in"):
+        _run(desk.connect_mode("live"))
+    assert desk.approval_since is None

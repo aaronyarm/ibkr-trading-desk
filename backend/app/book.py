@@ -144,6 +144,9 @@ class Book:
     unreal_override: float | None = None
     # Today's P&L per held symbol, from IB's per-position P&L stream. Missing = the desk estimates it.
     day_pnl: dict[str, float] = field(default_factory=dict)
+    # Dollars per unit of each other currency, from IB's ExchangeRate account values. A holding in GBP
+    # is priced in pounds; R, account share and totals need dollars. Missing = treated as 1.
+    fx: dict[str, float] = field(default_factory=dict)
     confirm_orders: bool = False
     stop_ext: bool = True
     max_loss_r: float = 3
@@ -983,12 +986,21 @@ def _positions(book: Book) -> list[dict]:
     return rows
 
 
+def to_dollars(book: Book, currency: str, amount: float) -> float:
+    """An amount in a holding's own currency, in dollars."""
+    if not currency or currency == "USD":
+        return amount
+    return amount * book.fx.get(currency, 1.0)
+
+
 def _position_dict(book: Book, position: Position, last: float, stop: Order | None) -> dict:
     account = _account(book)
     net = account["netLiq"] or 1
+    # Money shown on the row stays in the holding's currency; R and account share are in dollars.
+    usd = lambda amount: to_dollars(book, position.currency, amount)
     pnl = (last - position.avg) * position.qty
     stats = book.stats.get(position.symbol)
-    risk = None if stop is None or stop.stop_price is None else max(0, last - stop.stop_price) * position.qty
+    risk = None if stop is None or stop.stop_price is None else usd(max(0, last - stop.stop_price) * position.qty)
     day = book.day_pnl.get(position.symbol)
     if day is None:
         day = _day_estimate(book, position, last)
@@ -1000,7 +1012,7 @@ def _position_dict(book: Book, position: Position, last: float, stop: Order | No
         "last": last,
         "openPnl": round(pnl, 2),
         "openPnlPct": round((last - position.avg) / position.avg * 100, 2) if position.avg else 0,
-        "pctAccount": round(position.qty * last / net * 100, 2),
+        "pctAccount": round(usd(position.qty * last) / net * 100, 2),
         "stop": None if stop is None else stop.stop_price,
         "stopOrderId": None if stop is None else stop.id,
         # Stop distance as a share of the average cost: $100 cost, $99 stop = 1%. Negative = stop over cost.
@@ -1009,15 +1021,15 @@ def _position_dict(book: Book, position: Position, last: float, stop: Order | No
         else round((position.avg - stop.stop_price) / position.avg * 100, 2),
         "riskDollars": None if risk is None else round(risk, 2),
         "riskPct": None if risk is None else round(risk / net * 100, 2),
-        "openR": round(pnl / book.r_dollars, 2) if book.r_dollars else 0,
+        "openR": round(usd(pnl) / book.r_dollars, 2) if book.r_dollars else 0,
         "dayPnl": None if day is None else round(day, 2),
-        "dayR": None if day is None or not book.r_dollars else round(day / book.r_dollars, 2),
+        "dayR": None if day is None or not book.r_dollars else round(usd(day) / book.r_dollars, 2),
         "riskR": None if risk is None or not book.r_dollars else round(risk / book.r_dollars, 2),
         # Stop at or over cost: the trade can no longer lose. lockedR is what the stop guarantees.
         "breakeven": None if stop is None or stop.stop_price is None else stop.stop_price >= position.avg,
         "lockedR": None
         if stop is None or stop.stop_price is None or stop.stop_price < position.avg or not book.r_dollars
-        else round((stop.stop_price - position.avg) * position.qty / book.r_dollars, 2),
+        else round(usd((stop.stop_price - position.avg) * position.qty) / book.r_dollars, 2),
         "belowEma10": _below(last, stats.ema10 if stats else None),
         "belowEma20": _below(last, stats.ema20 if stats else None),
     }
@@ -1053,8 +1065,8 @@ def _account(book: Book) -> dict:
         quote = book.quotes.get(position.symbol)
         # No price yet (just after a connect): count the position at cost, not at zero.
         last = quote.last if quote and quote.last > 0 else position.avg
-        gross += position.qty * last
-        unrealized += (last - position.avg) * position.qty
+        gross += to_dollars(book, position.currency, position.qty * last)
+        unrealized += to_dollars(book, position.currency, (last - position.avg) * position.qty)
     if book.unreal_override is not None:
         unrealized = book.unreal_override
     net = book.net_override if book.net_override is not None else book.cash + gross

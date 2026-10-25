@@ -3,7 +3,7 @@ import { FitList, ScrollList } from "./fit";
 import { useSort } from "./sort";
 import { Shield, stopPctLabel } from "./TradePanel";
 import type { Account, DeskState, Fill, PastOrder, Position, WorkingOrder } from "./types";
-import { compact, money, num, orderPrice, pct, px, signed, tone } from "./format";
+import { compact, money, moneyIn, num, orderPrice, pct, px, signed, tone } from "./format";
 
 export type DockTab = "positions" | "orders" | "fills" | "alerts" | "tape" | "news" | "log" | "account";
 
@@ -56,7 +56,8 @@ export function BookPanel(props: Props) {
   };
   const positions = props.state.positions;
   const naked = positions.filter((row) => row.stop == null);
-  const unrealized = positions.reduce((total, row) => total + row.openPnl, 0);
+  // IB's account figure is in dollars; adding the rows would mix pounds and euros into it.
+  const unrealized = props.state.account.unrealized;
 
   return (
     <section className="book" aria-label="Account activity">
@@ -193,10 +194,10 @@ function Positions(props: { rows: Position[]; active: string; open: Map<string, 
                 <td>{px(row.avgCost)}</td>
                 <td>{px(row.last)}</td>
                 <td className={tone(row.openPnl)} title={pct(row.openPnlPct)}>
-                  {money(row.openPnl)}
+                  {moneyIn(row.openPnl, row.currency)}
                 </td>
                 <td className={row.dayPnl == null ? "" : tone(row.dayPnl)} title={row.dayR == null ? undefined : `${signed(row.dayR)}R`}>
-                  {row.dayPnl == null ? "—" : money(row.dayPnl)}
+                  {moneyIn(row.dayPnl, row.currency)}
                 </td>
                 <td className={tone(row.openR)}>{signed(row.openR)}</td>
                 <td>{num(row.pctAccount, 0, "%")}</td>
