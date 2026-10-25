@@ -448,7 +448,8 @@ def test_foreign_holdings_count_in_dollars_for_r_and_account_share():
     broker.book.account_id = "U1"
     broker._on_account_value(SimpleNamespace(account="U1", tag="ExchangeRate", currency="GBP", value="1.25"))
     broker._on_account_value(SimpleNamespace(account="U1", tag="ExchangeRate", currency="BASE", value="1"))
-    assert broker.book.fx == {"GBP": 1.25}
+    broker._on_account_value(SimpleNamespace(account="U1", tag="$LEDGER-ExchangeRate", currency="EUR", value="1.12"))
+    assert broker.book.fx == {"GBP": 1.25, "EUR": 1.12}
 
     book = broker.book
     book.net_override = 10_000

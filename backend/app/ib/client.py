@@ -1007,7 +1007,8 @@ class IbBroker:
 
     def _take_rate(self, value) -> bool:
         """IB's ExchangeRate account value: dollars per unit of a currency the account holds."""
-        if getattr(value, "tag", "") != "ExchangeRate":
+        # Account updates call it ExchangeRate; the live account sends it as $LEDGER-ExchangeRate.
+        if not str(getattr(value, "tag", "")).endswith("ExchangeRate"):
             return False
         currency = str(getattr(value, "currency", "") or "").upper()
         rate = _num(getattr(value, "value", None))
