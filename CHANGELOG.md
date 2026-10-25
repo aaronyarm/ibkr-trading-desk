@@ -6,6 +6,18 @@ Sections: **Added** (new features), **Changed** (behaviour changes), **Fixed** (
 
 ---
 
+## 2026-10-25 — Core holdings and trade risk
+
+### Added
+- **Core (long-term) holdings.** Trade → Manage has a "Long-term (core) holding" checkbox. Core positions are tagged in Positions, raise no "no protective stop" warning (footer and Telegram), and are left out of trade risk and exposure. Saved in the `core_symbols` setting.
+- **Trade risk summary.** The Positions header shows risk to the working stops across trades ($, R, % of account), how many trades have no stop, and exposure %. The tooltip lists the no-stop symbols, exposure by sector and the core share. Labelled as an estimate: gaps go through stops.
+- **Trade risk after** on the entry preview: current trade risk plus this order.
+
+### Fixed
+- Demo ticks now carry the same position annotations (opened date, core tag, risk summary) as book pushes.
+
+275 tests.
+
 ## 2026-10-25 — Phone header menu, clearer chart chips, heavier stop lines
 
 ### Changed

@@ -67,6 +67,8 @@ export type Position = {
   // Today's P&L on the holding: IB's own figure in live. null until there is a price.
   dayPnl?: number | null;
   dayR?: number | null;
+  // A long-term holding the trader marked core: no stop warnings, outside trade risk.
+  core?: boolean;
   riskR: number | null;
   belowEma10: boolean | null;
   belowEma20: boolean | null;
@@ -130,6 +132,19 @@ export type LastBar = { paneId: string; symbol: string; bar: Bar };
 
 export type GatewayMode = { enabled: boolean; managed: boolean; reason: string; account?: string };
 // approvalSince: epoch seconds the live login started waiting on the IBKR Mobile approval, or null.
+// Combined risk across the trades; core holdings are counted apart. Risk is to the working stops (an estimate: gaps lose more).
+export type Portfolio = {
+  trades: number;
+  core: number;
+  riskDollars: number;
+  riskR: number | null;
+  riskPct: number | null;
+  exposurePct: number;
+  coreExposurePct: number;
+  unprotected: string[];
+  sectors: { name: string; pct: number }[];
+};
+
 export type GatewayInfo = { modes: { paper: GatewayMode; live: GatewayMode }; connecting: boolean; approvalSince?: number | null };
 
 export type EpFeed = { enabled: boolean; list: string; refreshing: boolean };
@@ -177,6 +192,7 @@ export type DeskState = {
   paneMarks?: Record<string, ChartMark[]>;
   benchmark?: [number, number][];
   gateway?: GatewayInfo;
+  portfolio?: Portfolio;
   epFeed?: EpFeed;
   mode: "demo" | "paper" | "live" | "down";
   ready: boolean;
@@ -321,6 +337,7 @@ export type Tick = {
   quotes: Quote[];
   positions: Position[];
   account: Account;
+  portfolio?: Portfolio;
   bars: LastBar[];
   tape: Print[];
   depth: { bids: DepthLevel[]; asks: DepthLevel[] };

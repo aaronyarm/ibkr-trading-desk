@@ -55,7 +55,10 @@ export function BookPanel(props: Props) {
     alerts: props.alertCount,
   };
   const positions = props.state.positions;
-  const naked = positions.filter((row) => row.stop == null);
+  // Core holdings have no stop by design; only trades without one are a problem.
+  const trades = positions.filter((row) => !row.core);
+  const naked = trades.filter((row) => row.stop == null);
+  const book = props.state.portfolio;
   // IB's account figure is in dollars; adding the rows would mix pounds and euros into it.
   const unrealized = props.state.account.unrealized;
 
@@ -72,7 +75,27 @@ export function BookPanel(props: Props) {
         </div>
         {positions.length ? (
           <span className="book-summary">
-            Unrealized <b className={`num ${tone(unrealized)}`}>{money(unrealized)}</b>
+            {book && book.trades ? (
+              <span
+                title={[
+                  `Risk to your working stops across ${book.trades} ${book.trades === 1 ? "trade" : "trades"}, core holdings left out. An estimate: a gap through a stop loses more.`,
+                  book.unprotected.length ? `No stop: ${book.unprotected.join(", ")} (not in the risk figure).` : "",
+                  book.sectors.length ? `Exposure by sector: ${book.sectors.map((item) => `${item.name} ${item.pct}%`).join(", ")}.` : "",
+                  book.core ? `Core: ${book.core} ${book.core === 1 ? "holding" : "holdings"}, ${book.coreExposurePct}% of the account.` : "",
+                ]
+                  .filter(Boolean)
+                  .join("\n")}
+              >
+                Trade risk <b className="num">{money(book.riskDollars)}</b>
+                <span className="faint num"> {num(book.riskR, 2, "R")} · {num(book.riskPct, 2, "%")}</span>
+                {book.unprotected.length ? <span className="down"> +{book.unprotected.length} no stop</span> : null}
+                <span className="faint"> · Exposure </span>
+                <b className="num">{num(book.exposurePct, 0, "%")}</b>
+              </span>
+            ) : null}
+            <span>
+              Unrealized <b className={`num ${tone(unrealized)}`}>{money(unrealized)}</b>
+            </span>
           </span>
         ) : null}
       </div>
@@ -102,9 +125,12 @@ export function BookPanel(props: Props) {
           <span className="unprotected">
             {naked.length === 1 ? `${naked[0].symbol} has no protective stop` : `${naked.length} positions have no protective stop`}
           </span>
+        ) : trades.length === 0 ? (
+          <span className="faint">Core holdings only · no trades open</span>
         ) : (
           <span className="protected">
-            <Shield /> {positions.length === 1 ? "The position has" : `All ${positions.length} positions have`} a protective stop
+            <Shield /> {trades.length === 1 ? "The trade has" : `All ${trades.length} trades have`} a protective stop
+            {trades.length < positions.length ? <span className="faint"> · {positions.length - trades.length} core</span> : null}
           </span>
         )}
         <span className="spacer" />
@@ -178,9 +204,14 @@ function Positions(props: { rows: Position[]; active: string; open: Map<string, 
           </thead>
           <tbody>
             {visible.map((row) => (
-              <tr key={row.symbol} className={row.symbol === props.active ? "active" : ""} onClick={() => props.onSymbol(row.symbol)}>
+              <tr key={row.symbol} className={`${row.symbol === props.active ? "active" : ""} ${row.core ? "core" : ""}`} onClick={() => props.onSymbol(row.symbol)}>
                 <td>
                   {row.symbol}
+                  {row.core ? (
+                    <span className="core-tag" title="Long-term holding: no stop warnings, left out of trade risk. Change it in Trade → Manage.">
+                      core
+                    </span>
+                  ) : null}
                   {row.currency && row.currency !== "USD" ? (
                     <span className="ccy" title={`Trades in ${row.currency}. Its prices and P&L are in ${row.currency}, not dollars.`}>
                       {row.currency}
@@ -201,8 +232,8 @@ function Positions(props: { rows: Position[]; active: string; open: Map<string, 
                 </td>
                 <td className={tone(row.openR)}>{signed(row.openR)}</td>
                 <td>{num(row.pctAccount, 0, "%")}</td>
-                <td className={row.stop == null ? "down" : ""}>
-                  {row.stop == null ? "none" : px(row.stop)}
+                <td className={row.stop == null && !row.core ? "down" : row.stop == null ? "faint" : ""}>
+                  {row.stop == null ? (row.core ? "—" : "none") : px(row.stop)}
                   <BeMark row={row} />
                 </td>
                 <td className={row.stopPct != null && row.stopPct <= 0 ? "up" : ""}>{stopPctLabel(row.stopPct)}</td>

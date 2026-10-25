@@ -69,6 +69,8 @@ BROKER_MODES = frozenset({"paper", "live"})
 # fresh (4:00-20:00). repeat_seconds: an identical buy this soon is a double press (0 = off).
 DESK_NUMBERS = {"stale_seconds": "15", "repeat_seconds": "2"}
 TELEGRAM_OFF_KEY = "telegram_off"
+# Long-term holdings the trader marked "core": no stop warnings, and kept out of trade risk and exposure.
+CORE_KEY = "core_symbols"
 # How long an alert's action waits for the trader's OK.
 ACTION_WAIT = 120
 # "SELL 42 SOXL STP @ 95.22 GTC" and "Move 34 stop to 53.72" in a sent order's lines.
@@ -99,6 +101,7 @@ class Desk:
         self.held = Held(self.store.conn)
         self.alerts = Alerts()
         self.alerts.off = _load_off(self.store.get_setting(TELEGRAM_OFF_KEY))
+        self.core: set[str] = _load_core(self.store.get_setting(CORE_KEY))
         # Chart marks (fills, stop moves) per (mode, symbol), dropped on every fill or send.
         self._marks: dict[tuple[str, str], list[dict]] = {}
         self._pushed_marks = ""
@@ -170,6 +173,7 @@ class Desk:
         payload["benchmark"] = self._benchmark()
         payload["epFeed"] = {"enabled": bool(ep_feed.feed_url()), "list": ep_feed.LIST_NAME, "refreshing": self.ep_refreshing}
         self.held.annotate(self.mode, payload["positions"], settled=bool(payload.get("ready")))
+        payload["portfolio"] = portfolio(payload["positions"], payload["account"], self.core, self.fake.book.fundamentals)
         payload["gateway"] = {"modes": gateway.modes(), "connecting": self.connecting, "approvalSince": self.approval_since}
         payload["settings"]["hotkeys"] = self.hotkeys
         payload["settings"]["staleSeconds"] = self._setting_number("stale_seconds")
@@ -347,6 +351,15 @@ class Desk:
             return
         if kind == "epRefresh":
             self.start_ep_refresh()
+            return
+        if kind == "core":
+            symbol = _required(msg, "symbol").strip().upper()
+            if msg.get("on"):
+                self.core.add(symbol)
+            else:
+                self.core.discard(symbol)
+            self.store.set_setting(CORE_KEY, json.dumps(sorted(self.core)))
+            await self.push_book()
             return
         if kind == "reconcileAck":
             self.reconcile = None
@@ -700,6 +713,9 @@ class Desk:
                 async with self.lock:
                     self.fake.tick()
                     message = self.fake.live()
+                    # Ticks carry the positions too, so they get the same dates, core tags and risk summary.
+                    self.held.annotate(self.mode, message["positions"])
+                    message["portfolio"] = portfolio(message["positions"], message["account"], self.core, self.fake.book.fundamentals)
                 await self._send(message)
             except Exception:
                 log.exception("demo tick failed")
@@ -741,6 +757,7 @@ class Desk:
             payload["benchmark"] = bench
         payload["epFeed"] = {"enabled": bool(ep_feed.feed_url()), "list": ep_feed.LIST_NAME, "refreshing": self.ep_refreshing}
         self.held.annotate(self.mode, payload["positions"], settled=bool(payload.get("ready")))
+        payload["portfolio"] = portfolio(payload["positions"], payload["account"], self.core, self.fake.book.fundamentals)
         payload["gateway"] = {"modes": gateway.modes(), "connecting": self.connecting, "approvalSince": self.approval_since}
         payload["settings"]["hotkeys"] = self.hotkeys
         payload["settings"]["staleSeconds"] = self._setting_number("stale_seconds")
@@ -1149,7 +1166,11 @@ class Desk:
             self._feed_bad_since = None
             return
         book = self.ib.book
-        bare = {symbol for symbol, position in book.positions.items() if position.qty != 0 and _primary_stop(book, symbol) is None}
+        bare = {
+            symbol
+            for symbol, position in book.positions.items()
+            if position.qty != 0 and symbol not in self.core and _primary_stop(book, symbol) is None
+        }
         for symbol in list(self._unprotected_since):
             if symbol not in bare:
                 del self._unprotected_since[symbol]
@@ -1880,3 +1901,53 @@ def _clock_minutes(raw) -> float:
     if not 0 <= value < 24 * 60:
         raise DeskError("Time looks wrong. Use HH:MM, New York time")
     return float(value)
+
+
+def _load_core(raw: str | None) -> set[str]:
+    try:
+        items = json.loads(raw or "[]")
+    except ValueError:
+        return set()
+    return {str(item).upper() for item in items if isinstance(item, str) and item.strip()}
+
+
+def portfolio(rows: list[dict], account: dict, core: set[str], fundamentals: dict) -> dict:
+    """Combined risk across the trades, with core holdings set apart. Tags each row with core.
+
+    Risk is what the working stops would lose from here, in dollars. It is an estimate, not a cap:
+    a gap through a stop loses more.
+    """
+    net = account.get("netLiq") or 0
+    r_dollars = account.get("rDollars") or 0
+    risk = 0.0
+    exposure = 0.0
+    core_exposure = 0.0
+    unprotected: list[str] = []
+    sectors: dict[str, float] = {}
+    trades = 0
+    for row in rows:
+        row["core"] = row["symbol"] in core
+        share = row.get("pctAccount") or 0.0
+        if row["core"]:
+            core_exposure += share
+            continue
+        trades += 1
+        exposure += share
+        if row.get("stop") is None:
+            unprotected.append(row["symbol"])
+        else:
+            risk += row.get("riskDollars") or 0.0
+        sector = (fundamentals.get(row["symbol"]) or {}).get("sector") or "Other"
+        sectors[sector] = sectors.get(sector, 0.0) + share
+    return {
+        "trades": trades,
+        "core": len(rows) - trades,
+        "riskDollars": round(risk, 2),
+        "riskR": round(risk / r_dollars, 2) if r_dollars else None,
+        "riskPct": round(risk / net * 100, 2) if net else None,
+        "exposurePct": round(exposure, 1),
+        "coreExposurePct": round(core_exposure, 1),
+        "unprotected": unprotected,
+        "sectors": [{"name": name, "pct": round(pct, 1)} for name, pct in sorted(sectors.items(), key=lambda item: -item[1])],
+    }
+

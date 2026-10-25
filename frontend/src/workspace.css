@@ -610,3 +610,12 @@ html.phone-viewport { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 .ws.phone .chips button { gap: 5px; }
 .ws.phone .chips button b { font-weight: 600; color: var(--text); }
 .chips button .pin { flex: none; color: var(--muted); }
+
+/* Core (long-term) holdings: tagged and quieter than trades. */
+.book tr.core td { color: var(--muted); }
+.core-tag { margin-left: 6px; padding: 0 4px; border: 1px solid var(--line-strong); border-radius: 3px; font-size: 9.5px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+.book-summary { display: inline-flex; gap: 14px; align-items: baseline; }
+.core-toggle { display: flex; gap: 8px; align-items: flex-start; margin: 10px 0 4px; font-size: 12.5px; color: var(--text); cursor: pointer; }
+.core-toggle input { margin-top: 2px; }
+.core-toggle > span { display: flex; flex-direction: column; gap: 2px; }
+.core-toggle .faint { font-size: 11px; }

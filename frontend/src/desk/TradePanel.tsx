@@ -108,6 +108,9 @@ type Props = {
   onHover: (action: string | null) => void;
   onManual: () => void;
   onCancel: (id: string) => void;
+  // Trade risk to stops now, in R (core holdings excluded). Null when unknown.
+  tradeRiskR: number | null;
+  onCore: (on: boolean) => void;
   onTrail: (config: TrailConfig) => void;
   onOrhStop: (basis: StopBasis) => void;
   preview: ReactNode;
@@ -289,6 +292,7 @@ export function TradePanel(props: Props) {
               disabled={off || Boolean(props.locked)}
               disabledWhy={off ? "Orders are off until the book syncs" : props.locked}
               onEntry={props.onEntry}
+              tradeRiskR={props.tradeRiskR}
             />
           ) : null}
 
@@ -322,6 +326,15 @@ export function TradePanel(props: Props) {
                 <Key action="sell_100" label="All" sub="bid" kind="sell" disabled={flat} />
                 <Key action="arm_trim" label="At click" sub="33%" disabled={flat} />
               </Group>
+              {position ? (
+                <label className="core-toggle" title="A long-term holding with no stop by design. Core holdings get no stop warnings and stay out of trade risk and exposure.">
+                  <input type="checkbox" checked={Boolean(position.core)} onChange={(event) => props.onCore(event.target.checked)} />
+                  <span>
+                    Long-term (core) holding
+                    <span className="faint">No stop warnings; left out of trade risk</span>
+                  </span>
+                </label>
+              ) : null}
               {props.buttons}
               <div className="working">
                 <div className="section-head">
@@ -426,6 +439,7 @@ function EntryPanel(props: {
   disabled: boolean;
   disabledWhy: string;
   onEntry: () => void;
+  tradeRiskR: number | null;
 }) {
   const { entry, setEntry } = props;
   const orh = entry.kind === "orh1" || entry.kind === "orh5";
@@ -568,6 +582,10 @@ function EntryPanel(props: {
                 <dd className="num">
                   {money(p?.ok ? p.risk : null)} <span className="r-chip">{num(p?.ok ? p.riskR : null, 2, "R")}</span>
                 </dd>
+              </div>
+              <div>
+                <dt title="Risk to the working stops across all your trades (core holdings left out) once this one is on. An estimate: a gap through a stop loses more.">Trade risk after</dt>
+                <dd className="num">{num(p?.ok && p.riskR != null && props.tradeRiskR != null ? props.tradeRiskR + p.riskR : null, 2, "R")}</dd>
               </div>
               <div>
                 <dt title="Stop distance as a share of the entry price">Stop %</dt>

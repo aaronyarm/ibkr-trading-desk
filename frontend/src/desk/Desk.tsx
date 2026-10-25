@@ -1145,6 +1145,8 @@ export function Desk(props: { popout?: string }) {
                 place({ type: "manual", side, qty: Number(shares), orderType, price: orderType === "MKT" ? null : Number(price) || null }, "Ticket")
               }
               onCancel={(orderId) => send({ type: "cancel", orderId })}
+              tradeRiskR={state.portfolio?.riskR ?? null}
+              onCore={(on: boolean) => control({ type: "core", symbol: state.symbol, on })}
               onTrail={(config: TrailConfig) => control({ type: "trail", symbol: state.symbol, ...config })}
               onOrhStop={(basis: StopBasis) => control({ type: "settings", values: { orhStop: basis } })}
               preview={previewCard}

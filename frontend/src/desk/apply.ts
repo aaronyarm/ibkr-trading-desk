@@ -21,6 +21,7 @@ export function applyTick(state: DeskState, tick: Tick): DeskState {
     quotes: tick.quotes,
     positions: tick.positions,
     account: tick.account,
+    portfolio: tick.portfolio ?? state.portfolio,
     tape: tick.tape,
     depth: tick.depth,
     panes: mergeBars(state.panes, tick.bars),

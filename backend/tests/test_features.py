@@ -462,3 +462,42 @@ def test_foreign_holdings_count_in_dollars_for_r_and_account_share():
     assert row["openR"] == round(1000 / r, 2)  # £800 = $1,000
     assert row["dayPnl"] == 400.0 and row["dayR"] == round(500 / r, 2)
     assert row["pctAccount"] == 135.0  # £10,800 = $13,500 of $10,000
+
+
+def test_core_holdings_leave_trade_risk_and_stop_warnings():
+    """A long-term holding marked core has no stop by design: no warning, and it stays out of trade risk."""
+    import asyncio
+
+    from app.desk import Desk, portfolio
+
+    rows = [
+        {"symbol": "RKLB", "pctAccount": 20.0, "stop": 16.4, "riskDollars": 150.0},
+        {"symbol": "NVDL", "pctAccount": 10.0, "stop": None, "riskDollars": None},
+        {"symbol": "KO", "pctAccount": 6.5, "stop": None, "riskDollars": None},
+    ]
+    summary = portfolio(rows, {"netLiq": 10_000, "rDollars": 100}, {"KO"}, {"RKLB": {"sector": "Industrials"}})
+    assert [row["core"] for row in rows] == [False, False, True]
+    assert summary["trades"] == 2 and summary["core"] == 1
+    assert summary["riskDollars"] == 150.0 and summary["riskR"] == 1.5 and summary["riskPct"] == 1.5
+    assert summary["exposurePct"] == 30.0 and summary["coreExposurePct"] == 6.5
+    assert summary["unprotected"] == ["NVDL"]
+    assert summary["sectors"][0] == {"name": "Industrials", "pct": 20.0}
+
+    desk = Desk()
+
+    async def go():
+        await desk.control({"type": "core", "symbol": "nvdl", "on": True})
+        state = desk.state()
+        assert "NVDL" in desk.core
+        row = next(item for item in state["positions"] if item["symbol"] == "NVDL")
+        assert row["core"] is True
+        assert "NVDL" not in state["portfolio"]["unprotected"]
+        await desk.control({"type": "core", "symbol": "NVDL", "on": False})
+        assert "NVDL" not in desk.core
+
+    asyncio.run(go())
+    # Saved as a setting and read back on start; junk in it is ignored.
+    from app.desk import _load_core
+
+    assert desk.store.get_setting("core_symbols") == "[]"
+    assert _load_core('["ko", 3, ""]') == {"KO"} and _load_core("not json") == set()
