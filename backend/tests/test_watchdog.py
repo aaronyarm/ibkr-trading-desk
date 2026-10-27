@@ -294,3 +294,21 @@ def test_missing_prev_close_and_range_come_from_daily_bars():
     state = public_state(broker.book, "paper", True, "")
     spy = next(q for q in state["quotes"] if q["symbol"] == "SPY")
     assert spy["changePct"] == round((777.91 / 778.10 - 1) * 100, 2)
+
+
+def test_a_long_ep_list_never_crowds_out_main_and_markets():
+    from app.ib import client
+
+    broker = _paper_broker()
+    broker.book.positions = {}
+    broker.book.lists = {
+        "EP gappers": [f"EP{i}" for i in range(200)],
+        "Main": ["TSLL", "NVDL"],
+        "Markets": ["SPY", "QQQ"],
+        "Ideas": ["PLTR"],
+    }
+    wanted = broker._wanted()
+    assert len(wanted) == client.MAX_QUOTES
+    assert wanted[:6] == ["RKLB", "SPY", "QQQ", "TSLL", "NVDL", "PLTR"]
+    # The newest EP gappers (appended last) get the remaining streams.
+    assert wanted[6] == "EP199"

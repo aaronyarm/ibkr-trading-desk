@@ -12,6 +12,7 @@ from datetime import date, datetime, timezone
 
 from app.bars import NY, Bar, daily_stats, ib_history_params, ny_today, opening_range, premarket_range, to_12h
 from app.book import STOP_TYPES, WORKING, Book, Fill, Order, Pane, Position, Quote, load_settings, public_state, retire
+from app.ep_feed import LIST_NAME as EP_LIST
 from app.errors import DeskError
 from app.health import in_regular_session
 from app.hotkeys import Intent, Plan
@@ -22,7 +23,12 @@ log = logging.getLogger("desk")
 # Longest one reconnect attempt (connect, sync, streams) may take before it is dropped and retried.
 RESUME_SECONDS = 60
 DONE = {"Filled", "Cancelled", "ApiCancelled", "Inactive"}
-MAX_QUOTES = 40
+# Quote streams the desk keeps open. IB's base allowance is 100 market data lines; depth and the
+# tape take one each, so this leaves headroom.
+MAX_QUOTES = 80
+# Watchlists fill the quote streams in this order after the active symbol, positions and alerts.
+# The EP gappers list grows every day, so it goes last (newest first) and can never crowd out the rest.
+FIRST_LISTS = ("Markets", "Main")
 # IB codes that are status notes, not failures.
 INFO_CODES = {2104, 2106, 2107, 2108, 2158, 2119}
 DELAYED_CODES = {354, 10089, 10167}
@@ -483,11 +489,17 @@ class IbBroker:
                 ordered.setdefault(symbol, None)
         for symbol in self.book.alert_symbols:
             ordered.setdefault(symbol, None)
-        for listed in self.book.lists.values():
-            for symbol in listed:
-                if symbol:
-                    ordered.setdefault(symbol, None)
+        for symbol in self._list_order():
+            ordered.setdefault(symbol, None)
         return list(ordered)[:MAX_QUOTES]
+
+    def _list_order(self) -> list[str]:
+        lists = self.book.lists
+        names = [name for name in FIRST_LISTS if name in lists]
+        names += [name for name in lists if name not in FIRST_LISTS and name != EP_LIST]
+        symbols = [symbol for name in names for symbol in lists[name]]
+        symbols += list(reversed(lists.get(EP_LIST, [])))
+        return [symbol for symbol in symbols if symbol]
 
     async def resubscribe(self) -> None:
         if self.ib is None or not self.ib.isConnected():

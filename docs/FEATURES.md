@@ -141,6 +141,7 @@ Each chart follows the desk's symbol, or is **pinned** to its own symbol from th
 
 - Several lists, picked from a menu. **Main** and **Markets** can be cleared but not deleted. New list, Clear list and Delete list (Delete and Clear take two clicks).
 - **Symbol search**: press `/`. Shows recent and watchlist symbols.
+- **Live prices for up to 80 symbols.** Priority: the active symbol, positions, alert symbols, **Markets**, **Main**, your other lists, then EP gappers (newest first). A symbol past the cap shows `—`; clear old EP gappers to free streams.
 - **Columns** (column picker; sort by any shown column):
 
 | Column | Meaning |

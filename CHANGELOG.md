@@ -6,6 +6,13 @@ Sections: **Added** (new features), **Changed** (behaviour changes), **Fixed** (
 
 ---
 
+## 2026-10-27 — Watchlist prices no longer crowded out
+
+### Fixed
+- **Main and Markets showed `—` with no prices.** The desk streams quotes for a capped number of symbols, filled list by list. The EP gappers list had grown to 62 names and came first, so it used up all 40 streams and Main and Markets got none. Lists now fill in a fixed order (active symbol, positions, alerts, Markets, Main, other lists, then EP gappers newest first), and the cap is 80 (IB allows 100 lines; depth and the tape use one each).
+
+284 tests.
+
 ## 2026-10-27 — 3 minute chart preset
 
 ### Added
