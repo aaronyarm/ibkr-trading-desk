@@ -6,6 +6,11 @@ Sections: **Added** (new features), **Changed** (behaviour changes), **Fixed** (
 
 ---
 
+## 2026-10-27 — 3 minute chart preset
+
+### Added
+- **3m** button in the chart timeframe menu (3 minute bars, 5 days). The presets now sit in three even rows. 3 minute bars were already in the Bars list and on F1 (today only).
+
 ## 2026-10-27 — Realized P&L in the top bar
 
 ### Added

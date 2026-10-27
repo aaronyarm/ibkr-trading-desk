@@ -81,7 +81,7 @@ Built on TradingView's lightweight-charts. Bars come from IB (Paper/Live) or the
 
 Click the chart header's timeframe (for example `5m · 5D`) for:
 
-- Presets: **1m, 5m, 15m, 1h, 4h, D, W, M**.
+- Presets: **1m, 3m, 5m, 15m, 1h, 4h, D, W, M** (3m = 5 days; F1 loads 3m for today only).
 - Any bar size (1, 3, 5, 15, 30 min; 1, 4, 12 hour; day, week, month) and range (today, 5D, 15D, 1M, 6M, 1Y, 4Y, 5Y).
 - **Extended hours** per intraday chart (IB `useRTH=False`). Pre- and post-market bars draw dimmed.
 

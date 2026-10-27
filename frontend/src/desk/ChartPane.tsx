@@ -1326,6 +1326,7 @@ export const SHORT: Record<string, string> = {
 
 const PRESETS: { label: string; barSize: string; range: string; hint: string }[] = [
   { label: "1m", barSize: "1 min", range: "session", hint: "Today" },
+  { label: "3m", barSize: "3 min", range: "5D", hint: "5 days" },
   { label: "5m", barSize: "5 min", range: "5D", hint: "5 days" },
   { label: "15m", barSize: "15 min", range: "15D", hint: "15 days" },
   { label: "1h", barSize: "1 hour", range: "1M", hint: "1 month" },
