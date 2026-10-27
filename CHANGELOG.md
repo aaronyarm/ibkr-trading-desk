@@ -15,7 +15,7 @@ Sections: **Added** (new features), **Changed** (behaviour changes), **Fixed** (
 
 ### Changed
 - **Recent charts are cached for 10 minutes.** Going back to a symbol you just viewed shows its chart at once, then updates.
-- The desk log records every chart load with its time (`history SYMBOL size span: N bars in X s`).
+- The desk log records chart loads slower than 3 s (`history SYMBOL size span: N bars in X s`).
 
 283 tests.
 

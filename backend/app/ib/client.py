@@ -54,6 +54,8 @@ POSITIONS_WAIT_SECONDS = 1.5
 # by default, then returns no bars, which left the chart on "Loading" for good).
 HISTORY_TIMEOUT = 15.0
 HISTORY_TRIES = 2
+# Chart loads slower than this are logged as warnings.
+SLOW_HISTORY_SECONDS = 3.0
 # A chart that still failed (timeout) is asked again this often.
 PANE_RETRY_SECONDS = 30
 # Recent chart bars per (symbol, bar size, range, ext), shown at once when the chart comes back to them.
@@ -721,7 +723,11 @@ class IbBroker:
         )
         elapsed = time.perf_counter() - started
         self.history_ms.append(round(elapsed * 1000))
-        log.info("history %s %s %s %s: %d bars in %.2f s", symbol, size, duration, "ext" if ext else "rth", len(handle), elapsed)
+        # The desk log shows WARNING and up, so only slow loads appear there.
+        log.log(
+            logging.WARNING if elapsed >= SLOW_HISTORY_SECONDS else logging.INFO,
+            "history %s %s %s %s: %d bars in %.2f s", symbol, size, duration, "ext" if ext else "rth", len(handle), elapsed,
+        )
         if not len(handle) and elapsed >= HISTORY_TIMEOUT - 0.5:
             # ib_async cancels the request at IB and hands back an empty list on its timeout.
             raise TimeoutError(f"IB did not send it in {HISTORY_TIMEOUT:.0f} s")
