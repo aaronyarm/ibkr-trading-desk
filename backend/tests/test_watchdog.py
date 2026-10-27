@@ -245,10 +245,12 @@ def test_slow_chart_load_for_old_symbol_does_not_overwrite_new_one():
         pane = broker.book.panes[0]
         broker.book.symbol = "GOOG"
         old = asyncio.create_task(broker.set_pane(pane.id, pane.bar_size, pane.range_key))
-        await asyncio.sleep(0)
+        for _ in range(3):
+            await asyncio.sleep(0)
         broker.book.symbol = "NVDL"
         new = asyncio.create_task(broker.set_pane(pane.id, pane.bar_size, pane.range_key))
-        await asyncio.sleep(0)
+        for _ in range(3):
+            await asyncio.sleep(0)
         gates["NVDL"].set()
         await new
         gates["GOOG"].set()

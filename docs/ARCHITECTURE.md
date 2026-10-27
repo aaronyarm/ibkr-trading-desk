@@ -108,6 +108,9 @@ SQLite in WAL mode with `synchronous=normal`, at `backend/data/desk.sqlite`.
 - Orders go through `Desk.lock`: one send at a time, held through the cancel-confirm wait.
 - Slow work stays off the order path: the audit writer thread, the news worker thread, snapshot saves every 5 s, daily bars one request at a time, Telegram sends queued.
 - IB requests are throttled by ib_async (45 per second).
+- **Chart loads never block a socket.** Each WebSocket handles its messages one at a time, so a symbol switch or timeframe change starts the chart loads as background tasks (`IbBroker.start_pane`, `reload_panes(wait=False)`) and returns at once; orders and previews on that socket are never stuck behind IB's history farm. All following charts load in parallel. A landed load calls `on_panes`, and the desk sends full state (book pushes carry only last bars). A newer load for the same chart bumps its generation; the older one drops itself when it lands.
+- **Chart requests time out.** ib_async waits 60 s by default and then returns an empty list, which left a chart on "Loading" with no error. The desk asks with `HISTORY_TIMEOUT` (15 s), tries `HISTORY_TRIES` (2) times, then shows "Chart did not load: ..." and the heartbeat asks again every `PANE_RETRY_SECONDS` (30 s). Unknown symbols are not retried. Every load logs its symbol, bar size, span, bar count and seconds (`history ...` in the desk log).
+- **Recent charts are cached** (`BAR_CACHE_SECONDS` 10 min, 40 entries, keyed by symbol, bar size, range, ext). Going back to a symbol shows its last bars at once; the fresh load replaces them. Chart bars feed no order logic.
 
 ## Background loops
 
@@ -122,7 +125,7 @@ SQLite in WAL mode with `synchronous=normal`, at `backend/data/desk.sqlite`.
 
 ## Tests
 
-`backend/tests`, run with `pytest` (241 tests). The suite runs on every deploy before the desk restarts; a failure stops the deploy before the restart. `tests/conftest.py` points `DESK_DB` at a fresh temporary database, so no test touches the live data.
+`backend/tests`, run with `pytest` (283 tests). The suite runs on every deploy before the desk restarts; a failure stops the deploy before the restart. `tests/conftest.py` points `DESK_DB` at a fresh temporary database, so no test touches the live data.
 
 | File | Covers |
 |---|---|
@@ -133,6 +136,7 @@ SQLite in WAL mode with `synchronous=normal`, at `backend/data/desk.sqlite`.
 | `test_audit_fixes.py` | IBKR API audit fixes: GTC stops, add-to-position stops, data checks, rejections, rounding, timing, kill switch, Close all confirm |
 | `test_gateway.py` | Mode switching, unit start/stop, resume after restart |
 | `test_watchdog.py` | Heartbeat, stale quotes, hotkey validation |
+| `test_chart_load.py` | Parallel chart loads, timeout and retry, cache, symbol switch never waits |
 | `test_guard_audit.py` | Kill switch, audit log |
 | `test_drag_stop.py`, `test_stop_session.py` | Stop drags, stop trigger hours |
 | `test_price_alerts.py`, `test_macros.py` | Alerts and custom buttons |

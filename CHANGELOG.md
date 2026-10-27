@@ -6,6 +6,19 @@ Sections: **Added** (new features), **Changed** (behaviour changes), **Fixed** (
 
 ---
 
+## 2026-10-27 — Charts load fast and never hang
+
+### Fixed
+- **Charts sometimes never loaded.** ib_async waited up to 60 s for IB's history reply, then returned no bars and no error, so the chart sat on "Loading" for good. Chart requests now time out after 15 s, are asked a second time, then show "Chart did not load: ..." and are asked again every 30 s until IB answers.
+- **Switching symbols waited for every chart in turn.** The daily and intraday charts loaded one after the other, and the switch held up the page's socket until all of them arrived, so orders and previews sent meanwhile waited too. Charts now load in parallel in the background; the symbol, quotes and buttons switch at once and each chart appears when IB sends it.
+- Changing a chart's timeframe no longer draws the old bars under the new timeframe while loading.
+
+### Changed
+- **Recent charts are cached for 10 minutes.** Going back to a symbol you just viewed shows its chart at once, then updates.
+- The desk log records every chart load with its time (`history SYMBOL size span: N bars in X s`).
+
+283 tests.
+
 ## 2026-10-25 — Faster, smoother page
 
 ### Changed

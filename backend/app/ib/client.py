@@ -50,6 +50,15 @@ DELAYED_RETRY_SECONDS = 3.0
 CANCEL_WAIT_SECONDS = 2.0
 # How long a sell waits for IB's own position count before it falls back to the last one streamed.
 POSITIONS_WAIT_SECONDS = 1.5
+# A chart request IB has not answered in this long is cancelled and asked again (ib_async waits 60 s
+# by default, then returns no bars, which left the chart on "Loading" for good).
+HISTORY_TIMEOUT = 15.0
+HISTORY_TRIES = 2
+# A chart that still failed (timeout) is asked again this often.
+PANE_RETRY_SECONDS = 30
+# Recent chart bars per (symbol, bar size, range, ext), shown at once when the chart comes back to them.
+BAR_CACHE_SECONDS = 600
+BAR_CACHE_MAX = 40
 
 
 def _num(value, fallback=None):
@@ -109,6 +118,13 @@ class IbBroker:
         self._histories: dict[str, object] = {}
         # Bumped on every chart load, so a slow load for an older symbol is dropped when it lands.
         self._pane_gen: dict[str, int] = {}
+        # Chart loads run as tasks, so a symbol switch never waits on IB's history farm.
+        self._pane_tasks: dict[str, asyncio.Task] = {}
+        self._bar_cache: dict[tuple, tuple[float, list[Bar]]] = {}
+        # Panes whose last load timed out; the heartbeat asks for them again.
+        self._pane_failed: set[str] = set()
+        self._pane_retry_at = 0.0
+        self.history_ms: deque = deque(maxlen=50)
         self._contracts: dict[str, object] = {}
         # conId of each held symbol, from IB's position report, so quotes and orders use the right listing.
         self._position_conids: dict[str, int] = {}
@@ -133,6 +149,8 @@ class IbBroker:
         # Set by the desk: called right before a drop clears anything, and after every resync.
         self.on_drop = None
         self.on_resync = None
+        # Set by the desk: called when a chart load lands, so the page gets the new bars.
+        self.on_panes = None
         self._last_status: dict[int, str] = {}
         self._retired: set[int] = set()
         # Watchdog and IB acknowledgement timing.
@@ -182,6 +200,7 @@ class IbBroker:
                     self.rtt_ms = round((time.perf_counter() - started) * 1000, 1)
                     self.beat_fails = 0
                     self._maybe_revive()
+                    self._retry_failed_panes()
                 except Exception:
                     self.beat_fails += 1
             else:
@@ -305,7 +324,7 @@ class IbBroker:
             # Ask for live data explicitly; the desk only drops to delayed when IB refuses live.
             self.ib.reqMarketDataType(1)
         await self.resubscribe()
-        await self.reload_panes()
+        await self.reload_panes(wait=False)
         self.load_daily(self._wanted())
 
     def load_daily(self, symbols: list[str]) -> None:
@@ -424,12 +443,19 @@ class IbBroker:
             self.book.premarket[symbol] = span
         self.on_change()
 
-    async def reload_panes(self, following_only: bool = False) -> None:
-        """Reload charts. On a symbol change only the panes that follow the desk's symbol need it."""
+    async def reload_panes(self, following_only: bool = False, wait: bool = True) -> None:
+        """Reload charts, all at once. On a symbol change only the panes that follow the desk's symbol need it.
+
+        With wait=False the loads run in the background: the caller (a symbol switch) returns at once
+        and each chart lands when IB sends it.
+        """
+        tasks = []
         for pane in list(self.book.panes):
             if following_only and pane.link:
                 continue
-            await self.set_pane(pane.id, pane.bar_size, pane.range_key)
+            tasks.append(self._start_pane(pane.id, pane.bar_size, pane.range_key))
+        if wait and tasks:
+            await asyncio.wait(tasks)
 
     async def _contract(self, symbol: str):
         """Qualified stock contract. ib_async keys tickers by conId, so this is required."""
@@ -554,33 +580,77 @@ class IbBroker:
             self.book.tape_error = str(exc)
 
     async def set_pane(self, pane_id: str, bar_size: str, range_key: str, ext: bool | None = None) -> None:
+        """Load one chart and wait for it. A newer load for the same pane ends this wait early."""
+        await asyncio.wait([self._start_pane(pane_id, bar_size, range_key, ext)])
+
+    def start_pane(self, pane_id: str, bar_size: str, range_key: str, ext: bool | None = None) -> None:
+        """Load one chart in the background."""
+        self._start_pane(pane_id, bar_size, range_key, ext)
+
+    def _start_pane(self, pane_id: str, bar_size: str, range_key: str, ext: bool | None = None) -> asyncio.Task:
         pane = next((item for item in self.book.panes if item.id == pane_id), None)
         if pane is None:
             raise DeskError("Unknown chart pane")
-        if ext is not None:
-            pane.ext = ext
-            self.store.set_pane_ext(pane_id, ext)
+        shown = (pane.bar_size, pane.range_key, pane.ext)
         previous = self._histories.pop(pane_id, None)
         if previous is not None and self.ib is not None:
+            # Keep the live bars we had, so coming back to this chart is instant.
+            if pane.bars and pane.symbol:
+                self._cache_bars((pane.symbol, *shown), pane.bars)
             try:
                 self.ib.cancelHistoricalData(previous)
             except Exception:
                 pass
+        if ext is not None:
+            pane.ext = ext
+            self.store.set_pane_ext(pane_id, ext)
         pane.bar_size = bar_size
         pane.range_key = range_key
         self.store.save_pane(pane_id, bar_size, range_key)
+        if shown != (bar_size, range_key, pane.ext):
+            # Old bars under a new timeframe would draw wrong; show "Loading" until the new ones land.
+            pane.bars = []
         gen = self._pane_gen.get(pane_id, 0) + 1
         self._pane_gen[pane_id] = gen
+        self._pane_failed.discard(pane_id)
         symbol = pane.target(self.book.symbol)
-        try:
-            bars, handle = await self._history(symbol, bar_size, range_key, pane.ext)
-        except Exception as exc:
-            if self._pane_gen.get(pane_id) == gen:
-                pane.bars = []
-                pane.symbol = symbol
-                pane.error = str(exc)
-            return
-        if self._pane_gen.get(pane_id) != gen or symbol != pane.target(self.book.symbol):
+        key = (symbol, bar_size, range_key, pane.ext)
+        cached = self._bar_cache.get(key)
+        if cached is not None and time.monotonic() - cached[0] < BAR_CACHE_SECONDS:
+            # Show the recent copy now; the fresh load replaces it in a moment.
+            pane.bars = list(cached[1])
+            pane.symbol = symbol
+            pane.error = ""
+            self._panes_changed()
+        # The older load is not cancelled: its IB request is already out. It lands, sees a newer
+        # generation and drops itself (and its stream), without holding up this one.
+        task = asyncio.get_running_loop().create_task(self._load_pane(pane, gen, symbol, bar_size, range_key))
+        self._pane_tasks[pane_id] = task
+        return task
+
+    async def _load_pane(self, pane: Pane, gen: int, symbol: str, bar_size: str, range_key: str) -> None:
+        def current() -> bool:
+            return self._pane_gen.get(pane.id) == gen and symbol == pane.target(self.book.symbol)
+
+        error = ""
+        timed_out = False
+        bars, handle = [], None
+        for attempt in range(HISTORY_TRIES):
+            try:
+                bars, handle = await self._history(symbol, bar_size, range_key, pane.ext)
+                error = ""
+                break
+            except TimeoutError as exc:
+                error = str(exc)
+                timed_out = True
+                log.warning("chart %s %s %s: %s (try %d)", symbol, bar_size, range_key, exc, attempt + 1)
+            except Exception as exc:
+                error = str(exc) or type(exc).__name__
+                timed_out = False
+                break
+            if not current():
+                return
+        if not current():
             # A newer load for this pane started while this one was in flight. Drop this one.
             if handle is not None:
                 try:
@@ -588,16 +658,55 @@ class IbBroker:
                 except Exception:
                     pass
             return
+        if error:
+            if not pane.bars or pane.symbol != symbol:
+                pane.bars = []
+                pane.symbol = symbol
+            pane.error = f"Chart did not load: {error}"
+            if timed_out:
+                # Only a slow IB is worth asking again; an unknown symbol stays an error.
+                self._pane_failed.add(pane.id)
+            self._panes_changed()
+            return
         pane.bars = bars
         pane.symbol = symbol
         pane.error = ""
-        self._histories[pane_id] = handle
+        self._cache_bars((symbol, bar_size, range_key, pane.ext), bars)
+        self._histories[pane.id] = handle
         if handle is not None:
+            pane_id = pane.id
             handle.updateEvent += lambda bars, has_new, pane_id=pane_id, handle=handle: self._on_hist(pane_id, bars, handle)
+        self._panes_changed()
+
+    def _panes_changed(self) -> None:
+        """Whole charts changed (not one bar): the page needs full state, not a book push."""
+        if self.on_panes is not None:
+            self.on_panes()
+        self.on_change()
+
+    def _cache_bars(self, key: tuple, bars: list[Bar]) -> None:
+        self._bar_cache.pop(key, None)
+        self._bar_cache[key] = (time.monotonic(), list(bars))
+        while len(self._bar_cache) > BAR_CACHE_MAX:
+            self._bar_cache.pop(next(iter(self._bar_cache)))
+
+    def _retry_failed_panes(self) -> None:
+        """Ask again for charts whose last load timed out (IB's history farm was slow or down)."""
+        if not self._pane_failed or not self.ready:
+            return
+        now = time.monotonic()
+        if now - self._pane_retry_at < PANE_RETRY_SECONDS:
+            return
+        self._pane_retry_at = now
+        for pane in list(self.book.panes):
+            task = self._pane_tasks.get(pane.id)
+            if pane.id in self._pane_failed and (task is None or task.done()):
+                self._start_pane(pane.id, pane.bar_size, pane.range_key)
 
     async def _history(self, symbol: str, bar_size: str, range_key: str, ext: bool = False):
         size, duration, aggregate = ib_history_params(bar_size, range_key)
         contract = await self._contract(symbol)
+        started = time.perf_counter()
         handle = await self.ib.reqHistoricalDataAsync(
             contract,
             endDateTime="",
@@ -608,7 +717,14 @@ class IbBroker:
             useRTH=not (ext and bar_size not in {"1 day", "1 week", "1 month"}),
             formatDate=2,
             keepUpToDate=not aggregate,
+            timeout=HISTORY_TIMEOUT,
         )
+        elapsed = time.perf_counter() - started
+        self.history_ms.append(round(elapsed * 1000))
+        log.info("history %s %s %s %s: %d bars in %.2f s", symbol, size, duration, "ext" if ext else "rth", len(handle), elapsed)
+        if not len(handle) and elapsed >= HISTORY_TIMEOUT - 0.5:
+            # ib_async cancels the request at IB and hands back an empty list on its timeout.
+            raise TimeoutError(f"IB did not send it in {HISTORY_TIMEOUT:.0f} s")
         bars = [_ib_bar(bar) for bar in handle]
         if aggregate:
             bars = to_12h(bars)[-160:]

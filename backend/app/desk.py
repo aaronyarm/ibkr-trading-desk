@@ -149,6 +149,7 @@ class Desk:
         self._last_buy: tuple[str, float] = ("", 0.0)
         self.sockets: set = set()
         self._push_task: asyncio.Task | None = None
+        self._panes_task: asyncio.Task | None = None
         self.trails: dict[str, Trail] = {
             symbol: Trail(symbol, mode, length, mult, ma_kind)
             for symbol, mode, length, mult, ma_kind in self.store.trails()
@@ -518,6 +519,7 @@ class Desk:
         broker.events = self._broker_event
         broker.on_drop = lambda: self._remember_book(broker)
         broker.on_resync = lambda: self._check_after_resync(broker)
+        broker.on_panes = self._on_panes
         try:
             await broker.connect(host, port, client_id)
         except DeskError:
@@ -1257,8 +1259,10 @@ class Desk:
             ib = self.ib if self.mode in BROKER_MODES else None
         if ib is not None:
             # Quotes, depth, tape, every chart and the daily context move to the new symbol.
+            # Charts load in the background: a slow history reply must never hold up this socket,
+            # which also carries orders. Each chart lands on its own when IB sends it.
+            await ib.reload_panes(following_only=True, wait=False)
             await ib.resubscribe()
-            await ib.reload_panes(following_only=True)
             ib.load_daily([symbol])
         await self._send(self.state())
         await self._send_raw(await self.news.payload_json(symbol))
@@ -1657,7 +1661,7 @@ class Desk:
                 self.fake.set_pane(pane_id, bar_size, range_key, ext)
                 broker = None
         if broker is not None:
-            await broker.set_pane(pane_id, bar_size, range_key, ext)
+            broker.start_pane(pane_id, bar_size, range_key, ext)
         await self._send(self.state())
 
     async def _watch(self, msg: dict) -> None:
@@ -1696,6 +1700,19 @@ class Desk:
         if self._push_task is not None and not self._push_task.done():
             return
         self._push_task = asyncio.get_running_loop().create_task(self._delayed_push())
+
+    def _on_panes(self) -> None:
+        """A chart load landed. Book pushes carry only last bars, so send full state (coalesced)."""
+        if self._panes_task is not None and not self._panes_task.done():
+            return
+        self._panes_task = asyncio.get_running_loop().create_task(self._push_panes())
+
+    async def _push_panes(self) -> None:
+        await asyncio.sleep(PUSH_DELAY)
+        try:
+            await self._send(self.state())
+        except Exception:
+            log.exception("chart push failed")
 
     async def _delayed_push(self) -> None:
         await asyncio.sleep(PUSH_DELAY)
