@@ -748,6 +748,7 @@ export function Desk(props: { popout?: string }) {
         <div className="metrics">
           <Metric label="Day P&L" value={money(account.dayPnl)} extra={`${signed(account.dayR)}R`} tone={tone(account.dayPnl)} />
           <Metric label="Unrealized" value={money(account.unrealized)} tone={tone(account.unrealized)} className="hide-md" />
+          <Metric label="Realized" value={money(account.realized)} tone={tone(account.realized)} className="hide-md" />
           <Metric label="Net liq" value={money(account.netLiq)} className="hide-sm" />
           <Metric label="Cash" value={money(account.cash)} tone={account.cash < 0 ? "down" : undefined} className="hide-sm" />
           <Metric label="Buying power" value={money(account.buyingPower)} className="hide-md" />

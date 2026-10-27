@@ -55,7 +55,7 @@ Everything the desk does, grouped by where you meet it on screen. Each section s
 
 **Desktop**
 
-- **App bar** (top): mode and connect, account metrics (day P&L, unrealized, net liq, cash, buying power), layout and settings buttons. Cash is IB's total cash value; it shows red when negative (margin).
+- **App bar** (top): mode and connect, account metrics (day P&L, unrealized, realized today, net liq, cash, buying power), layout and settings buttons. Cash is IB's total cash value; it shows red when negative (margin).
 - **Watchlist** (left; a drawer under 1180 px wide).
 - **Symbol bar, charts and the book** (middle).
 - **Trade panel** (right).

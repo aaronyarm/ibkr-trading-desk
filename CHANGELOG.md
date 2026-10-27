@@ -6,6 +6,11 @@ Sections: **Added** (new features), **Changed** (behaviour changes), **Fixed** (
 
 ---
 
+## 2026-10-27 — Realized P&L in the top bar
+
+### Added
+- **Realized** metric in the desktop top bar, after Unrealized: today's realized P&L from IB (the phone Book tab already had it). Hidden on narrow windows with Unrealized.
+
 ## 2026-10-27 — Charts load fast and never hang
 
 ### Fixed
