@@ -6,6 +6,13 @@ Sections: **Added** (new features), **Changed** (behaviour changes), **Fixed** (
 
 ---
 
+## 2026-10-28 — Position size column
+
+### Added
+- **Size** column in Positions, between Acct and Stop: the position's value, shares × last (100 shares at $1 is $100). A non-USD holding shows its own currency, like its P&L. The column sorts by dollar value.
+
+284 tests.
+
 ## 2026-10-27 — Watchlist prices no longer crowded out
 
 ### Fixed

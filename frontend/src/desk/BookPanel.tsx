@@ -173,6 +173,7 @@ function Positions(props: { rows: Position[]; active: string; open: Map<string, 
       dayPnl: (row) => row.dayPnl,
       r: (row) => row.openR,
       acct: (row) => row.pctAccount,
+      size: (row) => row.pctAccount,
       stop: (row) => row.stop,
       stopPct: (row) => row.stopPct,
       risk: (row) => row.riskR,
@@ -196,6 +197,7 @@ function Positions(props: { rows: Position[]; active: string; open: Map<string, 
               {th("dayPnl", "Day P&L", "Today's P&L on the holding. Held overnight: from yesterday's close. Bought today: from the fill. Live figures come from IB")}
               {th("r", "R")}
               {th("acct", "Acct", "Share of the account")}
+              {th("size", "Size", "Position value: shares × last. 100 shares at $1 is $100. In the holding's own currency")}
               {th("stop", "Stop")}
               {th("stopPct", "Stop %", "Stop distance from your average cost. $100 cost with a $99 stop is 1%. + = stop over cost")}
               {th("risk", "Risk", "Risk to the stop, in R")}
@@ -232,6 +234,7 @@ function Positions(props: { rows: Position[]; active: string; open: Map<string, 
                 </td>
                 <td className={tone(row.openR)}>{signed(row.openR)}</td>
                 <td>{num(row.pctAccount, 0, "%")}</td>
+                <td>{moneyIn(row.qty * row.last, row.currency)}</td>
                 <td className={row.stop == null && !row.core ? "down" : row.stop == null ? "faint" : ""}>
                   {row.stop == null ? (row.core ? "—" : "none") : px(row.stop)}
                   <BeMark row={row} />
