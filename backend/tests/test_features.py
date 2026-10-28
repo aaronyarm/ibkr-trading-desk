@@ -54,6 +54,8 @@ def test_daily_stats_and_atr():
     assert stats.ema10 > stats.ema20 > stats.sma50
     assert round(atr(bars), 2) == 0.4
     assert stats.adr is not None and stats.high_52w == bars[-1].high
+    prior = bars[-21:-1]
+    assert stats.adr_dollars == round(sum(bar.high - bar.low for bar in prior) / len(prior), 2)
 
 
 def _view(**extra):

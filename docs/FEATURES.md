@@ -57,7 +57,7 @@ Everything the desk does, grouped by where you meet it on screen. Each section s
 
 - **App bar** (top): mode and connect, account metrics (day P&L, unrealized, realized today, net liq, cash, buying power), layout and settings buttons. Cash is IB's total cash value; it shows red when negative (margin).
 - **Watchlist** (left; a drawer under 1180 px wide).
-- **Symbol bar, charts and the book** (middle).
+- **Symbol bar, charts and the book** (middle). The symbol bar shows last and change, bid / ask, day range, RVOL and ADR (20-session average daily range as a % and in dollars, average high minus low; a held non-USD symbol shows its own currency).
 - **Trade panel** (right).
 - **Status bar** (bottom): session clock, IB round trip, quote age, order acknowledgement time.
 

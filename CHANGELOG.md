@@ -6,6 +6,13 @@ Sections: **Added** (new features), **Changed** (behaviour changes), **Fixed** (
 
 ---
 
+## 2026-10-28 — ADR in dollars
+
+### Added
+- **ADR in $** next to ADR % in the symbol bar: the same 20 sessions' average high minus low.
+
+285 tests.
+
 ## 2026-10-28 — Order preview % is of trading capital
 
 ### Changed

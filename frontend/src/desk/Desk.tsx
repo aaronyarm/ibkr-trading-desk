@@ -11,7 +11,7 @@ import { Splitter } from "./Splitter";
 import { LayoutMenu } from "./LayoutMenu";
 import { SymbolSearch } from "./SymbolSearch";
 import { CloseAllDialog, KeysDialog, SettingsDialog } from "./Dialogs";
-import { money, num, pct, px, signed, tone } from "./format";
+import { money, moneyIn, num, pct, px, signed, tone } from "./format";
 import { CHART_ONLY, CHART_PRESETS, IMMEDIATE, bindingFor, comboOf, keymap, lookup, typing } from "./keys";
 import { AlertsPanel, chime } from "./AlertsPanel";
 import { MacroButtons } from "./Macros";
@@ -932,9 +932,12 @@ export function Desk(props: { popout?: string }) {
               <span>RVOL</span>
               <b className="num">{num(quote?.rvol, 2, "×")}</b>
             </div>
-            <div className="sym-cell hide-lg">
+            <div className="sym-cell hide-lg" title="Average daily range over 20 sessions: as a % and as average high minus low">
               <span>ADR</span>
-              <b className="num">{num(state.daily.adr, 1, "%")}</b>
+              <b className="num">
+                {num(state.daily.adr, 1, "%")}
+                {state.daily.adrDollars != null ? <span className="faint"> · {moneyIn(state.daily.adrDollars, state.positions.find((row) => row.symbol === state.symbol)?.currency)}</span> : null}
+              </b>
             </div>
             <span className="spacer" />
             <div className="layout-tools" role="group" aria-label="Layout">

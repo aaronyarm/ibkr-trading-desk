@@ -226,6 +226,8 @@ class DailyStats:
     """Swing-trading context for one symbol, from daily bars. Each field is None until there is enough history."""
 
     adr: float | None = None
+    # The same 20 sessions' average high minus low, in the symbol's price units.
+    adr_dollars: float | None = None
     avg_volume: float | None = None
     high_52w: float | None = None
     ema10: float | None = None
@@ -255,6 +257,7 @@ def daily_stats(bars: list[Bar]) -> DailyStats:
     closes = [bar.close for bar in bars]
     return DailyStats(
         adr=round(sum(ranges) / len(ranges) * 100, 2) if ranges else None,
+        adr_dollars=round(sum(bar.high - bar.low for bar in prior) / len(prior), 2) if prior else None,
         avg_volume=sum(bar.volume for bar in prior) / len(prior) if prior else None,
         high_52w=max(bar.high for bar in bars[-252:]),
         ema10=_round(ema_last(closes, 10)),

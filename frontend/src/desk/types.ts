@@ -300,6 +300,8 @@ export type Settings = {
 
 export type Daily = {
   adr: number | null;
+  // Average high minus low over the same 20 sessions, in the symbol's own currency.
+  adrDollars?: number | null;
   ema10: number | null;
   ema20: number | null;
   sma50: number | null;

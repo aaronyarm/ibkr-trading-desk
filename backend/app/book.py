@@ -893,6 +893,7 @@ def _daily_dict(stats: DailyStats | None) -> dict:
     stats = stats or DailyStats()
     return {
         "adr": stats.adr,
+        "adrDollars": stats.adr_dollars,
         "ema10": stats.ema10,
         "ema20": stats.ema20,
         "sma50": stats.sma50,
