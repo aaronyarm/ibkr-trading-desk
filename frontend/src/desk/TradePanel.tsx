@@ -574,7 +574,15 @@ function EntryPanel(props: {
                 <dt>Position value</dt>
                 <dd className="num">
                   {money(p?.ok ? p.notional : null)}
-                  {p?.ok && p.pctAccount != null ? <span className="faint"> · {num(p.pctAccount, 1, "%")}</span> : null}
+                  {p?.ok && (p.pctCapital ?? p.pctAccount) != null ? (
+                    <span
+                      className="faint"
+                      title={`${p.pctCapital != null ? "Of trading capital, the base for max position %. " : ""}Of net liq: ${num(p.pctAccount, 1, "%")}`}
+                    >
+                      {" "}
+                      · {num(p.pctCapital ?? p.pctAccount, 1, "%")}
+                    </span>
+                  ) : null}
                 </dd>
               </div>
               <div>

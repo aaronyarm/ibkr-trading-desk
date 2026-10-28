@@ -1324,8 +1324,8 @@ function PreviewCard(props: {
               <b>{money(p.notional)}</b>
             </div>
             <div>
-              <span>{p.shares != null && p.shares < 0 ? "Of position" : "Of account"}</span>
-              <b>{num(p.pctAccount, 1, "%")}</b>
+              <span>{p.shares != null && p.shares < 0 ? "Of position" : p.pctCapital != null ? "Of capital" : "Of account"}</span>
+              <b title={p.pctCapital != null ? `Of net liq: ${num(p.pctAccount, 1, "%")}` : undefined}>{num(p.pctCapital ?? p.pctAccount, 1, "%")}</b>
             </div>
             <div>
               <span>Risk</span>

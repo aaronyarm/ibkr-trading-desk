@@ -1181,7 +1181,7 @@ def describe_plan(book: Book, plan: Plan) -> dict:
     net = _account(book)["netLiq"] or 1
     quote = book.quotes.get(symbol)
     stats = book.stats.get(symbol)
-    summary: dict = {"lines": lines, "shares": None, "notional": None, "pctAccount": None,
+    summary: dict = {"lines": lines, "shares": None, "notional": None, "pctAccount": None, "pctCapital": None,
                      "risk": None, "riskR": None, "stopAdr": None, "entry": None, "stop": None}
     buy = next((intent for intent in intents if intent.side == "BUY"), None)
     guard = next((intent for intent in intents if intent.side == "SELL" and intent.attach), None)
@@ -1192,6 +1192,9 @@ def describe_plan(book: Book, plan: Plan) -> dict:
         summary["stop"] = guard.stop_price if guard is not None else None
         summary["notional"] = round(buy.qty * entry, 2)
         summary["pctAccount"] = round(buy.qty * entry / net * 100, 2)
+        # Share of trading capital, the base the max position % caps against.
+        if book.account_size > 0:
+            summary["pctCapital"] = round(buy.qty * entry / book.account_size * 100, 2)
         if guard is not None and guard.stop_price is not None and entry > guard.stop_price:
             distance = entry - guard.stop_price
             risk = buy.qty * distance

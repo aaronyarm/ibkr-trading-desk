@@ -6,6 +6,13 @@ Sections: **Added** (new features), **Changed** (behaviour changes), **Fixed** (
 
 ---
 
+## 2026-10-28 — Order preview % is of trading capital
+
+### Changed
+- **Order preview size %** (Position value in the Trade panel, "Of capital" on the hover preview) is now the buy's share of trading capital, the same base the max position % caps against. A 50% max position reads 50%. It was the share of net liq (all holdings plus cash), which read 13% for the same buy. The net-liq % is on hover. Sell previews still show the share of the position.
+
+285 tests.
+
 ## 2026-10-28 — Position size, realized and unrealized columns
 
 ### Added

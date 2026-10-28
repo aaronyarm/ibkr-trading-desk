@@ -328,6 +328,8 @@ export type Preview = {
   shares?: number | null;
   notional?: number | null;
   pctAccount?: number | null;
+  // Buy value as a share of trading capital (the max position base). pctAccount is of net liq.
+  pctCapital?: number | null;
   risk?: number | null;
   riskR?: number | null;
   stopAdr?: number | null;

@@ -167,6 +167,10 @@ def test_preview_describes_risk_and_changes_nothing():
         assert reply["shares"] > 0 and 0 < reply["riskR"] <= 1.05
         assert reply["stopAdr"] is not None and reply["lines"]
         assert len(desk.fake.book.orders) == before and "SOUN" not in desk.fake.book.positions
+        # The size % is of trading capital, the base max position % caps against; net liq stays alongside.
+        book = desk.fake.book
+        assert reply["pctCapital"] == round(reply["notional"] / book.account_size * 100, 2)
+        assert reply["pctAccount"] != reply["pctCapital"] or book.account_size == desk.state()["account"]["netLiq"]
         bad = await desk.preview({"type": "preview", "kind": "order", "action": "flatten"})
         assert bad["ok"] is False
 

@@ -275,7 +275,7 @@ With confirm mode on, a button needs a second click or key press.
 
 ## Order preview and confirm
 
-- **Hover** any order button (desktop) to see the plan: each order line, shares, value, % of account, risk in $ and R, stop distance against ADR, and when the stop can trigger. Touch screens skip hover previews.
+- **Hover** any order button (desktop) to see the plan: each order line, shares, value, % of trading capital (the base the max position % caps against; % of net liq on hover), risk in $ and R, stop distance against ADR, and when the stop can trigger. Touch screens skip hover previews.
 - **Confirm before sending** (Settings): every order shows the plan first; Enter sends, Esc drops. Flatten, Cancel, Cancel all except stops and Close all never wait for it.
 - **Live**: every buy shows the red confirm card, whatever the setting. The server refuses a live buy that did not come from the card.
 - The order toast shows the desk's own time and the total time from key press to acknowledgement.
