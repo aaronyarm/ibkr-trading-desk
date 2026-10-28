@@ -57,6 +57,9 @@ export type Position = {
   openPnl: number;
   openPnlPct: number;
   pctAccount: number;
+  // Today's realized P&L on the symbol (partial sells) and the unrealized P&L on the shares held.
+  realizedPnl?: number;
+  unrealizedPnl?: number;
   stop: number | null;
   stopOrderId: string | null;
   // Stop distance from the average cost, in %. Negative = stop over cost.

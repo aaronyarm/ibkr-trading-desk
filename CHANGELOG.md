@@ -6,12 +6,13 @@ Sections: **Added** (new features), **Changed** (behaviour changes), **Fixed** (
 
 ---
 
-## 2026-10-28 — Position size column
+## 2026-10-28 — Position size, realized and unrealized columns
 
 ### Added
 - **Size** column in Positions, between Acct and Stop: the position's value, shares × last (100 shares at $1 is $100). A non-USD holding shows its own currency, like its P&L. The column sorts by dollar value.
+- **Realized** and **Unrealized** columns in Positions, between R and Acct, so the top bar's totals break down by symbol. Realized is today's realized P&L on the symbol (partial sells, net of commission); Unrealized is the open P&L on the shares still held. In live both come from IB's per-position P&L stream; without it the desk sums today's closing fills and uses last minus average cost. A symbol sold out completely leaves the table, so its realized P&L shows only in the top bar and Fills.
 
-284 tests.
+285 tests.
 
 ## 2026-10-27 — Watchlist prices no longer crowded out
 

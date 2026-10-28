@@ -1048,6 +1048,8 @@ class IbBroker:
 
     def _drop_pnl_single(self, symbol: str) -> None:
         self.book.day_pnl.pop(symbol, None)
+        self.book.realized_pnl.pop(symbol, None)
+        self.book.unrealized_pnl.pop(symbol, None)
         held = self._pnl_single.pop(symbol, None)
         if held is None or self.ib is None:
             return
@@ -1068,6 +1070,12 @@ class IbBroker:
             self.book.day_pnl.pop(symbol, None)
         else:
             self.book.day_pnl[symbol] = daily
+        for field_name, store in (("realizedPnL", self.book.realized_pnl), ("unrealizedPnL", self.book.unrealized_pnl)):
+            amount = _num(getattr(value, field_name, None))
+            if amount is None:
+                store.pop(symbol, None)
+            else:
+                store[symbol] = amount
         self.on_change()
 
     def _take_trade(self, trade) -> None:
@@ -1473,6 +1481,8 @@ class IbBroker:
             # The streams died with the link. The next sync asks for them again.
             self._pnl_single.clear()
             self.book.day_pnl.clear()
+            self.book.realized_pnl.clear()
+            self.book.unrealized_pnl.clear()
             self.on_change()
         except Exception:
             log.exception("cleanup after the Gateway drop failed")

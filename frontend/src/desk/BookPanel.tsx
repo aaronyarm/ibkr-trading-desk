@@ -172,6 +172,8 @@ function Positions(props: { rows: Position[]; active: string; open: Map<string, 
       open: (row) => row.openPnl,
       dayPnl: (row) => row.dayPnl,
       r: (row) => row.openR,
+      realized: (row) => row.realizedPnl,
+      unrealized: (row) => row.unrealizedPnl,
       acct: (row) => row.pctAccount,
       size: (row) => row.pctAccount,
       stop: (row) => row.stop,
@@ -196,6 +198,8 @@ function Positions(props: { rows: Position[]; active: string; open: Map<string, 
               {th("open", "Open")}
               {th("dayPnl", "Day P&L", "Today's P&L on the holding. Held overnight: from yesterday's close. Bought today: from the fill. Live figures come from IB")}
               {th("r", "R")}
+              {th("realized", "Realized", "Realized today on this symbol: partial sells, net of commission. From IB in live")}
+              {th("unrealized", "Unrealized", "Open P&L on the shares still held. From IB in live")}
               {th("acct", "Acct", "Share of the account")}
               {th("size", "Size", "Position value: shares × last. 100 shares at $1 is $100. In the holding's own currency")}
               {th("stop", "Stop")}
@@ -233,6 +237,8 @@ function Positions(props: { rows: Position[]; active: string; open: Map<string, 
                   {moneyIn(row.dayPnl, row.currency)}
                 </td>
                 <td className={tone(row.openR)}>{signed(row.openR)}</td>
+                <td className={row.realizedPnl ? tone(row.realizedPnl) : "faint"}>{row.realizedPnl ? moneyIn(row.realizedPnl, row.currency) : "—"}</td>
+                <td className={row.unrealizedPnl == null ? "" : tone(row.unrealizedPnl)}>{moneyIn(row.unrealizedPnl, row.currency)}</td>
                 <td>{num(row.pctAccount, 0, "%")}</td>
                 <td>{moneyIn(row.qty * row.last, row.currency)}</td>
                 <td className={row.stop == null && !row.core ? "down" : row.stop == null ? "faint" : ""}>

@@ -501,3 +501,43 @@ def test_core_holdings_leave_trade_risk_and_stop_warnings():
 
     assert desk.store.get_setting("core_symbols") == "[]"
     assert _load_core('["ko", 3, ""]') == {"KO"} and _load_core("not json") == set()
+
+
+def test_positions_split_realized_and_unrealized_per_symbol():
+    """Each row carries today's realized and the open P&L: IB's per-position figures in live, worked out otherwise."""
+    from types import SimpleNamespace
+
+    from app.book import Fill, Quote, public_state
+    from app.ib.client import IbBroker
+    from app.store import Store
+
+    broker = IbBroker(Store(), lambda: None)
+    broker.ib = SimpleNamespace(
+        reqPnLSingle=lambda account, model, con_id: object(),
+        cancelPnLSingle=lambda account, model, con_id: None,
+    )
+    broker.book.account_id = "U1"
+    contract = SimpleNamespace(symbol="LMT", secType="STK", conId=77, currency="USD")
+    broker._take_position(SimpleNamespace(contract=contract, account="U1", position=6, avgCost=550.0))
+    broker.book.quotes["LMT"] = Quote(580, 580.1, 580, 551.5, 582, 577, 1000)
+
+    # No IB figures yet: realized from today's closing fills, unrealized from last and cost.
+    broker.book.fills = [
+        Fill("10:00:00", "LMT", "SELL", 6, 575.0, pnl=149.0),
+        Fill("09:31:00", "LMT", "BUY", 12, 550.0),
+        Fill("09:40:00", "NVDA", "SELL", 5, 190.0, pnl=-20.0),
+    ]
+    row = public_state(broker.book, "live", True, "")["positions"][0]
+    assert row["realizedPnl"] == 149.0
+    assert row["unrealizedPnl"] == round((580 - 550) * 6, 2)
+
+    # IB's figures win; IB's unset double drops back to the desk's own.
+    broker._on_pnl_single(SimpleNamespace(account="U1", conId=77, dailyPnL=300.0, realizedPnL=147.5, unrealizedPnL=179.0))
+    row = public_state(broker.book, "live", True, "")["positions"][0]
+    assert row["realizedPnl"] == 147.5 and row["unrealizedPnl"] == 179.0
+    broker._on_pnl_single(SimpleNamespace(account="U1", conId=77, dailyPnL=300.0, realizedPnL=1.7976931348623157e308, unrealizedPnL=179.0))
+    assert public_state(broker.book, "live", True, "")["positions"][0]["realizedPnl"] == 149.0
+
+    # Closed: both figures are dropped with the stream.
+    broker._take_position(SimpleNamespace(contract=contract, account="U1", position=0, avgCost=0.0))
+    assert "LMT" not in broker.book.realized_pnl and "LMT" not in broker.book.unrealized_pnl

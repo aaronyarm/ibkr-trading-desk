@@ -144,6 +144,10 @@ class Book:
     unreal_override: float | None = None
     # Today's P&L per held symbol, from IB's per-position P&L stream. Missing = the desk estimates it.
     day_pnl: dict[str, float] = field(default_factory=dict)
+    # Today's realized and the unrealized P&L per held symbol, from the same IB stream. Missing = the
+    # desk works them out: realized from today's closing fills, unrealized from last and average cost.
+    realized_pnl: dict[str, float] = field(default_factory=dict)
+    unrealized_pnl: dict[str, float] = field(default_factory=dict)
     # Dollars per unit of each other currency, from IB's ExchangeRate account values. A holding in GBP
     # is priced in pounds; R, account share and totals need dollars. Missing = treated as 1.
     fx: dict[str, float] = field(default_factory=dict)
@@ -1004,6 +1008,10 @@ def _position_dict(book: Book, position: Position, last: float, stop: Order | No
     day = book.day_pnl.get(position.symbol)
     if day is None:
         day = _day_estimate(book, position, last)
+    realized = book.realized_pnl.get(position.symbol)
+    if realized is None:
+        realized = sum(fill.pnl or 0.0 for fill in book.fills if fill.symbol == position.symbol)
+    unrealized = book.unrealized_pnl.get(position.symbol, pnl)
     return {
         "symbol": position.symbol,
         "currency": position.currency,
@@ -1023,6 +1031,9 @@ def _position_dict(book: Book, position: Position, last: float, stop: Order | No
         "riskPct": None if risk is None else round(risk / net * 100, 2),
         "openR": round(usd(pnl) / book.r_dollars, 2) if book.r_dollars else 0,
         "dayPnl": None if day is None else round(day, 2),
+        # Today's realized P&L on this symbol (partial sells), and what is still open on the shares held.
+        "realizedPnl": round(realized, 2),
+        "unrealizedPnl": round(unrealized, 2),
         "dayR": None if day is None or not book.r_dollars else round(usd(day) / book.r_dollars, 2),
         "riskR": None if risk is None or not book.r_dollars else round(risk / book.r_dollars, 2),
         # Stop at or over cost: the trade can no longer lose. lockedR is what the stop guarantees.
