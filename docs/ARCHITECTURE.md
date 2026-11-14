@@ -34,6 +34,7 @@ One Python process (the desk) owns the IB connection, the order path, alerts, tr
 | `health.py` | Watchdog: `assess` (IB answering, book synced, RTH quote age), `entry_check` (data type, quote age 4:00–20:00), session helpers |
 | `alerts.py` | Telegram queue (off the order path), categories, cooldowns, `LIVE ·` tag |
 | `price_alerts.py` | Alert storage and evaluation (levels, ORH, % change, RVOL, time), repeat, actions |
+| `armed.py` | Armed opening-range entries: storage, which session an arm is for, range levels from 1-min bars |
 | `macros.py` | Custom buttons: step validation and descriptions |
 | `trail.py` | Trailing stop levels (chandelier, ATR, moving average) |
 | `bars.py` | Bar sizes, IB history parameters, daily stats (ADR, ATR, EMAs, 52-week high, breakout age), opening range, pre-market range, demo price paths |
@@ -140,6 +141,7 @@ SQLite in WAL mode with `synchronous=normal`, at `backend/data/desk.sqlite`.
 | `test_guard_audit.py` | Kill switch, audit log |
 | `test_drag_stop.py`, `test_stop_session.py` | Stop drags, stop trigger hours |
 | `test_price_alerts.py`, `test_macros.py` | Alerts and custom buttons |
+| `test_armed.py` | Armed opening-range entries: arming, sending, skips, cancels, restarts |
 | `test_calendar.py`, `test_context.py`, `test_news.py`, `test_ops.py` | Calendar, daily context, news, server ops |
 
 ## Page performance

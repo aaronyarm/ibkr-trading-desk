@@ -258,8 +258,12 @@ def _sell_stop(book: Book, order: Order, symbol: str) -> bool:
     )
 
 
-def make_view(book: Book) -> View:
-    quote = book.quotes.get(book.symbol)
+def make_view(book: Book, symbol: str | None = None) -> View:
+    """What an order for `symbol` is planned from. The desk's symbol unless another is named
+    (an armed entry fires for its own symbol without moving the desk)."""
+    own = symbol is None or symbol == book.symbol
+    symbol = symbol or book.symbol
+    quote = book.quotes.get(symbol)
     if quote is None or quote.last <= 0:
         raise DeskError("No quote yet")
     apply_risk(book)
@@ -267,10 +271,10 @@ def make_view(book: Book) -> View:
         if book.capital_from_cash:
             raise DeskError("Trading capital follows cash, and there is no free cash")
         raise DeskError("Set a trading capital and risk % in Settings")
-    position = book.positions.get(book.symbol)
-    stats = book.stats.get(book.symbol)
+    position = book.positions.get(symbol)
+    stats = book.stats.get(symbol)
     return View(
-        symbol=book.symbol,
+        symbol=symbol,
         qty=position.qty if position else 0,
         avg=position.avg if position else 0,
         bid=quote.bid,
@@ -284,11 +288,12 @@ def make_view(book: Book) -> View:
         max_notional=book.max_notional,
         r_dollars=book.r_dollars,
         max_position_pct=book.max_position_pct,
-        low3=_three_day_low(book, quote),
+        low3=_three_day_low(book, quote, symbol),
         orh_stop=book.orh_stop,
         stop_pct=book.stop_pct,
-        or_high_1=book.or_high.get(1),
-        or_high_5=book.or_high.get(5),
+        # The stored opening range belongs to the desk's symbol only.
+        or_high_1=book.or_high.get(1) if own else None,
+        or_high_5=book.or_high.get(5) if own else None,
         ema10=stats.ema10 if stats else None,
         ema20=stats.ema20 if stats else None,
     )
@@ -878,9 +883,9 @@ def public_state(book: Book, mode: str, ready: bool, message: str) -> dict:
     }
 
 
-def _three_day_low(book: Book, quote: Quote | None) -> float | None:
+def _three_day_low(book: Book, quote: Quote | None, symbol: str | None = None) -> float | None:
     """Lowest low of the last three sessions. Today's live low counts as one of them."""
-    daily = book.daily.get(book.symbol) or []
+    daily = book.daily.get(symbol or book.symbol) or []
     if not daily:
         return None
     lows = [bar.low for bar in daily[-3:] if bar.low > 0]

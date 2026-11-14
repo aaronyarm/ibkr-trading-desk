@@ -201,6 +201,19 @@ All entries are long only. Each one is sized from your risk unless it says other
 - **Partial fill**: if an entry ends part-filled, its attached stop is cut by the shares that never came.
 - Before sending: size caps, the kill switch, quote health, and (live) the confirm and the live cap. See [ORDER_SAFETY.md](ORDER_SAFETY.md).
 
+### Armed opening-range entries
+
+An ORH entry needs the opening range, so by hand it can only be sent after 9:31 or 9:35, one symbol at a time. An **armed** entry is the same order, asked for ahead of time.
+
+- **Arm it**: Entry › Breakout over the 1-min or 5-min opening range. Until the range is set the button reads **Arm SYMBOL · 5 min · 1R**. Arm any time before the range ends (evening, premarket, the first minutes of the session), or after the close for the next session. Between the end of today's range and the close, arming is refused: the ordinary ORH buy does the job. Up to 10 a day, one per symbol and range.
+- **What goes out**: 2 seconds after the range ends the desk reads that session's regular-hours 1-minute bars and sends the usual ORH order for the entry's symbol: buy stop-limit one cent over the range high, limit 0.5% higher (at least 5 cents), regular hours only, with its attached GTC stop. The desk stays on the symbol you are looking at.
+- **Stop**: the saved ORH stop, read from the range. Low of day = the range low, midpoint = the middle of the range, each one cent under; 3-day low and % under the trigger as usual. Fixed when the order goes out. Shares are 1R or ½R over trigger minus stop, under the position cap.
+- **Skipped** when the stop would be further under the trigger than *Widest stop* (default 5%), when price is already over the high or under the stop, when the symbol already has a buy stop-limit working, or when you already hold the symbol (armed entries open new positions; add with Buy ORH). You are told why.
+- **Cancelled** when the range low breaks before the high (default on), or when still unfilled at the cancel time (default 10:30 New York). Both in Settings.
+- **Missed** when the range could not be read within 2 minutes, or the desk was not connected in that mode at the time. A late order is never sent.
+- **Live**: arming is your confirm, so it takes a second press, and the order then goes out with no confirm card. Every other check (kill switch, quote health, live caps) runs when it is sent.
+- **Armed entries list** under the button: status, the trigger, limit and stop once sent, ✕ to cancel (a working order is pulled too), "clear finished". Telegram (Price alerts) and the Log report each outcome.
+
 ---
 
 ## Stops
@@ -416,6 +429,9 @@ Every request, refusal, send, IB status change, fill, rejection, realized P&L, t
 | Risk % | 0.25 live | Per mode. 1R = capital × % |
 | Max position % | 25 | Per mode. 100 = no cap |
 | ORH stop | Low of day | Low of day, midpoint, 3-day low or % of price |
+| Armed: widest stop | 5% | An armed entry is skipped when its stop is further under the trigger. 0 = no limit |
+| Armed: cancel if unfilled at | 10:30 | New York time. Empty = never |
+| Armed: cancel when the range low breaks first | On | Checked once a second on the last price |
 | Max shares | 10,000 paper / 2,000 live | Per buy order, per mode |
 | Max order value | $50,000 paper / $5,000 live | Per buy order, per mode |
 | Max quote age | 15 s | Older quotes block entries, 4:00–20:00 |

@@ -426,6 +426,28 @@ class IbBroker:
                 found[minutes] = high
         return found
 
+    async def session_minute_bars(self, symbol: str) -> list[Bar]:
+        """Today's regular-session 1-minute bars for any symbol (for armed opening-range entries).
+
+        Raises DeskError when IB does not answer, so the caller can tell "no answer" from "no trades".
+        """
+        try:
+            contract = await self._contract(symbol)
+            rows = await self.ib.reqHistoricalDataAsync(
+                contract,
+                endDateTime="",
+                durationStr="1 D",
+                barSizeSetting="1 min",
+                whatToShow="TRADES",
+                useRTH=True,
+                formatDate=2,
+                keepUpToDate=False,
+                timeout=HISTORY_TIMEOUT,
+            )
+        except Exception as exc:
+            raise DeskError(f"Opening range did not load. {exc}") from exc
+        return [_ib_bar(bar) for bar in rows]
+
     async def ensure_premarket(self, symbol: str) -> None:
         """Today's premarket high and low (4:00-9:30 New York) for one symbol."""
         today = ny_today()

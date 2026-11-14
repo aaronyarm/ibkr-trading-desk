@@ -43,9 +43,20 @@ key press / button / alert / custom button
 | IB health | Three missed heartbeats, or the book not synced → no buys | `desk._enforce_health`, `health.assess` |
 | Live data | Delayed (3) or frozen (2, 4) market data for that symbol → no buys, at any hour | `health.entry_check` |
 | Fresh quote | 4:00–20:00 New York: no quote, or older than Max quote age → no buys | `health.entry_check` |
-| Live confirm | On live, a buy must come from the red confirm card (or an alert's OK) | `desk._enforce_live` |
+| Live confirm | On live, a buy must come from the red confirm card (or an alert's OK). An armed entry is confirmed when it is armed: the arm needs a second press and the server refuses a live arm without it | `desk._enforce_live`, `desk._arm_control` |
 | Live cap | On live, shares and dollars must fit the live caps | `desk._enforce_live` |
 | Double press | The same buy (symbol, size, type) within the double-press window → refused | `desk._enforce_repeat` |
+
+## Armed opening-range entries
+
+An armed entry is sent by the desk, not by a key press, so these rules are its own:
+
+- **Same path, same checks**: it goes through `desk.submit` like any order: kill switch, IB health, a live and fresh quote for its symbol, live caps, double press, the order lock.
+- **Confirmed in advance on live**, and only there: an entry armed on paper never goes out on live.
+- **Never late**: read 2 s after the range ends, retried every 16 s (IB pacing) up to 3 times, dropped 2 minutes after the range. Not connected in that mode at the time = a miss.
+- **Never twice**: the entry is marked `sending` in the database before the order goes out; one found in that state after a restart becomes `check` and is not sent again. A symbol with a buy stop-limit already working is skipped.
+- **Stop fixed at send**: the share count is set then, so the stop does not follow a later low.
+- **Only the desk's own plan**: the plan rides the order message as a Python object; a message from the socket is JSON and can never carry one.
 
 ## Rules for stops
 

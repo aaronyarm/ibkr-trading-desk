@@ -10,6 +10,7 @@ import re
 import time
 from collections import OrderedDict
 
+from dataclasses import replace
 from datetime import datetime
 
 from app.bars import NY, RANGE_DAYS, STEP_SECONDS
@@ -36,6 +37,7 @@ from app.errors import DeskError, GatewayUnreachable
 from app import gateway
 from app.hotkeys import Intent, Modify, Plan, build_manual, build_plan, fraction_qty, round_px
 from app.ib.session import assert_local
+from app import armed
 from app import ep_feed
 from app.fundamentals import Fundamentals
 from app import calendar as market_calendar
@@ -68,7 +70,7 @@ LOCK_DAY_KEY = "kill_switch_day"
 BROKER_MODES = frozenset({"paper", "live"})
 # Desk-wide number settings and their defaults. stale_seconds: an entry needs a quote this
 # fresh (4:00-20:00). repeat_seconds: an identical buy this soon is a double press (0 = off).
-DESK_NUMBERS = {"stale_seconds": "15", "repeat_seconds": "2"}
+DESK_NUMBERS = {"stale_seconds": "15", "repeat_seconds": "2", **armed.SETTINGS}
 TELEGRAM_OFF_KEY = "telegram_off"
 # Long-term holdings the trader marked "core": no stop warnings, and kept out of trade risk and exposure.
 CORE_KEY = "core_symbols"
@@ -89,6 +91,9 @@ SETTING_FIELDS = {
     "maxLosers": ("max_losers", lambda value: 0 <= value <= 100),
     "staleSeconds": ("stale_seconds", lambda value: 1 <= value <= 300),
     "repeatSeconds": ("repeat_seconds", lambda value: 0 <= value <= 30),
+    "armMaxStopPct": ("arm_max_stop_pct", lambda value: 0 <= value <= 50),
+    "armCancelAt": ("arm_cancel_at", lambda value: 0 <= value < 24 * 60),
+    "armCancelOnLow": ("arm_cancel_on_low", lambda value: value in (0, 1)),
 }
 
 
@@ -130,6 +135,10 @@ class Desk:
         self.fake.events = self._broker_event
         self.fundamentals = Fundamentals(self.store.conn, self.fake.book.fundamentals)
         self.price_alerts = PriceAlerts(self.store.conn)
+        # Opening-range entries asked for before the range exists, and the highest and lowest last
+        # price the desk itself saw inside each one's range: {entry id: [high, low]}.
+        self.armed = armed.Armed(self.store.conn)
+        self._arm_seen: dict[int, list[float]] = {}
         # Opening range highs per symbol for today's ORH alerts: {symbol: {1: high, 5: high}}.
         self._or_alert: dict[str, dict[int, float]] = {}
         self._or_alert_day = ""
@@ -180,6 +189,10 @@ class Desk:
         payload["settings"]["hotkeys"] = self.hotkeys
         payload["settings"]["staleSeconds"] = self._setting_number("stale_seconds")
         payload["settings"]["repeatSeconds"] = self._setting_number("repeat_seconds")
+        payload["settings"]["armMaxStopPct"] = self._setting_number("arm_max_stop_pct")
+        payload["settings"]["armCancelAt"] = self._setting_number("arm_cancel_at")
+        payload["settings"]["armCancelOnLow"] = self._setting_number("arm_cancel_on_low")
+        payload["armed"] = self.armed.view(self.mode)
         payload["drawings"] = self.drawings.get(payload["symbol"], [])
         payload["trails"] = self._trail_view(self._active().book)
         payload["guard"] = self.guard()
@@ -188,7 +201,7 @@ class Desk:
         return payload
 
     async def submit(self, msg: dict) -> dict:
-        symbol = self._active().book.symbol
+        symbol = _plan_symbol(msg) or self._active().book.symbol
         self.audit.log("request", self.mode, symbol, str(msg.get("id", "")), _describe_request(msg), request=_clean(msg))
         try:
             return await self._submit(msg)
@@ -228,7 +241,9 @@ class Desk:
                 if msg.get("action") == "panic" and msg.get("confirmed") is not True:
                     # Close all sells every position at market. Only the page's typed confirm may send it.
                     raise DeskError("Close all needs its confirm: type Close all in the box.")
-                plan = self._plan(broker.book, msg)
+                # An armed entry brings its plan, built for its own symbol. Only the desk can put a
+                # Plan object in a message: one that came over the socket is JSON and never holds one.
+                plan = msg["_plan"] if isinstance(msg.get("_plan"), Plan) else self._plan(broker.book, msg)
                 fit_sells(broker.book, plan)
                 self._enforce_guard(plan)
                 self._enforce_health(plan)
@@ -239,8 +254,9 @@ class Desk:
                     outbound = plan
                 else:
                     # Demo fills happen inside apply, so the send is logged first.
-                    self.audit.log("sent", self.mode, broker.book.symbol, str(msg.get("id", "")), "; ".join(lines), lines=lines)
-                    self._forget_marks(broker.book.symbol)
+                    sent_symbol = _plan_symbol(msg) or broker.book.symbol
+                    self.audit.log("sent", self.mode, sent_symbol, str(msg.get("id", "")), "; ".join(lines), lines=lines)
+                    self._forget_marks(sent_symbol)
                     broker.apply(plan, str(msg.get("id", "")))
             # Send before releasing the lock. A cancel confirm waits on IB, and the phone
             # and the PC must not size a second order off the same long during that wait.
@@ -257,11 +273,12 @@ class Desk:
                 elapsed = int((time.perf_counter() - started) * 1_000_000)
                 # Paper: logged only once IB took it, with the time from request to the socket write.
                 sent = [f"Cancel {outbound[1]}"] if isinstance(outbound, tuple) else describe_plan(ib.book, outbound)["lines"]
+                sent_symbol = _plan_symbol(msg) or ib.book.symbol
                 self.audit.log(
-                    "sent", self.mode, ib.book.symbol, str(msg.get("id", "")), "; ".join(sent),
+                    "sent", self.mode, sent_symbol, str(msg.get("id", "")), "; ".join(sent),
                     lines=sent, latency_us=elapsed, **_timing(msg, received_at),
                 )
-                self._forget_marks(ib.book.symbol)
+                self._forget_marks(sent_symbol)
             else:
                 elapsed = int((time.perf_counter() - started) * 1_000_000)
             if buy_key:
@@ -347,6 +364,9 @@ class Desk:
             return
         if kind == "macro":
             await self._macro_control(msg)
+            return
+        if kind == "arm":
+            await self._arm_control(msg)
             return
         if kind == "alertConfirm":
             await self.confirm_alert_action(int(_number(msg.get("alertId"), "Alert id looks wrong")), bool(msg.get("send")))
@@ -767,6 +787,10 @@ class Desk:
         payload["settings"]["hotkeys"] = self.hotkeys
         payload["settings"]["staleSeconds"] = self._setting_number("stale_seconds")
         payload["settings"]["repeatSeconds"] = self._setting_number("repeat_seconds")
+        payload["settings"]["armMaxStopPct"] = self._setting_number("arm_max_stop_pct")
+        payload["settings"]["armCancelAt"] = self._setting_number("arm_cancel_at")
+        payload["settings"]["armCancelOnLow"] = self._setting_number("arm_cancel_on_low")
+        payload["armed"] = self.armed.view(self.mode)
         payload["drawings"] = self.drawings.get(payload["symbol"], [])
         payload.pop("panes", None)
         payload["bars"] = last_bars(book)
@@ -1350,7 +1374,7 @@ class Desk:
 
     async def _sync_alert_quotes(self) -> None:
         """Alert symbols need live quotes even when they are in no list."""
-        wanted = self.price_alerts.symbols()
+        wanted = list(dict.fromkeys(self.price_alerts.symbols() + self.armed.symbols()))
         if wanted == self._alert_symbols:
             return
         self._alert_symbols = wanted
@@ -1417,6 +1441,235 @@ class Desk:
         if fired:
             self._on_ib()
         return fired
+
+    # ── Armed opening-range entries ─────────────────────────────────────────
+
+    async def _arm_control(self, msg: dict) -> None:
+        op = msg.get("op")
+        if op == "add":
+            if self.mode not in BROKER_MODES or self.ib is None or not self.ib.ready:
+                raise DeskError("Connect to Paper or Live to arm an entry")
+            symbol = str(msg.get("symbol") or self._active().book.symbol).strip().upper()
+            if not SYMBOL.fullmatch(symbol):
+                raise DeskError("Symbol looks wrong")
+            confirmed = msg.get("confirmed") is True
+            if self.mode == "live" and not confirmed:
+                # Arming is the confirm: the order goes out by itself when the range is set.
+                raise DeskError("Live entries need a confirm. Arm it from the confirm card.")
+            minutes = _optional_int(msg.get("minutes")) or 0
+            size = str(msg.get("size") or "100")
+            if minutes not in armed.RANGES:
+                raise DeskError("Arm the 1 or the 5 minute range")
+            self._armed_flat(symbol)
+            day = armed.day_for(datetime.now(NY), minutes)
+            if day == datetime.now(NY).date() and self.guard()["locked"]:
+                raise DeskError(f"Entries are locked for today. {self.guard()['reason']}.")
+            entry = self.armed.add(self.mode, symbol, minutes, size, day, confirmed)
+            text = f"Armed: {armed.describe(entry)}"
+            self.audit.log("armed", self.mode, symbol, str(entry.id), text)
+        elif op == "cancel":
+            entry = self.armed.get(int(_number(msg.get("armId"), "Armed entry id looks wrong")))
+            await self._disarm(entry, "Cancelled by you")
+        elif op == "clear":
+            self.armed.clear_done(self.mode)
+        else:
+            raise DeskError("Unknown armed entry change")
+        await self._sync_alert_quotes()
+        await self.push_book()
+
+    def _armed_flat(self, symbol: str) -> None:
+        """An armed entry is for a new position. An add would also put a stop on the shares already held,
+        and nobody is watching when it goes out: adding stays a key press, with its preview."""
+        position = self._active().book.positions.get(symbol)
+        if position is not None and position.qty > 0:
+            raise DeskError(f"You already hold {symbol}. Armed entries open new positions; to add, use Buy ORH once the range is set.")
+
+    async def _disarm(self, entry: armed.Entry, why: str) -> None:
+        """Stop an armed entry. One already at IB has its unfilled order cancelled too."""
+        if entry.status not in armed.LIVE:
+            raise DeskError("That armed entry is already finished")
+        if entry.status == "working":
+            order = self._armed_order(entry)
+            if order is not None:
+                await self.submit({"type": "cancel", "id": f"arm{entry.id}-{time.time_ns()}", "orderId": order.id})
+        self._arm_seen.pop(entry.id, None)
+        self.armed.set(entry, "cancelled", why)
+        self.audit.log("armed", self.mode, entry.symbol, str(entry.id), f"{entry.symbol} armed entry: {why}")
+
+    def _armed_order(self, entry: armed.Entry):
+        """The entry's buy stop-limit, while it is still working at IB."""
+        if entry.trigger is None:
+            return None
+        for order in self._active().book.orders:
+            if (
+                order.symbol == entry.symbol and order.side == "BUY" and order.order_type == "STP LMT"
+                and order.status in WORKING and order.stop_price is not None and abs(order.stop_price - entry.trigger) < 0.005
+            ):
+                return order
+        return None
+
+    async def run_armed(self) -> None:
+        """Once a second: send armed entries whose range is set, and look after the ones already working."""
+        await asyncio.sleep(3)
+        tick = 0
+        while True:
+            await asyncio.sleep(1)
+            tick += 1
+            try:
+                if tick % 3600 == 1:
+                    self.armed.prune(datetime.now(NY).date())
+                await self.armed_once()
+            except Exception:
+                log.exception("armed pass failed")
+
+    async def armed_once(self, now: datetime | None = None) -> None:
+        now = (now or datetime.now(NY)).astimezone(NY)
+        today = now.date()
+        connected = self.mode in BROKER_MODES and self.ib is not None and self.ib.ready
+        changed = False
+        for entry in list(self.armed.items.values()):
+            if entry.status not in armed.LIVE or entry.status == "sending":
+                continue
+            if entry.session < today:
+                gone = "The desk was not connected in that mode when the range was set" if entry.status == "armed" else "The session is over"
+                self._finish_armed(entry, "missed" if entry.status == "armed" else "ended", gone)
+                changed = True
+                continue
+            if entry.session != today or entry.mode != self.mode or not connected:
+                # Another day, another mode, or no link: wait. A range that passes meanwhile is a miss.
+                if entry.status == "armed" and entry.session == today and now > armed.range_end(today, entry.minutes) + _seconds(armed.LATE_SECONDS):
+                    self._finish_armed(entry, "missed", "The desk was not connected in that mode when the range was set")
+                    changed = True
+                continue
+            try:
+                if entry.status == "armed":
+                    changed = await self._armed_waiting(entry, now) or changed
+                elif entry.status == "working":
+                    changed = await self._armed_working(entry, now) or changed
+            except Exception as exc:
+                # One entry's trouble must not hold up the others waiting on the same second.
+                log.exception("armed entry %s failed", entry.symbol)
+                self._finish_armed(entry, "failed", f"Stopped by an error: {exc}. Check the Orders tab")
+                changed = True
+        if changed:
+            await self._sync_alert_quotes()
+            self._on_ib()
+
+    async def _armed_waiting(self, entry: armed.Entry, now: datetime) -> bool:
+        end = armed.range_end(entry.session, entry.minutes)
+        start = end - _seconds(entry.minutes * 60)
+        quote = self._active().book.quotes.get(entry.symbol)
+        last = quote.last if quote else 0
+        if start <= now < end:
+            # The desk's own look at the range, in case the bars are a trade short when they are read.
+            if last > 0:
+                seen = self._arm_seen.setdefault(entry.id, [last, last])
+                seen[0], seen[1] = max(seen[0], last), min(seen[1], last)
+            return False
+        if now < end + _seconds(armed.SETTLE_SECONDS):
+            return False
+        if now > end + _seconds(armed.LATE_SECONDS):
+            self._finish_armed(entry, "missed", f"Not sent: the {entry.minutes} min range could not be read in time")
+            return True
+        if time.time() < entry.next_try:
+            return False
+        entry.tries += 1
+        entry.next_try = time.time() + armed.RETRY_SECONDS
+        try:
+            bars = await self.ib.session_minute_bars(entry.symbol)
+        except DeskError as exc:
+            log.warning("armed %s: %s", entry.symbol, exc.message)
+            bars = []
+        levels = armed.range_levels(bars, entry.minutes, entry.session)
+        if levels is None:
+            if entry.tries >= armed.TRIES:
+                self._finish_armed(entry, "failed", f"Not sent: no bars for the {entry.minutes} min opening range (no trades, a halt, or IB did not answer)")
+                return True
+            self.armed.set(entry, "armed", f"Reading the {entry.minutes} min range (try {entry.tries + 1} of {armed.TRIES})")
+            return True
+        high, low = levels
+        seen = self._arm_seen.pop(entry.id, None)
+        if seen:
+            high, low = max(high, seen[0]), min(low, seen[1])
+        await self._send_armed(entry, high, low)
+        return True
+
+    async def _send_armed(self, entry: armed.Entry, high: float, low: float) -> None:
+        """Build the usual ORH order for the entry's symbol from the range and send it down the normal path."""
+        ref = f"arm{entry.id}-{time.time_ns()}"
+        try:
+            if self._armed_order(entry) is not None or any(
+                o.symbol == entry.symbol and o.side == "BUY" and o.order_type == "STP LMT" and o.status in WORKING
+                for o in self._active().book.orders
+            ):
+                raise DeskError(f"{entry.symbol} already has a buy stop-limit working")
+            self._armed_flat(entry.symbol)
+            # The range's own high and low stand in for the day's: low of day and half range are
+            # regular-hours levels, and at this moment the range is the whole regular session.
+            view = replace(make_view(self._active().book, entry.symbol), high=high, low=low, or_high_1=high, or_high_5=high)
+            plan = build_plan(view, entry.action, None, None)
+            buy = next(intent for intent in plan.intents if intent.side == "BUY")
+            stop = next(intent for intent in plan.intents if intent.side == "SELL" and intent.attach)
+            width = (buy.stop_price - stop.stop_price) / buy.stop_price * 100
+            limit = self._setting_number("arm_max_stop_pct")
+            if limit and width > limit:
+                raise DeskError(f"The stop would be {width:.1f}% under the trigger, over your {limit:g}% limit")
+        except DeskError as exc:
+            self._finish_armed(entry, "skipped", f"Not sent: {exc.message}", range_high=high, range_low=low)
+            return
+        self.armed.set(entry, "sending", "Sending", range_high=high, range_low=low, trigger=buy.stop_price, stop=stop.stop_price)
+        order = {"type": "order", "id": ref, "action": f"armed_{entry.action}", "_plan": plan}
+        if entry.confirmed:
+            order["confirmed"] = True
+        try:
+            await self.submit(order)
+        except DeskError as exc:
+            self._finish_armed(entry, "refused", f"Refused: {exc.message}")
+            return
+        text = f"{buy.qty} sh, trigger {buy.stop_price:g}, limit {buy.limit_price:g}, stop {stop.stop_price:g}"
+        self.armed.set(entry, "working", text)
+        self._tell_armed(entry, f"Armed entry sent: {armed.describe(entry)}. {text}.")
+
+    async def _armed_working(self, entry: armed.Entry, now: datetime) -> bool:
+        order = self._armed_order(entry)
+        book = self._active().book
+        if order is None:
+            if time.time() - entry.updated < armed.BOOK_GRACE_SECONDS:
+                return False
+            position = book.positions.get(entry.symbol)
+            if position is not None and position.qty > 0:
+                self._finish_armed(entry, "filled", f"Filled. Stop {entry.stop:g}", quiet=True)
+            else:
+                self._finish_armed(entry, "ended", "The order is no longer working (cancelled or rejected)", quiet=True)
+            return True
+        quote = book.quotes.get(entry.symbol)
+        last = quote.last if quote else 0
+        why = ""
+        if self._setting_number("arm_cancel_on_low") and entry.range_low and 0 < last < entry.range_low:
+            why = f"Cancelled: {entry.symbol} broke the range low {entry.range_low:g} before the high"
+        cancel_at = self._setting_number("arm_cancel_at")
+        if not why and cancel_at and now.hour * 60 + now.minute >= cancel_at:
+            why = f"Cancelled: still unfilled at {int(cancel_at) // 60}:{int(cancel_at) % 60:02d} New York"
+        if not why:
+            return False
+        try:
+            await self.submit({"type": "cancel", "id": f"arm{entry.id}-{time.time_ns()}", "orderId": order.id})
+        except DeskError as exc:
+            log.warning("armed %s cancel refused: %s", entry.symbol, exc.message)
+            return False
+        self._finish_armed(entry, "cancelled", why)
+        return True
+
+    def _finish_armed(self, entry: armed.Entry, status: str, text: str, quiet: bool = False, **values) -> None:
+        self._arm_seen.pop(entry.id, None)
+        self.armed.set(entry, status, text, **values)
+        if not quiet:
+            self._tell_armed(entry, f"{entry.symbol} armed {entry.minutes} min entry. {text}.", ok=status == "cancelled")
+
+    def _tell_armed(self, entry: armed.Entry, text: str, ok: bool = True) -> None:
+        self.audit.log("armed", entry.mode, entry.symbol, str(entry.id), text)
+        self.alerts.notify(text, category="prices")
+        self._spawn(self._send({"type": "ack", "id": "", "ok": ok, "message": text}))
 
     def _spawn(self, coro) -> None:
         try:
@@ -1736,6 +1989,20 @@ class Desk:
             self.sockets.discard(socket)
 
 
+def _plan_symbol(msg: dict) -> str:
+    """The symbol of a plan the desk built itself (an armed entry), else empty."""
+    plan = msg.get("_plan")
+    if isinstance(plan, Plan) and plan.intents:
+        return plan.intents[0].symbol
+    return ""
+
+
+def _seconds(value: float):
+    from datetime import timedelta
+
+    return timedelta(seconds=value)
+
+
 def _required(msg: dict, key: str) -> str:
     value = msg.get(key)
     if value is None or value == "":
@@ -1786,6 +2053,8 @@ def _clean(msg: dict) -> dict:
 
 def _describe_request(msg: dict) -> str:
     kind = msg.get("type")
+    if kind == "order" and isinstance(msg.get("_plan"), Plan):
+        return f"Armed entry {str(msg.get('action', '')).removeprefix('armed_')}"
     if kind == "order":
         return f"Key {msg.get('action')}"
     if kind == "manual":

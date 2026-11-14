@@ -1146,6 +1146,15 @@ export function Desk(props: { popout?: string }) {
               setEntry={setEntry}
               entryPreview={entryPreview}
               onEntry={() => act(entryAct)}
+              armedEntries={state.armed ?? []}
+              canArm={ready && (state.mode === "paper" || state.mode === "live")}
+              live={state.mode === "live"}
+              onArm={(minutes, size) =>
+                control({ type: "arm", op: "add", symbol: state.symbol, minutes, size, ...(state.mode === "live" ? { confirmed: true } : {}) })
+              }
+              onDisarm={(id) => control({ type: "arm", op: "cancel", armId: id })}
+              onArmClear={() => control({ type: "arm", op: "clear" })}
+              onSymbol={(symbol) => control({ type: "symbol", symbol })}
               shares={shares}
               price={price}
               side={side}

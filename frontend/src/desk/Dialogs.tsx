@@ -106,7 +106,7 @@ export function SettingsDialog(props: {
   const capPct = Number(draft.maxPositionPct);
   const capValue = Number.isFinite(capPct) ? (capital * capPct) / 100 : 0;
 
-  const field = (key: Exclude<keyof typeof draft, "confirmOrders" | "stopExt" | "capitalFromCash">, label: string, hint: string, disabled = false) => (
+  const field = (key: Exclude<keyof typeof draft, "confirmOrders" | "stopExt" | "capitalFromCash" | "armCancelOnLow">, label: string, hint: string, disabled = false) => (
     <label className="field">
       <span>{label}</span>
       <input
@@ -145,6 +145,9 @@ export function SettingsDialog(props: {
                 maxLosers: Number(draft.maxLosers),
                 staleSeconds: Number(draft.staleSeconds),
                 repeatSeconds: Number(draft.repeatSeconds),
+                armMaxStopPct: Number(draft.armMaxStopPct) || 0,
+                armCancelAt: clockMinutes(draft.armCancelAt),
+                armCancelOnLow: draft.armCancelOnLow ? 1 : 0,
                 confirmOrders: draft.confirmOrders,
                 stopExt: draft.stopExt,
               })
@@ -214,6 +217,28 @@ export function SettingsDialog(props: {
         </div>
       </div>
       <div className="dialog-section">
+        <span className="label">Armed opening-range entries</span>
+        <p className="quiet">
+          An armed entry is sent by the desk when the 1 or 5 minute range is set, with the stop read from that range. These apply to
+          armed entries only.
+        </p>
+        <div className="grid-2">
+          {field("armMaxStopPct", "Widest stop (%)", "Under the trigger. A wider range is skipped, and you are told. 0 = no limit")}
+          {field("armCancelAt", "Cancel if unfilled at", "New York time, like 10:30. Empty or 0 = never")}
+        </div>
+        <label className="toggle">
+          <input
+            type="checkbox"
+            checked={draft.armCancelOnLow}
+            onChange={(event) => setDraft((current) => ({ ...current, armCancelOnLow: event.target.checked }))}
+          />
+          <span>
+            Cancel when the range low breaks first
+            <small>The setup failed if price loses the range low before it breaks the high. Checked once a second on the last price.</small>
+          </span>
+        </label>
+      </div>
+      <div className="dialog-section">
         <span className="label">Kill switch</span>
         <p className="quiet">Once a limit is hit, new entries stay off until tomorrow (New York time). Exits and stops always work.</p>
         <div className="grid-2">
@@ -258,6 +283,24 @@ export function SettingsDialog(props: {
   );
 }
 
+/** "10:30" for 630 minutes after midnight; empty for 0 (never). */
+export function clockText(minutes: number): string {
+  if (!minutes || minutes <= 0) return "";
+  return `${Math.floor(minutes / 60)}:${String(Math.round(minutes) % 60).padStart(2, "0")}`;
+}
+
+/** Minutes after midnight from "10:30", "1030" or "10". Anything unreadable is 0 (never). */
+export function clockMinutes(text: string): number {
+  const clean = text.trim();
+  if (!clean) return 0;
+  const match = /^(\d{1,2})(?::?(\d{2}))?$/.exec(clean);
+  if (!match) return 0;
+  const hours = Number(match[1]);
+  const minutes = Number(match[2] ?? 0);
+  if (hours > 23 || minutes > 59) return 0;
+  return hours * 60 + minutes;
+}
+
 function toDraft(settings: Settings) {
   return {
     tradingCapital: String(settings.tradingCapital ?? 0),
@@ -270,6 +313,9 @@ function toDraft(settings: Settings) {
     maxLosers: String(settings.maxLosers ?? 0),
     staleSeconds: String(settings.staleSeconds ?? 15),
     repeatSeconds: String(settings.repeatSeconds ?? 2),
+    armMaxStopPct: String(settings.armMaxStopPct ?? 5),
+    armCancelAt: clockText(settings.armCancelAt ?? 630),
+    armCancelOnLow: (settings.armCancelOnLow ?? 1) !== 0,
     confirmOrders: settings.confirmOrders,
     stopExt: settings.stopExt ?? true,
   };

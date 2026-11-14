@@ -21,7 +21,7 @@ The order rules live on the server: every buy carries a protective stop, every s
 ## At a glance
 
 **Trading**
-- Entries: ORH 1/5 min breakout stop-limits, 1R and ½R buys with low-of-day, midpoint, 3-day-low or % of price stops, $10-risk buys, freeroll adds, market-on-open buys, open tests. Sized from 1R = capital × risk %, capped by position %, shares and dollars.
+- Entries: ORH 1/5 min breakout stop-limits (armed before the open, sent by the desk when the range is set), 1R and ½R buys with low-of-day, midpoint, 3-day-low or % of price stops, $10-risk buys, freeroll adds, market-on-open buys, open tests. Sized from 1R = capital × risk %, capped by position %, shares and dollars.
 - Stops: low of day, midpoint, 3-day low, breakeven, 10/20 EMA, drag on the chart; GTC, with a choice of trigger hours. Trailing stops: chandelier, ATR, moving average.
 - Exits: sell 33/50/70%, flatten, trim at a clicked price, cancel, cancel all except stops, Close all (typed confirm).
 - Custom buttons (step lists with hotkeys) and alerts that can act (with an ask-first card).

@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { FitList } from "./fit";
-import type { Daily, Position, Preview, Quote, TrailMode, TrailState, WorkingOrder } from "./types";
+import type { ArmedEntry, Daily, Position, Preview, Quote, TrailMode, TrailState, WorkingOrder } from "./types";
 import { money, num, orderPrice, pct, px, signed, tone } from "./format";
 
 export type TrailConfig = { mode: TrailMode | "off"; length: number; mult: number; maKind: "ema" | "sma" };
@@ -96,6 +96,14 @@ type Props = {
   setEntry: (entry: Entry) => void;
   entryPreview: Preview | null;
   onEntry: () => void;
+  // Opening-range entries armed before the range exists, for every symbol.
+  armedEntries: ArmedEntry[];
+  canArm: boolean;
+  live: boolean;
+  onArm: (minutes: 1 | 5, size: "100" | "50") => void;
+  onDisarm: (id: number) => void;
+  onArmClear: () => void;
+  onSymbol?: (symbol: string) => void;
   shares: string;
   price: string;
   side: "BUY" | "SELL";
@@ -293,6 +301,14 @@ export function TradePanel(props: Props) {
               disabledWhy={off ? "Orders are off until the book syncs" : props.locked}
               onEntry={props.onEntry}
               tradeRiskR={props.tradeRiskR}
+              armedEntries={props.armedEntries}
+              canArm={props.canArm}
+              live={props.live}
+              locked={props.locked}
+              onArm={props.onArm}
+              onDisarm={props.onDisarm}
+              onArmClear={props.onArmClear}
+              onSymbol={props.onSymbol}
             />
           ) : null}
 
@@ -440,9 +456,22 @@ function EntryPanel(props: {
   disabledWhy: string;
   onEntry: () => void;
   tradeRiskR: number | null;
+  armedEntries: ArmedEntry[];
+  canArm: boolean;
+  live: boolean;
+  locked: string;
+  onArm: (minutes: 1 | 5, size: "100" | "50") => void;
+  onDisarm: (id: number) => void;
+  onArmClear: () => void;
+  onSymbol?: (symbol: string) => void;
 }) {
   const { entry, setEntry } = props;
   const orh = entry.kind === "orh1" || entry.kind === "orh5";
+  const minutes: 1 | 5 = entry.kind === "orh1" ? 1 : 5;
+  // On live, arming is the confirm for an order that goes out by itself: it takes a second press.
+  const [armAsk, setArmAsk] = useState(false);
+  const arming = orh && (entry.kind === "orh1" ? props.openingRange.m1 : props.openingRange.m5) == null;
+  useEffect(() => setArmAsk(false), [props.symbol, entry.kind, entry.risk]);
   const moo = entry.kind === "moo";
   const risk = entry.risk;
   const basis = entryBasis(entry, props.orhStop);
@@ -538,8 +567,9 @@ function EntryPanel(props: {
               ]
             : [
                 <option key={item} value={item}>
-                  {BASIS_LABEL[item]}
-                  {props.stops[item] != null ? `  ·  ${px(props.stops[item])}` : ""}
+                  {/* Before the range exists, low of day and half range mean the range's own: no price yet. */}
+                  {arming && (item === "lod" || item === "mid") ? ARM_BASIS[item] : BASIS_LABEL[item]}
+                  {props.stops[item] != null && !(arming && (item === "lod" || item === "mid")) ? `  ·  ${px(props.stops[item])}` : ""}
                 </option>,
               ],
         )}
@@ -549,9 +579,20 @@ function EntryPanel(props: {
       <div className="order-preview" aria-live="polite">
         <div className="entry-head">
           <h3>Order preview</h3>
-          <span className="faint">{orh ? `Buy stop over ${px(orhLevel)}` : moo ? "Market-on-open" : "Buy limit at the ask"}</span>
+          <span className="faint">{arming ? "Sent when the range is set" : orh ? `Buy stop over ${px(orhLevel)}` : moo ? "Market-on-open" : "Buy limit at the ask"}</span>
         </div>
-        {failed ? (
+        {orh && orhLevel == null ? (
+          <div className="arm-note">
+            <p>
+              The {minutes} min range is not set yet. <b>Arm</b> this entry and the desk sends it the moment the range is complete: a buy
+              stop one cent over the range high, {ARM_STOP[basis]}, sized to {risk === "half" ? "½R" : "1R"}.
+            </p>
+            <p className="faint">
+              Shares are set then, from the real range. Skipped if the range is wider than your limit; cancelled if the range low breaks
+              first or it is still unfilled at your cancel time (Settings).
+            </p>
+          </div>
+        ) : failed ? (
           <p className="preview-error">{p.message}</p>
         ) : (
           <>
@@ -619,20 +660,52 @@ function EntryPanel(props: {
 
       {/* Pinned to the bottom of the panel, so the send button never scrolls out of reach. */}
       <div className="entry-actions">
-      <button
-        className="btn buy entry-go"
-        disabled={props.disabled || failed}
-        title={props.disabled ? props.disabledWhy : failed ? p.message : undefined}
-        onClick={props.onEntry}
-      >
-        <span>
-          Buy {p?.ok && p.shares != null ? p.shares.toLocaleString("en-US") : ""} {props.symbol}
-        </span>
-        {combo ? <kbd>{combo}</kbd> : null}
-      </button>
-      <p className="entry-note">
-        {props.confirmOrders ? "Shows a confirm first. Turn that off in Settings." : "Sends on click. Size and stop come from the desk, as previewed."}
-      </p>
+      {orh && orhLevel == null ? (
+        <>
+          <button
+            className={`btn entry-go ${armAsk ? "buy" : "arm"}`}
+            disabled={!props.canArm || Boolean(props.locked)}
+            title={!props.canArm ? "Connect to Paper or Live to arm an entry" : props.locked || undefined}
+            onClick={() => {
+              if (props.live && !armAsk) {
+                setArmAsk(true);
+                return;
+              }
+              setArmAsk(false);
+              props.onArm(minutes, risk === "half" ? "50" : "100");
+            }}
+          >
+            <span>
+              {armAsk ? "Confirm: arm" : "Arm"} {props.symbol} · {minutes} min · {risk === "half" ? "½R" : "1R"}
+            </span>
+          </button>
+          <p className="entry-note">
+            {props.live
+              ? armAsk
+                ? "Real money. Press again to arm: the order then goes out by itself, with no confirm card."
+                : "Live: arming is your confirm. The order goes out by itself when the range is set."
+              : "The order goes out by itself when the range is set."}
+          </p>
+        </>
+      ) : (
+        <>
+          <button
+            className="btn buy entry-go"
+            disabled={props.disabled || failed}
+            title={props.disabled ? props.disabledWhy : failed ? p.message : undefined}
+            onClick={props.onEntry}
+          >
+            <span>
+              Buy {p?.ok && p.shares != null ? p.shares.toLocaleString("en-US") : ""} {props.symbol}
+            </span>
+            {combo ? <kbd>{combo}</kbd> : null}
+          </button>
+          <p className="entry-note">
+            {props.confirmOrders ? "Shows a confirm first. Turn that off in Settings." : "Sends on click. Size and stop come from the desk, as previewed."}
+          </p>
+        </>
+      )}
+      <ArmedList items={props.armedEntries} onDisarm={props.onDisarm} onClear={props.onArmClear} onSymbol={props.onSymbol} />
       </div>
     </div>
   );
@@ -673,6 +746,76 @@ function PctField(props: { value: number; onCommit: (value: number) => void }) {
 }
 
 /** Stop distance from cost: "1.00%" at risk, "+0.50%" when the stop is over cost (locked in). */
+// How an armed entry's stop reads for each saved ORH stop choice: taken from the range, not from the day.
+const ARM_STOP: Record<StopBasis, string> = {
+  lod: "stop one cent under the range low",
+  mid: "stop one cent under the middle of the range",
+  l3: "stop one cent under the 3-day low",
+  pct: "stop your % under the trigger",
+};
+
+const ARM_BASIS: Record<"lod" | "mid", string> = { lod: "Range low − 1¢", mid: "Middle of the range − 1¢" };
+
+const ARM_TONE: Record<ArmedEntry["status"], string> = {
+  armed: "wait",
+  sending: "wait",
+  working: "on",
+  filled: "on",
+  cancelled: "off",
+  ended: "off",
+  skipped: "warn",
+  refused: "warn",
+  missed: "warn",
+  failed: "warn",
+  check: "warn",
+};
+
+function armDay(day: string): string {
+  const at = new Date(`${day}T12:00:00Z`);
+  return Number.isNaN(at.getTime()) ? day : at.toLocaleDateString("en-US", { timeZone: "UTC", weekday: "short", month: "short", day: "numeric" });
+}
+
+/** Every armed entry, on any symbol: what it is, where it stands, and a way to stop it. */
+function ArmedList(props: { items: ArmedEntry[]; onDisarm: (id: number) => void; onClear: () => void; onSymbol?: (symbol: string) => void }) {
+  if (!props.items.length) return null;
+  const done = props.items.some((item) => !item.live);
+  return (
+    <div className="armed-list" aria-label="Armed entries">
+      <div className="entry-head">
+        <h3>Armed entries</h3>
+        {done ? (
+          <button className="link" onClick={props.onClear}>
+            clear finished
+          </button>
+        ) : null}
+      </div>
+      <ul>
+        {props.items.map((item) => (
+          <li key={item.id} className={`armed-row ${ARM_TONE[item.status]}`} title={item.what}>
+            <button className="armed-sym" onClick={() => props.onSymbol?.(item.symbol)}>
+              {item.symbol}
+            </button>
+            <span className="armed-what num">
+              {item.minutes}m · {item.size === "50" ? "½R" : "1R"} · {armDay(item.day)}
+            </span>
+            {item.live ? (
+              <button className="armed-x" aria-label={`Cancel the armed ${item.symbol} entry`} title="Cancel this armed entry" onClick={() => props.onDisarm(item.id)}>
+                ✕
+              </button>
+            ) : (
+              <span />
+            )}
+            <span className="armed-status">
+              <b>{item.status}</b>
+              {item.text ? ` · ${item.text}` : ""}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 export function stopPctLabel(value: number | null | undefined): string {
   if (value == null) return "—";
   return value <= 0 ? `+${num(-value, 2, "%")}` : num(value, 2, "%");

@@ -6,6 +6,23 @@ Sections: **Added** (new features), **Changed** (behaviour changes), **Fixed** (
 
 ---
 
+## 2026-11-14 — Armed opening-range entries
+
+### Added
+- **Arm an ORH entry before the range exists.** Entry › Breakout over the 1-min or 5-min opening range now shows **Arm** until the range is set. When the first 1 or 5 minutes of the regular session are over, the desk reads the range from that session's 1-minute bars and sends the usual buy stop-limit one cent over the range high by itself, for the entry's own symbol, without moving the desk off the symbol on screen. Arm any time before the range ends, or after the close for the next session; several symbols can be armed at once (10 a day). `app/armed.py`, table `armed_entries`.
+- **Stop read from the range.** It follows the saved ORH stop: "low of day" is the range low, "half range" the middle of the range, each one cent under; 3-day low and % under the trigger work as before. The level is fixed when the order goes out. It does not depend on IB's day-low tick.
+- **Three rules, all in Settings › Armed opening-range entries:** a range wider than *Widest stop* (5% under the trigger) is skipped and you are told; a working entry is cancelled when the range low breaks before the high (checked once a second on the last price); an entry still unfilled at *Cancel if unfilled at* (10:30 New York) is cancelled.
+- **Armed entries list** in the Entry panel: every armed entry on any symbol with its status (armed, working, filled, cancelled, skipped, refused, missed, failed), the trigger, limit and stop once sent, and a cancel that also pulls a working order. Telegram (Price alerts) and the Log say when one is sent, skipped, refused, missed or cancelled.
+
+### Safety
+- **On live, arming is the confirm.** The order goes out with no confirm card, so the arm itself needs a second press on the page and the server refuses a live arm without it. An entry armed on paper never goes out on live.
+- **Every order check still runs when it is sent**: kill switch, IB health and a fresh live quote for that symbol, live size caps, double press, the order lock. A refusal is reported, never retried.
+- **Never late, never twice.** The range is read 2 seconds after it ends, retried at IB's pacing (16 s) up to 3 times, and given up 2 minutes after the range: a breakout that may already have happened is not chased. If the desk was not connected in that mode when the range was set, the entry is a miss. An entry caught mid-send by a restart is marked "check" and not sent again; a symbol that already has a buy stop-limit working is skipped.
+- **New positions only.** A symbol you already hold cannot be armed, and an armed entry is skipped if you bought the symbol meanwhile: an add also puts a stop on the shares held, and that stays a key press with its preview.
+- The desk can plan an order for a symbol other than the one on screen (`make_view(book, symbol)`); only a plan the desk built itself can ride an order message, never one from the socket.
+
+312 tests.
+
 ## 2026-10-28 — ADR in dollars
 
 ### Added
