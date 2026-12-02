@@ -90,7 +90,7 @@ def test_timeout_is_retried_then_shown_as_an_error(monkeypatch):
             return [_bar(11)], None
 
         broker._history = good
-        broker._pane_retry_at = 0
+        broker._pane_retry_at = float("-inf")
         broker._retry_failed_panes()
         await asyncio.wait(list(broker._pane_tasks.values()))
         assert pane.error == "" and pane.bars[0].close == 11
