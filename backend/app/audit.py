@@ -25,6 +25,7 @@ KINDS = {
     "status",
     "fill",
     "reject",
+    "short",
     "realized",
     "trail",
     "settings",

@@ -266,7 +266,7 @@ Per symbol, in the Trail tab:
 | Moving average | EMA or SMA of N days, with an optional ATR cushion |
 | VWAP | Today's VWAP (IB RT Volume) minus 1 cent, with an optional ATR cushion. Moves only from 9:30 New York to the close; outside those hours, or before IB sends a VWAP, the stop stays where it is |
 
-The trail checks every 10 seconds and only ever **raises** the stop, never through the last. If a trailed position has no stop, it places one. It raises **every** sell stop on the symbol, not only the largest. Trails are saved on the server.
+The trail checks every 10 seconds and only ever **raises** the stop, never through the last. If a trailed position has no stop, it places one. It raises **every** sell stop on the symbol, not only the largest. Trails are saved on the server, one set per mode: a trail set on paper never runs on live.
 
 ---
 
@@ -334,7 +334,7 @@ Set from the Alerts tab or the chart bell. Checked once a second on the server a
 | Time | A New York time of day, on NYSE trading days |
 
 - **Repeat**: re-arms once its condition clears (a time alert fires once a day).
-- **Actions**: an alert can buy (ORH 1/5 at 1R or ½R, 1R or ½R with a low-of-day, midpoint or 3-day-low stop), run a custom button, cancel unfilled entries, or send a position check. Trading actions **ask first** by default: a card with Send / Drop waits 2 minutes, and Telegram says so. On live, an entry from an alert always needs that OK.
+- **Actions**: an alert can buy (ORH 1/5 at 1R or ½R, 1R or ½R with a low-of-day, midpoint or 3-day-low stop), run a custom button, cancel unfilled entries, or send a position check. Trading actions **ask first** by default: a card with Send / Drop waits 2 minutes, and Telegram says so. On live, an entry from an alert always needs that OK. An action runs only in the mode the alert was set in.
 - **Presets**: cancel unfilled entries at 10:30; position check at 15:45.
 - EP gappers can get a 5 min ORH alert automatically (Alerts tab toggle).
 - A chime plays on the page when an alert fires (Sound toggle).
@@ -398,7 +398,7 @@ When `DESK_EP_URL` points at the EP Desk scanner on the same server, names the s
 
 | Switch | Effect | Exits |
 |---|---|---|
-| **Daily loss limit** (Settings: max loss in R, max losing trades; 0 = off) | Once hit, anything that buys is refused until the next New York day. Header pill and reason. Trips only on a settled book (every position priced) | Always work |
+| **Daily loss limit** (Settings: max loss in R, max losing trades; 0 = off) | Once hit, anything that buys is refused until the next New York day, even if the day recovers. Kept per mode across restarts. Core holdings are left out of the day's R. Header pill and reason. Trips only on a settled book (every position priced) | Always work |
 | **Cancel all orders except stops** (hotkey) | Cancels every buy and sell limit on every symbol | Stops stay |
 | **Close all** (button or Ctrl+Q, then type `Close all`) | Cancels every order and sells every position at market | — |
 

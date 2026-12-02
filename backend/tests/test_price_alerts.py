@@ -179,3 +179,45 @@ def test_position_check_lists_positions_and_warnings():
     desk = Desk()
     text = desk.position_check()
     assert text.startswith("Position check:") and "RKLB" in text
+
+
+def test_an_alert_action_runs_only_in_the_mode_it_was_set_in(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    from app.book import Quote
+    from app.desk import Desk
+
+    desk = Desk()
+    alert = desk.price_alerts.add("RKLB", "above", 1.0, action="cancel_entries", confirm=False, account="paper")
+    legacy = desk.price_alerts.add("NVDL", "above", 1.0, action="cancel_entries", confirm=False)
+    ran = []
+
+    async def fake_run(alert_id, symbol, action, confirmed=False):
+        ran.append(alert_id)
+
+    monkeypatch.setattr(desk, "run_alert_action", fake_run)
+    desk.mode = "live"
+    book = desk.fake.book
+    book.quotes["RKLB"] = Quote(10, 10.1, 10, 9, 10, 9, 0)
+    book.quotes["NVDL"] = Quote(10, 10.1, 10, 9, 10, 9, 0)
+
+    async def go():
+        fired = desk.alert_pass()
+        await asyncio.sleep(0)
+        return fired
+
+    fired = asyncio.run(go())
+    assert {item.id for item in fired} == {alert.id, legacy.id}
+    assert ran == [legacy.id]
+    assert any("runs only on paper" in text for text in desk.alerts.queue)
+
+
+def test_an_alert_that_trades_needs_a_connected_mode():
+    """Its action runs only in the mode it was set in, so one set while disconnected would never run."""
+    desk = Desk()
+    desk.mode = "down"
+    with pytest.raises(DeskError, match="Connect to Paper or Live"):
+        asyncio.run(desk.control({"type": "alert", "op": "add", "symbol": "SOUN", "kind": "above", "value": 1, "action": "buy_100_lod"}))
+    # A plain alert, with no action, can still be set.
+    asyncio.run(desk.control({"type": "alert", "op": "add", "symbol": "SOUN", "kind": "above", "value": 1}))

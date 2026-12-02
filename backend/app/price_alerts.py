@@ -44,6 +44,9 @@ class Alert:
     repeat: bool = False
     action: str = ""
     confirm: bool = True
+    # The desk mode the alert was set in. Its action runs only there; elsewhere it only tells you.
+    # Empty for alerts set before alerts kept their mode: their action runs in any mode, as it did.
+    account: str = ""
 
     @property
     def active(self) -> bool:
@@ -94,15 +97,17 @@ class PriceAlerts:
             )"""
         )
         columns = {row[1] for row in conn.execute("pragma table_info(price_alerts)")}
-        for column, kind in (("repeat", "integer default 0"), ("action", "text default ''"), ("confirm", "integer default 1")):
+        for column, kind in (
+            ("repeat", "integer default 0"), ("action", "text default ''"), ("confirm", "integer default 1"), ("account", "text default ''"),
+        ):
             if column not in columns:
                 conn.execute(f"alter table price_alerts add column {column} {kind}")
         conn.commit()
         self.items: dict[int, Alert] = {}
         for row in conn.execute(
-            "select id, symbol, kind, value, note, created, fired, fired_price, repeat, action, confirm from price_alerts order by id"
+            "select id, symbol, kind, value, note, created, fired, fired_price, repeat, action, confirm, account from price_alerts order by id"
         ):
-            self.items[row[0]] = Alert(*row[:8], repeat=bool(row[8]), action=row[9] or "", confirm=bool(row[10]))
+            self.items[row[0]] = Alert(*row[:8], repeat=bool(row[8]), action=row[9] or "", confirm=bool(row[10]), account=row[11] or "")
         # Repeating alerts re-arm only after their condition stops holding.
         self._latched: set[int] = set()
         self._time_day: dict[int, str] = {}
@@ -120,6 +125,7 @@ class PriceAlerts:
         repeat: bool = False,
         action: str = "",
         confirm: bool = True,
+        account: str = "",
     ) -> Alert:
         if kind not in KINDS:
             raise DeskError("Unknown alert type")
@@ -147,11 +153,11 @@ class PriceAlerts:
                 return same
         created = time.time()
         cursor = self.conn.execute(
-            "insert into price_alerts (symbol, kind, value, note, created, repeat, action, confirm) values (?, ?, ?, ?, ?, ?, ?, ?)",
-            (symbol, kind, value, note, created, int(repeat), action, int(confirm)),
+            "insert into price_alerts (symbol, kind, value, note, created, repeat, action, confirm, account) values (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (symbol, kind, value, note, created, int(repeat), action, int(confirm), account),
         )
         self.conn.commit()
-        alert = Alert(cursor.lastrowid, symbol, kind, value, note, created, repeat=repeat, action=action, confirm=confirm)
+        alert = Alert(cursor.lastrowid, symbol, kind, value, note, created, repeat=repeat, action=action, confirm=confirm, account=account)
         self.items[alert.id] = alert
         return alert
 
@@ -252,6 +258,7 @@ class PriceAlerts:
                 "action": alert.action,
                 "actionText": describe_action(alert.action),
                 "confirm": alert.confirm,
+                "account": alert.account,
             }
             for alert in sorted(self.items.values(), key=lambda item: (not item.active, -(item.fired or item.created)))
         ]

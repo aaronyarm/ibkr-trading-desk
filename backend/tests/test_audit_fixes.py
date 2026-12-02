@@ -125,6 +125,7 @@ def _health_desk(monkeypatch, data_type=1, age=1.0):
     desk.ib = type("IB", (), {"book": book, "data_type": {"RKLB": data_type}, "quote_age": lambda self, s: age})()
     desk.mode = "paper"
     monkeypatch.setattr(desk, "health", lambda: {"ok": True, "reason": ""})
+    monkeypatch.setattr(desk, "_link_problem", lambda: "")
     monkeypatch.setattr("app.desk.extended_hours", lambda now=None: True)
     return desk
 

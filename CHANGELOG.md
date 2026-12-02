@@ -6,6 +6,31 @@ Sections: **Added** (new features), **Changed** (behaviour changes), **Fixed** (
 
 ---
 
+## 2026-12-02 — Review fixes
+
+### Safety
+- **Kill switch latches.** Once the daily loss or losing-trade limit trips on paper or live, entries stay locked for the rest of the New York day even if P&L recovers. Changing the limit does not unlock it either. The loss limit trips only on IB's own day P&L received today, never on P&L since cost or yesterday's figure. The lock is stored per mode with its reason, so a restart keeps it and a paper lock never locks live. Demo still follows the numbers.
+- **Core holdings are left out of the kill switch.** The day's R is the account's day P&L minus the core holdings' day P&L (IB's per-position figure, else an estimate from yesterday's close), so a long-term holding's move neither trips the switch nor hides a trading loss.
+- **Orders carry the symbol they were pressed on.** The page sends the symbol on screen with every order, ticket, trim-at-click and custom button. If the desk moved to another symbol before the order is handled (phone, second tab, alert action), the server refuses it instead of trading the other stock. Close all and Cancel all except stops are never held back by it; messages without a symbol are planned as before.
+- **Trails belong to their mode.** The `trails` table gains an `account` column (primary key account + symbol). A trail set on demo, paper or live runs only there, so a paper trail can never place or raise a stop on a live holding. Each trail saved before this is copied to every mode on first start, so nothing changes until you change it.
+- **Alert actions belong to their mode.** New alerts keep the mode they were set in; their action (buy, button, cancel entries) runs only there, and elsewhere the alert only tells you. Older alerts keep running their action in any mode until set again. An alert that trades can't be set while disconnected.
+- **Entry quote checks use the symbol bought.** A stale chart symbol no longer blocks an armed entry or alert buy on another symbol. In the session the per-symbol limit is never looser than the watchdog's 15 s.
+- **A refused replace puts the old stop back.** When an order cancelled the symbol's working orders and was then refused, each old stop IB confirmed Cancelled is re-placed at its old price, capped so stops plus every sell still working never exceed the long IB reports. Unconfirmed cancels, and stops the price has fallen through, are not put back; the refusal says so.
+- **A short is alerted at once** on Telegram and in the Log (`short`), without the 30 s unprotected grace.
+- **Live cap prices a market buy off its own symbol**, not the chart symbol.
+
+### Fixed
+- Settings refusals name the real range ("Risk % has to be above 0 and at most 10"), not "has to be above zero".
+
+### Changed
+- `state()` and the book push share one builder (`_add_desk_state`), so a new field is added once.
+
+### Ops
+- **Deploy tests before it touches anything.** `tools/deploy_server.sh` unpacks into `/opt/desk/.stage` and runs the suite there as `desk`; only a pass swaps code and page in. It keeps `/opt/desk/.rollback/previous.tgz`, replaces `backend/app`, `tests`, `tools` whole, and refuses during market hours or with an armed entry in flight unless `DESK_DEPLOY_FORCE=1`.
+- **CI**: GitHub Actions runs the backend suite and the page build on every push (`tests.yml`), plus the shared security workflow (`security.yml`: gitleaks, semgrep, trivy). Local gitleaks pre-commit hook.
+
+330 tests.
+
 ## 2026-11-14 — Armed opening-range entries
 
 ### Added

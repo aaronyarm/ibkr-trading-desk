@@ -75,12 +75,12 @@ One socket per page at `/ws`. On connect the desk sends a full `snapshot` and th
 
 | `type` | Purpose |
 |---|---|
-| `order` | A hotkey or button action (`action`, optional `price`, `shares`, `confirmed`, `pressedAt`) |
-| `manual` | Ticket order (`side`, `qty`, `orderType`, `price`) |
+| `order` | A hotkey or button action (`action`, optional `price`, `shares`, `confirmed`, `pressedAt`, `symbol`: the symbol on screen; refused if the desk has moved off it) |
+| `manual` | Ticket order (`side`, `qty`, `orderType`, `price`, optional `symbol` as for `order`) |
 | `modify` | Move an order's price (`orderId`, `price`) |
 | `cancel` | Cancel one order |
 | `preview` | Plan an order without sending (no id used up) |
-| `symbol`, `pane`, `watch`, `settings`, `trail`, `drawing`, `alert`, `telegram`, `macro`, `alertConfirm`, `epRefresh`, `reconcileAck` | Desk controls |
+| `symbol`, `pane`, `watch`, `settings`, `trail`, `drawing`, `alert`, `telegram`, `macro`, `arm`, `core`, `alertConfirm`, `epRefresh`, `reconcileAck` | Desk controls |
 | `connect`, `disconnect`, `demo` | Mode switching |
 | `hello`, `ping` | Resend state, keepalive |
 | `newsDetail` | Fetch full articles |
@@ -97,8 +97,8 @@ SQLite in WAL mode with `synchronous=normal`, at `backend/data/desk.sqlite`.
 | lists | Watchlists |
 | panes | Each chart's bar size, range, extended hours, pinned symbol |
 | drawings | Horizontal lines, trendlines, anchored VWAPs per symbol |
-| trails | Trailing stop per symbol |
-| price alerts | Alerts and their state |
+| trails | Trailing stop per mode (`account`: demo, paper, live) and symbol |
+| price alerts | Alerts and their state; `account` is the mode an alert's action runs in |
 | held | Open date per position |
 | audit | The audit log |
 | news | Massive stories (own connection, worker thread) |
@@ -126,7 +126,7 @@ SQLite in WAL mode with `synchronous=normal`, at `backend/data/desk.sqlite`.
 
 ## Tests
 
-`backend/tests`, run with `pytest` (285 tests). The suite runs on every deploy before the desk restarts; a failure stops the deploy before the restart. `tests/conftest.py` points `DESK_DB` at a fresh temporary database, so no test touches the live data.
+`backend/tests`, run with `pytest` (330 tests). The suite runs on every push (GitHub Actions, `tests.yml`) and on every deploy, in a staging folder on the server before anything is swapped in; a failure stops the deploy with the running desk untouched. `tests/conftest.py` points `DESK_DB` at a fresh temporary database, so no test touches the live data.
 
 | File | Covers |
 |---|---|

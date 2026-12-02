@@ -139,6 +139,8 @@ class Book:
     note: str = ""
     net_override: float | None = None
     day_override: float | None = None
+    # New York day IB last sent day_override on: the kill switch trusts only today's figure.
+    day_override_day: str = ""
     buying_override: float | None = None
     excess_override: float | None = None
     unreal_override: float | None = None

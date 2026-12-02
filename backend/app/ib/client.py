@@ -789,12 +789,18 @@ class IbBroker:
             # An old order must be gone before its replacement, or both can fill and leave a short.
             # A new stop waits too: the old stop can fill while its cancel is still in flight.
             if trades and (sells or plan.wait_cancel or plan.intents):
-                await self._confirm_cancelled(trades, True)
+                try:
+                    await self._confirm_cancelled(trades, True)
+                except DeskError as exc:
+                    raise DeskError(exc.message + await self._restore_stops(trades)) from exc
                 waited = True
         if waited or sells:
             # The streamed long can trail a fill by a moment; ask IB for its count right before checking.
             await self._fresh_positions()
-            self._check_held(plan)
+            try:
+                self._check_held(plan)
+            except DeskError as exc:
+                raise DeskError(exc.message + await self._restore_stops(trades if plan.cancel in {"all", "symbol"} else [], fresh=False)) from exc
         if plan.cancel == "entries":
             for trade in list(self.ib.openTrades()):
                 if trade.orderStatus.status in DONE or trade.orderStatus.status == "PendingCancel":
@@ -919,6 +925,59 @@ class IbBroker:
                 f"{sold[0].contract.symbol}: an old sell filled while it was being cancelled, "
                 "so the new order was not sent. Check the position and try again."
             )
+
+    async def _restore_stops(self, trades: list, fresh: bool = True) -> str:
+        """A replacement was refused after its old orders were cancelled: put the old stops back.
+
+        Only stops IB confirmed Cancelled come back, at their old price and time in force. Together
+        with every sell still working or still on its way out, they never cover more than the long
+        IB reports now, so a restored stop can never sell into a short. Returns a sentence for the
+        refusal, or "" when nothing came back. Never raises: the refusal itself must reach the trader.
+        """
+        try:
+            stops = [
+                t for t in trades
+                if is_protective(t.order.action, t.order.orderType) and t.orderStatus.status == "Cancelled"
+            ]
+            if not stops:
+                return ""
+            if fresh:
+                await self._fresh_positions()
+            placed: list[str] = []
+            skipped: list[str] = []
+            for symbol in dict.fromkeys(t.contract.symbol for t in stops):
+                position = self.book.positions.get(symbol)
+                room = position.qty if position else 0
+                for trade in list(self.ib.openTrades()):
+                    if trade.contract.symbol != symbol or trade.order.action != "SELL" or trade.orderStatus.status in DONE:
+                        continue
+                    room -= max(0, int(float(trade.order.totalQuantity)) - int(_filled(trade)))
+                quote = self.book.quotes.get(symbol)
+                last = quote.last if quote else 0
+                for trade in [t for t in stops if t.contract.symbol == symbol]:
+                    qty = min(int(float(trade.order.totalQuantity)) - int(_filled(trade)), room)
+                    if qty < 1:
+                        continue
+                    price = float(trade.order.auxPrice)
+                    if last > 0 and price >= last:
+                        # The price fell through the old stop during the wait: put back, it would sell at once.
+                        skipped.append(f"{qty} {symbol} @ {price:g} (at or over the last {last:g})")
+                        continue
+                    tif = str(getattr(trade.order, "tif", "") or "GTC")
+                    self._place(Intent(symbol, "SELL", qty, "STP", stop_price=price, tif=tif, label="restored stop"), 0)
+                    room -= qty
+                    placed.append(f"{qty} {symbol} @ {price:g}")
+            text = ""
+            if placed:
+                log.warning("restored stops after a refused replace: %s", ", ".join(placed))
+                self.book.note = "Old stop put back: " + ", ".join(placed)
+                text += " The old stop was put back: " + ", ".join(placed) + "."
+            if skipped:
+                text += " Not put back, the price is through it: " + ", ".join(skipped) + ". The position is unprotected."
+            return text or " No old stop could be put back: check the position is protected."
+        except Exception:
+            log.exception("restoring the old stops failed")
+            return " Putting the old stop back failed: check the position is protected."
 
     def _check_held(self, plan: Plan) -> None:
         """After the wait, the long may have changed. Sells must still fit inside it."""
@@ -1203,6 +1262,7 @@ class IbBroker:
         realized = _num(getattr(pnl, "realizedPnL", None))
         if daily is not None:
             self.book.day_override = daily
+            self.book.day_override_day = datetime.now(NY).date().isoformat()
         if unrealized is not None:
             self.book.unreal_override = unrealized
         if realized is not None:
