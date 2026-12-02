@@ -211,3 +211,16 @@ def test_live_alert_entry_runs_only_with_the_traders_ok(monkeypatch):
         assert len(sent.plans) == 1
 
     _run(go())
+
+
+def test_live_cap_prices_a_market_buy_off_its_own_symbol(monkeypatch):
+    """A market buy on another symbol (an alert, an armed entry) is capped at that symbol's price, not the chart's."""
+    from app.book import Quote
+
+    desk, _ = _live_desk(monkeypatch, notional=5000)
+    book = desk.fake.book
+    book.quotes["CHEAP"] = Quote(1.0, 1.01, 1.0, 1.0, 1.0, 1.0, 0)
+    book.quotes["DEAR"] = Quote(100.0, 100.1, 100.0, 100.0, 100.0, 100.0, 0)
+    book.symbol = "CHEAP"
+    with pytest.raises(DeskError, match="over the live cap"):
+        desk._enforce_live(book, Plan(intents=[Intent("DEAR", "BUY", 60, "MKT")]), {"confirmed": True})

@@ -312,3 +312,22 @@ def test_a_long_ep_list_never_crowds_out_main_and_markets():
     assert wanted[:6] == ["RKLB", "SPY", "QQQ", "TSLL", "NVDL", "PLTR"]
     # The newest EP gappers (appended last) get the remaining streams.
     assert wanted[6] == "EP199"
+
+
+def test_a_stale_chart_symbol_does_not_block_a_buy_on_another_symbol(monkeypatch):
+    """An armed entry fires on its own symbol: the quote that counts is that symbol's, not the chart's."""
+    from app.hotkeys import Intent, Plan
+
+    desk, broker = _paper_desk()
+    monkeypatch.setattr("app.desk.in_regular_session", lambda: True)
+    monkeypatch.setattr("app.desk.extended_hours", lambda now=None: True)
+    broker.quote_ts["RKLB"] = time.monotonic() - (STALE_SECONDS + 10)
+    broker.quote_ts["NVDL"] = time.monotonic()
+    desk._enforce_health(Plan(intents=[Intent("NVDL", "BUY", 10, "STP LMT", limit_price=45.2, stop_price=45.0)]))
+    with pytest.raises(DeskError, match="RKLB quotes are"):
+        desk._enforce_health(Plan(intents=[Intent("RKLB", "BUY", 10, "LMT", limit_price=18.0)]))
+    # In the session the per-symbol limit is never looser than the watchdog's 15 s.
+    desk.store.set_setting("stale_seconds", "120")
+    broker.quote_ts["NVDL"] = time.monotonic() - (STALE_SECONDS + 5)
+    with pytest.raises(DeskError, match="NVDL quotes are"):
+        desk._enforce_health(Plan(intents=[Intent("NVDL", "BUY", 10, "STP LMT", limit_price=45.2, stop_price=45.0)]))

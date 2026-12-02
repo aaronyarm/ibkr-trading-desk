@@ -182,7 +182,26 @@ export type Macro = { id: string; name: string; key: string; steps: MacroStep[];
 
 export type CalendarDay = { date: string; name: string; close: string | null };
 
+/** An opening-range entry asked for before the range exists. The desk sends it when the range is set. */
+export type ArmedEntry = {
+  id: number;
+  symbol: string;
+  minutes: 1 | 5;
+  size: "100" | "50";
+  day: string;
+  status: "armed" | "sending" | "working" | "filled" | "cancelled" | "skipped" | "refused" | "missed" | "failed" | "ended" | "check";
+  text: string;
+  what: string;
+  // Still waiting for its range, or working at IB.
+  live: boolean;
+  trigger: number | null;
+  stop: number | null;
+  rangeHigh: number | null;
+  rangeLow: number | null;
+};
+
 export type DeskState = {
+  armed?: ArmedEntry[];
   calendar?: CalendarDay[];
   pendingActions?: PendingAction[];
   macros?: Macro[];
@@ -295,6 +314,12 @@ export type Settings = {
   maxLosers: number;
   staleSeconds?: number;
   repeatSeconds?: number;
+  // Armed opening-range entries: skip when the stop is further than this % under the trigger (0 = no limit),
+  // cancel an unfilled one at this New York time (minutes after midnight, 0 = never), and cancel when the
+  // range low breaks before the high (1 or 0).
+  armMaxStopPct?: number;
+  armCancelAt?: number;
+  armCancelOnLow?: number;
   hotkeys?: Record<string, string>;
 };
 

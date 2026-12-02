@@ -99,10 +99,11 @@ class _CancelIB:
     def __init__(self, on_cancel):
         self.orderStatusEvent = _Event()
         self.placed = []
+        self.trades = []
         self.next_id = 500
         self.on_cancel = on_cancel
         self.stop = SimpleNamespace(
-            order=SimpleNamespace(orderId=7, action="SELL", orderType="STP"),
+            order=SimpleNamespace(orderId=7, action="SELL", orderType="STP", totalQuantity=100, auxPrice=17.2, tif="GTC"),
             contract=SimpleNamespace(symbol="RKLB", secType="STK"),
             orderStatus=SimpleNamespace(status="Submitted", filled=0),
         )
@@ -111,7 +112,7 @@ class _CancelIB:
         return True
 
     def openTrades(self):
-        return [self.stop]
+        return [self.stop] + [t for t in self.trades if t.orderStatus.status not in {"Cancelled", "Filled", "Inactive"}]
 
     def cancelOrder(self, order):
         self.stop.orderStatus.status = "PendingCancel"
@@ -121,7 +122,9 @@ class _CancelIB:
         self.next_id += 1
         order.orderId = self.next_id
         self.placed.append(order)
-        return SimpleNamespace(order=order, contract=contract, orderStatus=SimpleNamespace(status="PreSubmitted"))
+        trade = SimpleNamespace(order=order, contract=contract, orderStatus=SimpleNamespace(status="PreSubmitted", filled=0))
+        self.trades.append(trade)
+        return trade
 
 
 def _later(ib, status, filled=0):
@@ -162,6 +165,7 @@ def test_unconfirmed_cancel_refuses_the_replacement_sell(monkeypatch):
 def test_stop_that_fills_while_cancelling_blocks_the_sell():
     async def go():
         broker = _sell_broker(lambda ib: _later(ib, "Cancelled", filled=100))
+        broker.book.positions.pop("RKLB")  # the stop sold the long
         with pytest.raises(DeskError, match="filled while it was being cancelled"):
             await broker.send(_sell_50())
         assert broker.ib.placed == []
@@ -173,9 +177,10 @@ def test_sell_is_rechecked_against_the_long_after_the_wait():
     async def go():
         broker = _sell_broker(lambda ib: _later(ib, "Cancelled"))
         broker.book.positions["RKLB"] = Position("RKLB", 30, 17.8)
-        with pytest.raises(DeskError, match="long is now 30"):
+        with pytest.raises(DeskError, match="long is now 30.*old stop was put back: 30 RKLB @ 17.2"):
             await broker.send(_sell_50())
-        assert broker.ib.placed == []
+        # The sell never went; the old stop came back, cut to the 30 shares still held.
+        assert [(o.action, o.totalQuantity, o.orderType, o.auxPrice, o.tif) for o in broker.ib.placed] == [("SELL", 30, "STP", 17.2, "GTC")]
 
     _run(go())
 
@@ -209,9 +214,9 @@ def test_replacement_stop_is_rechecked_against_the_long():
     async def go():
         broker = _sell_broker(lambda ib: _later(ib, "Cancelled"))
         broker.book.positions["RKLB"] = Position("RKLB", 30, 17.8)
-        with pytest.raises(DeskError, match="long is now 30"):
+        with pytest.raises(DeskError, match="long is now 30.*put back"):
             await broker.send(_stop_replace())
-        assert broker.ib.placed == []
+        assert [(o.action, o.totalQuantity, o.orderType) for o in broker.ib.placed] == [("SELL", 30, "STP")]
 
     _run(go())
 
@@ -345,5 +350,59 @@ def test_entry_preview_carries_the_entry_and_stop_prices():
         assert reply["entry"] == pytest.approx(quote.ask)
         assert reply["stop"] == pytest.approx(round(quote.low - 0.01, 2))
         assert reply["shares"] >= 1
+
+    _run(go())
+
+
+def test_a_restored_stop_never_covers_more_than_the_long_with_sells_still_working(monkeypatch):
+    """Another sell still on its way out counts against the long, so stops plus sells never exceed it."""
+    monkeypatch.setattr(ib_client, "CANCEL_WAIT_SECONDS", 0.05)
+
+    async def go():
+        broker = _sell_broker(lambda ib: _later(ib, "Cancelled"))
+        broker.book.positions["RKLB"] = Position("RKLB", 30, 17.8)
+        pending = SimpleNamespace(
+            order=SimpleNamespace(orderId=8, action="SELL", orderType="LMT", totalQuantity=20),
+            contract=SimpleNamespace(symbol="RKLB", secType="STK"),
+            orderStatus=SimpleNamespace(status="PendingCancel", filled=0),
+        )
+        broker.ib.trades.append(pending)
+        # The pending sell's cancel is never confirmed, so the send is refused; only the confirmed stop comes back.
+        with pytest.raises(DeskError, match="put back: 10 RKLB"):
+            await broker.send(_sell_50())
+        assert [(o.action, o.totalQuantity) for o in broker.ib.placed] == [("SELL", 10)]
+
+    _run(go())
+
+
+def test_an_unconfirmed_cancel_puts_nothing_back():
+    """A stop whose cancel IB never confirmed may still be live: putting it back could double it."""
+
+    async def go():
+        broker = _sell_broker(lambda ib: None)
+        with pytest.raises(DeskError, match="not confirmed") as caught:
+            await broker.send(_stop_replace())
+        assert broker.ib.placed == [] and "put back" not in str(caught.value.message)
+
+    import app.ib.client as client
+
+    old = client.CANCEL_WAIT_SECONDS
+    client.CANCEL_WAIT_SECONDS = 0.05
+    try:
+        _run(go())
+    finally:
+        client.CANCEL_WAIT_SECONDS = old
+
+
+def test_an_old_stop_the_price_fell_through_is_not_put_back():
+    """Putting back a stop at or over the last would sell at once: say so instead."""
+
+    async def go():
+        broker = _sell_broker(lambda ib: _later(ib, "Cancelled"))
+        broker.book.positions["RKLB"] = Position("RKLB", 30, 17.8)
+        broker.book.quotes["RKLB"] = Quote(17.0, 17.02, 17.01, 18.3, 19, 17, 1000)  # under the 17.2 stop
+        with pytest.raises(DeskError, match="Not put back, the price is through it: 30 RKLB @ 17.2.*unprotected"):
+            await broker.send(_sell_50())
+        assert broker.ib.placed == []
 
     _run(go())

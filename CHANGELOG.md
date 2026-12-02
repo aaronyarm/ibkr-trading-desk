@@ -6,6 +6,48 @@ Sections: **Added** (new features), **Changed** (behaviour changes), **Fixed** (
 
 ---
 
+## 2026-12-02 — Review fixes
+
+### Safety
+- **Kill switch latches.** Once the daily loss or losing-trade limit trips on paper or live, entries stay locked for the rest of the New York day even if P&L recovers. Changing the limit does not unlock it either. The loss limit trips only on IB's own day P&L received today, never on P&L since cost or yesterday's figure. The lock is stored per mode with its reason, so a restart keeps it and a paper lock never locks live. Demo still follows the numbers.
+- **Core holdings are left out of the kill switch.** The day's R is the account's day P&L minus the core holdings' day P&L (IB's per-position figure, else an estimate from yesterday's close), so a long-term holding's move neither trips the switch nor hides a trading loss.
+- **Orders carry the symbol they were pressed on.** The page sends the symbol on screen with every order, ticket, trim-at-click and custom button. If the desk moved to another symbol before the order is handled (phone, second tab, alert action), the server refuses it instead of trading the other stock. Close all and Cancel all except stops are never held back by it; messages without a symbol are planned as before.
+- **Trails belong to their mode.** The `trails` table gains an `account` column (primary key account + symbol). A trail set on demo, paper or live runs only there, so a paper trail can never place or raise a stop on a live holding. Each trail saved before this is copied to every mode on first start, so nothing changes until you change it.
+- **Alert actions belong to their mode.** New alerts keep the mode they were set in; their action (buy, button, cancel entries) runs only there, and elsewhere the alert only tells you. Older alerts keep running their action in any mode until set again. An alert that trades can't be set while disconnected.
+- **Entry quote checks use the symbol bought.** A stale chart symbol no longer blocks an armed entry or alert buy on another symbol. In the session the per-symbol limit is never looser than the watchdog's 15 s.
+- **A refused replace puts the old stop back.** When an order cancelled the symbol's working orders and was then refused, each old stop IB confirmed Cancelled is re-placed at its old price, capped so stops plus every sell still working never exceed the long IB reports. Unconfirmed cancels, and stops the price has fallen through, are not put back; the refusal says so.
+- **A short is alerted at once** on Telegram and in the Log (`short`), without the 30 s unprotected grace.
+- **Live cap prices a market buy off its own symbol**, not the chart symbol.
+
+### Fixed
+- Settings refusals name the real range ("Risk % has to be above 0 and at most 10"), not "has to be above zero".
+
+### Changed
+- `state()` and the book push share one builder (`_add_desk_state`), so a new field is added once.
+
+### Ops
+- **Deploy tests before it touches anything.** `tools/deploy_server.sh` unpacks into `/opt/desk/.stage` and runs the suite there as `desk`; only a pass swaps code and page in. It keeps `/opt/desk/.rollback/previous.tgz`, replaces `backend/app`, `tests`, `tools` whole, and refuses during market hours or with an armed entry in flight unless `DESK_DEPLOY_FORCE=1`.
+- **CI**: GitHub Actions runs the backend suite and the page build on every push (`tests.yml`), plus the shared security workflow (`security.yml`: gitleaks, semgrep, trivy). Local gitleaks pre-commit hook.
+
+330 tests.
+
+## 2026-11-14 — Armed opening-range entries
+
+### Added
+- **Arm an ORH entry before the range exists.** Entry › Breakout over the 1-min or 5-min opening range now shows **Arm** until the range is set. When the first 1 or 5 minutes of the regular session are over, the desk reads the range from that session's 1-minute bars and sends the usual buy stop-limit one cent over the range high by itself, for the entry's own symbol, without moving the desk off the symbol on screen. Arm any time before the range ends, or after the close for the next session; several symbols can be armed at once (10 a day). `app/armed.py`, table `armed_entries`.
+- **Stop read from the range.** It follows the saved ORH stop: "low of day" is the range low, "half range" the middle of the range, each one cent under; 3-day low and % under the trigger work as before. The level is fixed when the order goes out. It does not depend on IB's day-low tick.
+- **Three rules, all in Settings › Armed opening-range entries:** a range wider than *Widest stop* (5% under the trigger) is skipped and you are told; a working entry is cancelled when the range low breaks before the high (checked once a second on the last price); an entry still unfilled at *Cancel if unfilled at* (10:30 New York) is cancelled.
+- **Armed entries list** in the Entry panel: every armed entry on any symbol with its status (armed, working, filled, cancelled, skipped, refused, missed, failed), the trigger, limit and stop once sent, and a cancel that also pulls a working order. Telegram (Price alerts) and the Log say when one is sent, skipped, refused, missed or cancelled.
+
+### Safety
+- **On live, arming is the confirm.** The order goes out with no confirm card, so the arm itself needs a second press on the page and the server refuses a live arm without it. An entry armed on paper never goes out on live.
+- **Every order check still runs when it is sent**: kill switch, IB health and a fresh live quote for that symbol, live size caps, double press, the order lock. A refusal is reported, never retried.
+- **Never late, never twice.** The range is read 2 seconds after it ends, retried at IB's pacing (16 s) up to 3 times, and given up 2 minutes after the range: a breakout that may already have happened is not chased. If the desk was not connected in that mode when the range was set, the entry is a miss. An entry caught mid-send by a restart is marked "check" and not sent again; a symbol that already has a buy stop-limit working is skipped.
+- **New positions only.** A symbol you already hold cannot be armed, and an armed entry is skipped if you bought the symbol meanwhile: an add also puts a stop on the shares held, and that stays a key press with its preview.
+- The desk can plan an order for a symbol other than the one on screen (`make_view(book, symbol)`); only a plan the desk built itself can ride an order message, never one from the socket.
+
+312 tests.
+
 ## 2026-10-28 — ADR in dollars
 
 ### Added

@@ -176,3 +176,35 @@ def test_file_audit_reaches_disk_in_the_background_and_survives_restart(tmp_path
     entry = reopened.log("fill", "paper", "X", "78")
     assert entry["id"] == 52
     reopened.close()
+
+
+def test_an_order_for_a_symbol_the_desk_left_is_refused():
+    async def go():
+        desk = Desk()
+        await desk._set_symbol("NVDL")
+        with pytest.raises(DeskError, match="moved to NVDL"):
+            await desk.submit({"type": "order", "id": "o1", "action": "sell_100", "symbol": "RKLB"})
+        with pytest.raises(DeskError, match="moved to NVDL"):
+            await desk.submit({"type": "manual", "id": "o2", "side": "BUY", "qty": 1, "orderType": "MKT", "symbol": "RKLB"})
+        preview = await desk.preview({"kind": "order", "action": "sell_100", "symbol": "RKLB", "key": "k"})
+        assert preview["ok"] is False and "moved to NVDL" in preview["message"]
+        await desk.control({"type": "macro", "op": "save", "macro": {"name": "Third", "steps": [{"do": "sell", "pct": 33}]}})
+        with pytest.raises(DeskError, match="moved to NVDL"):
+            await desk.control({"type": "macro", "op": "run", "macroId": "third", "symbol": "RKLB"})
+        # Same symbol, or none (older pages, the desk's own steps): planned as before.
+        await desk.submit({"type": "order", "id": "o3", "action": "sell_33", "symbol": "nvdl"})
+        await desk.submit({"type": "manual", "id": "o4", "side": "BUY", "qty": 1, "orderType": "MKT"})
+        # Close all never names a symbol and is never held back by one.
+        await desk.submit({"type": "order", "id": "o5", "action": "panic", "confirmed": True, "symbol": "RKLB"})
+
+    _run(go())
+
+
+
+def test_cancel_entries_is_never_held_back_by_the_symbol():
+    async def go():
+        desk = Desk()
+        await desk._set_symbol("NVDL")
+        await desk.submit({"type": "order", "id": "c1", "action": "cancel_entries", "symbol": "RKLB"})
+
+    _run(go())

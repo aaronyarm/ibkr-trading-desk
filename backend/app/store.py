@@ -32,6 +32,9 @@ DEFAULT_LISTS = {
 }
 
 
+# Desk modes a trail can belong to.
+TRAIL_ACCOUNTS = ("demo", "paper", "live")
+
 class Store:
     def __init__(self, path: str = ":memory:"):
         if path != ":memory:":
@@ -64,12 +67,35 @@ class Store:
                 t1 integer, p1 real, t2 integer, p2 real, created real
             )"""
         )
+        self._trails_table()
+        self._seed()
+
+    def _trails_table(self) -> None:
+        """Trails belong to one account mode (demo, paper, live): a trail set on paper never moves a live stop.
+
+        `mode` is the trail's kind (chandelier, atr, ...), `account` the desk mode it runs in. Older desks
+        kept one trail per symbol for every mode; each becomes one per mode, so nothing changes until the
+        trader changes it, and from then on only in the mode it was changed in.
+        """
+        columns = {row[1] for row in self.conn.execute("pragma table_info(trails)")}
+        if "account" in columns:
+            return
+        # Left over by a desk stopped mid-migration: start it again.
+        self.conn.execute("drop table if exists trails_new")
         self.conn.execute(
-            """create table if not exists trails (
-                symbol text primary key, mode text, length integer, mult real, ma_kind text
+            """create table trails_new (
+                account text not null, symbol text not null, mode text, length integer, mult real, ma_kind text,
+                primary key (account, symbol)
             )"""
         )
-        self._seed()
+        if columns:
+            for account in TRAIL_ACCOUNTS:
+                self.conn.execute(
+                    "insert into trails_new select ?, symbol, mode, length, mult, ma_kind from trails", (account,)
+                )
+            self.conn.execute("drop table trails")
+        self.conn.execute("alter table trails_new rename to trails")
+        self.conn.commit()
 
     def _seed(self) -> None:
         # Older desks had a third pane. Keep the saved choices of the panes that remain.
@@ -165,20 +191,21 @@ class Store:
         self.conn.execute("delete from symbols where list_name = ?", (list_name,))
         self.conn.commit()
 
-    def trails(self) -> list[tuple[str, str, int, float, str]]:
-        return list(self.conn.execute("select symbol, mode, length, mult, ma_kind from trails order by symbol"))
+    def trails(self) -> list[tuple[str, str, str, int, float, str]]:
+        """(account, symbol, kind, length, mult, ma_kind) for every saved trail."""
+        return list(self.conn.execute("select account, symbol, mode, length, mult, ma_kind from trails order by account, symbol"))
 
-    def save_trail(self, symbol: str, mode: str, length: int, mult: float, ma_kind: str) -> None:
+    def save_trail(self, account: str, symbol: str, mode: str, length: int, mult: float, ma_kind: str) -> None:
         self.conn.execute(
-            """insert into trails values (?, ?, ?, ?, ?)
-               on conflict(symbol) do update set mode = excluded.mode, length = excluded.length,
+            """insert into trails (account, symbol, mode, length, mult, ma_kind) values (?, ?, ?, ?, ?, ?)
+               on conflict(account, symbol) do update set mode = excluded.mode, length = excluded.length,
                mult = excluded.mult, ma_kind = excluded.ma_kind""",
-            (symbol, mode, length, mult, ma_kind),
+            (account, symbol, mode, length, mult, ma_kind),
         )
         self.conn.commit()
 
-    def delete_trail(self, symbol: str) -> None:
-        self.conn.execute("delete from trails where symbol = ?", (symbol,))
+    def delete_trail(self, account: str, symbol: str) -> None:
+        self.conn.execute("delete from trails where account = ? and symbol = ?", (account, symbol))
         self.conn.commit()
 
     def write_isolated(self, key: str, value: str) -> None:

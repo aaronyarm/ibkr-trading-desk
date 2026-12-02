@@ -13,6 +13,7 @@ key press / button / alert / custom button
       ├─ duplicate message id? ─────────────── refuse
       ├─ Gateway connected and book synced? ── else refuse
       ├─ Close all without typed confirm? ──── refuse
+      ├─ order names another symbol than the desk's? ─ refuse
       ├─ build the plan (hotkeys.py, pure)
       ├─ fit_sells: sells inside the position, stops shrink to what is left
       ├─ kill switch (daily loss)             buys only
@@ -22,7 +23,7 @@ key press / button / alert / custom button
       └─ IbBroker.send()  (under the order lock)
            ├─ cancel the symbol's working orders, wait for IB to confirm (≤ 2 s)
            ├─ ask IB for the position count (≤ 1.5 s)
-           ├─ re-check every sell against it
+           ├─ re-check every sell against it   (refused here: confirmed-cancelled stops are put back)
            └─ placeOrder (parent untransmitted, attached stop transmits both)
   → audit "sent" with timing → ack to the page
 ```
@@ -30,6 +31,8 @@ key press / button / alert / custom button
 **One order at a time**: sends run under one lock. A second order (from the phone, a second tab or an alert) waits until the first one, including its cancel wait, is done. Two devices can never size off the same position at once.
 
 **Never replayed**: if the socket or the Gateway drops, nothing is retried. The page shows the refusal and you decide.
+
+**The symbol you pressed on**: every order from the page carries the symbol on screen when it was pressed (the confirm card keeps it until you send). If the desk moved to another symbol in between, from the phone, a second tab or an alert action, the server refuses the order instead of trading the other stock. Custom buttons carry it too. Close all and Cancel all except stops act on every symbol and are never held back by one. A message without a symbol (an older open tab) is planned on the desk's symbol, as before. `desk._check_symbol`.
 
 ## Rules for buys
 
@@ -39,13 +42,24 @@ key press / button / alert / custom button
 | Position cap | A risk buy never builds a position over max position % of capital | `hotkeys.size_for_risk` |
 | Stop below entry | The stop must be above zero, below the ask and below the last | `hotkeys._resting_stop`, `size_for_risk` |
 | Prices present | No bid, ask, last or day range → refused, never guessed | `hotkeys._ask`, `_day_range`, `book.make_view` |
-| Kill switch | Daily loss in R or losing-trade count hit → no buys until the next New York day | `desk._enforce_guard` |
-| IB health | Three missed heartbeats, or the book not synced → no buys | `desk._enforce_health`, `health.assess` |
+| Kill switch | Daily loss in R or losing-trade count hit → no buys until the next New York day. On paper and live the lock **latches**: a day that bounces back does not reopen entries, and raising the limit does not either. It is kept per mode in the store, so a restart keeps it and a paper lock never locks live. The day's P&L leaves out **core** holdings, so their moves neither trip the switch nor hide a trading loss. On paper and live the loss limit trips only on IB's own day P&L received today: P&L since cost (a swing trade down since entry) or yesterday's figure never latches a lock | `desk.guard`, `desk._enforce_guard` |
+| IB health | Three missed heartbeats, or the book not synced → no buys | `desk._link_problem`, `health.assess` |
 | Live data | Delayed (3) or frozen (2, 4) market data for that symbol → no buys, at any hour | `health.entry_check` |
-| Fresh quote | 4:00–20:00 New York: no quote, or older than Max quote age → no buys | `health.entry_check` |
-| Live confirm | On live, a buy must come from the red confirm card (or an alert's OK) | `desk._enforce_live` |
-| Live cap | On live, shares and dollars must fit the live caps | `desk._enforce_live` |
+| Fresh quote | 4:00–20:00 New York: no quote for **the symbol bought**, or older than Max quote age → no buys. In the regular session the limit is never looser than the watchdog's 15 s. The chart symbol's quote does not matter: a stale chart never blocks an armed entry or alert buy on another symbol | `desk._enforce_health`, `health.entry_check` |
+| Live confirm | On live, a buy must come from the red confirm card (or an alert's OK). An armed entry is confirmed when it is armed: the arm needs a second press and the server refuses a live arm without it | `desk._enforce_live`, `desk._arm_control` |
+| Live cap | On live, shares and dollars must fit the live caps. A market buy is priced off its own symbol's ask | `desk._enforce_live` |
 | Double press | The same buy (symbol, size, type) within the double-press window → refused | `desk._enforce_repeat` |
+
+## Armed opening-range entries
+
+An armed entry is sent by the desk, not by a key press, so these rules are its own:
+
+- **Same path, same checks**: it goes through `desk.submit` like any order: kill switch, IB health, a live and fresh quote for its symbol, live caps, double press, the order lock.
+- **Confirmed in advance on live**, and only there: an entry armed on paper never goes out on live.
+- **Never late**: read 2 s after the range ends, retried every 16 s (IB pacing) up to 3 times, dropped 2 minutes after the range. Not connected in that mode at the time = a miss.
+- **Never twice**: the entry is marked `sending` in the database before the order goes out; one found in that state after a restart becomes `check` and is not sent again. A symbol with a buy stop-limit already working is skipped.
+- **Stop fixed at send**: the share count is set then, so the stop does not follow a later low.
+- **Only the desk's own plan**: the plan rides the order message as a Python object; a message from the socket is JSON and can never carry one.
 
 ## Rules for stops
 
@@ -53,10 +67,12 @@ key press / button / alert / custom button
 - **Attached stops are GTC**, so a position is never left unprotected overnight.
 - **Adding to a position you already hold**: the shares you hold get their own GTC stop, placed before the entry. The attached stop covers only the new shares. Reason: IB cancels an attached stop with its parent, so if the add never fills, an attached stop covering the whole position would take the old shares' protection with it.
 - **Partial fill**: when an entry ends part-filled, its attached stop is cut by the shares that never came (`client._trim_children`). Example: hold 100, add 50, 20 fill. The add's own stop goes from 50 to 20; the stop for the 100 held is untouched.
-- **Moving stops**: a stop key cancels and replaces after a confirmed cancel; a drag or trail modifies in place. The trail and a drag move every stop on the symbol at that price together, so the two stops an add leaves behave as one.
+- **Moving stops**: a stop key cancels and replaces after a confirmed cancel; a drag or trail modifies in place.
+- **A refused replace puts the old stop back**: when a stop key, sell or entry has cancelled the symbol's orders and is then refused (IB did not confirm every cancel in time, an old sell filled meanwhile, or the long no longer covers the new sell), the desk re-places each old stop IB confirmed **Cancelled**, at its old price and time in force. Together with every sell still working or still on its way out, the restored stops never cover more than the long IB reports, so they can never sell into a short. A stop whose cancel IB has not confirmed is not put back, since it may still be live. A stop the price has already fallen through (at or above the last) is not put back, because it would sell at once; the refusal says so and that the position is unprotected. The refusal says what came back (`client._restore_stops`). The trail and a drag move every stop on the symbol at that price together, so the two stops an add leaves behave as one.
 - **Stops trigger** (Settings) sets `outsideRth` on protective sell stops: regular hours only, or extended hours too.
 - **No stop through the market**: a stop at or above the last is refused.
-- **Watchdog**: a position held 30 s with no working stop sends a Telegram alert.
+- **Watchdog**: a position held 30 s with no working stop sends a Telegram alert. A **short** is alerted at once, with no grace: the desk is long only, so a short is always an accident.
+- **Trails belong to their mode**: a trailing stop set on demo, paper or live runs only in that mode, so a paper trail never places or moves a stop on a live holding. (Trails saved before this became one per mode, unchanged, when the desk first started with it.)
 
 ## Rules for sells
 
@@ -94,7 +110,11 @@ A confirmed cancel (202) and IB order warnings (399, 2109) stay quiet.
 
 ## Kill switches
 
-- **Daily loss limit**: entries locked until tomorrow. Exits work.
+- **Daily loss limit**: entries locked until tomorrow (latched, per mode; core holdings left out). Exits work.
+
+## Alert actions
+
+- An alert's action (buy, custom button, cancel entries) runs only in the mode the alert was set in. In another mode the alert still tells you, and says the action was not run. An alert that trades can only be set while connected to paper or live (or in demo). Alerts set before alerts kept their mode run their action in any mode, as before; set them again to tie them to a mode.
 - **Cancel all orders except stops**: every buy and sell limit on every symbol goes; protective sell stops stay.
 - **Close all**: every order cancelled, every position sold at market. Requires the typed words `Close all`; the server refuses it otherwise.
 

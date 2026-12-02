@@ -296,8 +296,12 @@ export function Desk(props: { popout?: string }) {
     if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ ...rest, type: "preview", kind: type, key }));
   }
 
+  // The symbol on screen rides the order: if the desk moved to another symbol before the order is
+  // handled (a second device, an alert), the desk refuses it instead of trading the other stock.
   function orderFor(action: string): Order {
-    return { type: "order", action, price: Number(price) || null, shares: Number(shares) || null };
+    const order: Order = { type: "order", action, price: Number(price) || null, shares: Number(shares) || null };
+    if (action !== "panic" && state?.symbol) order.symbol = state.symbol;
+    return order;
   }
 
   // Every order goes through here. Confirm mode shows the plan first; exits never wait.
@@ -391,7 +395,7 @@ export function Desk(props: { popout?: string }) {
   const macroArm = useRef<{ id: string; at: number } | null>(null);
 
   function runMacro(id: string) {
-    control({ type: "macro", op: "run", macroId: id });
+    control({ type: "macro", op: "run", macroId: id, symbol: state?.symbol });
   }
 
   function sendConfirm() {
@@ -654,7 +658,7 @@ export function Desk(props: { popout?: string }) {
         onTrimClick={(next) => {
           setArmed(null);
           setPrice(String(next));
-          place({ type: "order", action: "trim_at_click", price: next, shares: Number(shares) || null }, "Trim at click");
+          place({ type: "order", action: "trim_at_click", price: next, shares: Number(shares) || null, symbol: state.symbol }, "Trim at click");
         }}
         onNewsMode={(mode) => setLayout((current) => ({ ...current, newsMode: { ...current.newsMode, [pane.id]: mode } }))}
         onMaximize={() =>
@@ -1146,6 +1150,15 @@ export function Desk(props: { popout?: string }) {
               setEntry={setEntry}
               entryPreview={entryPreview}
               onEntry={() => act(entryAct)}
+              armedEntries={state.armed ?? []}
+              canArm={ready && (state.mode === "paper" || state.mode === "live")}
+              live={state.mode === "live"}
+              onArm={(minutes, size) =>
+                control({ type: "arm", op: "add", symbol: state.symbol, minutes, size, ...(state.mode === "live" ? { confirmed: true } : {}) })
+              }
+              onDisarm={(id) => control({ type: "arm", op: "cancel", armId: id })}
+              onArmClear={() => control({ type: "arm", op: "clear" })}
+              onSymbol={(symbol) => control({ type: "symbol", symbol })}
               shares={shares}
               price={price}
               side={side}
@@ -1157,7 +1170,7 @@ export function Desk(props: { popout?: string }) {
               onAction={act}
               onHover={hover}
               onManual={() =>
-                place({ type: "manual", side, qty: Number(shares), orderType, price: orderType === "MKT" ? null : Number(price) || null }, "Ticket")
+                place({ type: "manual", side, qty: Number(shares), orderType, price: orderType === "MKT" ? null : Number(price) || null, symbol: state.symbol }, "Ticket")
               }
               onCancel={(orderId) => send({ type: "cancel", orderId })}
               tradeRiskR={state.portfolio?.riskR ?? null}

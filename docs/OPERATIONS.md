@@ -43,12 +43,15 @@ tools/deploy_server.sh
 
 It:
 1. refuses to run with uncommitted changes in `backend`, `frontend/src` or `deploy` (the server gets `HEAD`);
-2. builds the page and ships the code and the page;
-3. installs Python requirements if they changed;
-4. refreshes the systemd units, timers and the polkit rule (`ibgateway-live.service` is installed by hand, once);
-5. runs the full test suite on the server;
-6. resets ownership (`desk` owns only what it runs; `desk.env` stays root's, 600);
-7. restarts **only** the desk and checks it answers.
+2. refuses during market hours (9:25 New York to 5 minutes after the close, on a trading day, from `app.calendar`) and while an armed entry is `sending` or `working`. `DESK_DEPLOY_FORCE=1 tools/deploy_server.sh` deploys anyway;
+3. builds the page and ships the code and the page;
+4. unpacks both into `/opt/desk/.stage`, installs Python requirements if they changed, and runs the full test suite there as the `desk` user. A failure prints the last 30 lines and stops: the running desk's files are never touched;
+5. saves the running code and page to `/opt/desk/.rollback/previous.tgz`, then replaces `backend/app`, `backend/tests` and `backend/tools` whole (a module deleted in the repo is gone on the server too) and swaps the page in;
+6. refreshes the systemd units, timers and the polkit rule (`ibgateway-live.service` is installed by hand, once, on purpose);
+7. resets ownership (`desk` owns only what it runs; `desk.env` stays root's, 600);
+8. restarts **only** the desk and checks it answers.
+
+**Roll back**: `tar -xzf /opt/desk/.rollback/previous.tgz -C /opt/desk && systemctl restart desk` on the server. A rollback restores code, not the database: a schema change stays. In particular, desks before 2026-12-02 cannot save or clear a trail once the `trails` table has its `account` column (the rest of the desk runs). Roll forward instead, or restore last night's database backup.
 
 The Gateway is not restarted. The desk reconnects to the running Gateway within seconds and re-checks the account.
 

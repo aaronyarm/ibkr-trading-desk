@@ -9,6 +9,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from app.audit import ny_day
+
 from app import ep_feed
 from app.alerts import Alerts
 from app.book import Book, Order, Position, _positions
@@ -408,6 +410,7 @@ def test_kill_switch_waits_for_prices_and_alerts_once_per_day_across_restarts():
         book.max_loss_r = 3
         book.positions["SOXL"] = Position("SOXL", 100, 107.0)
         book.quotes["SOXL"] = Quote(0, 0, last, 107, 0, 0, 0)
+        book.day_override, book.day_override_day = (last - 107.0) * 100, ny_day()
         desk.ib = SimpleNamespace(book=book, ready=True)
         desk.mode = "paper"
         desk._active = lambda: SimpleNamespace(book=book)
@@ -430,3 +433,135 @@ def test_gateway_drop_and_reconnect_events_are_logged_without_error():
     desk._broker_event("connect", "", "", status="Reconnected after 3 tries")
     desk.mode = "down"
     desk._broker_event("connect", "", "", status="Reconnected after 1 tries")
+
+
+def test_kill_switch_stays_locked_when_the_day_recovers():
+    """Once tripped, entries stay locked for the rest of the New York day, even if P&L bounces back."""
+    from app.book import Quote
+    from app.store import Store
+
+    store = Store()
+    book = Book(account_id="DU1", note="")
+    book.r_dollars = 100
+    book.max_loss_r = 3
+    book.positions["SOXL"] = Position("SOXL", 100, 107.0)
+    book.quotes["SOXL"] = Quote(0, 0, 100, 107, 0, 0, 0)
+    book.day_override, book.day_override_day = -700.0, ny_day()  # IB's day P&L: -7R
+    desk = Desk(store)
+    desk.ib = SimpleNamespace(book=book, ready=True)
+    desk.mode = "paper"
+    desk._active = lambda: SimpleNamespace(book=book)
+    tripped = desk.guard()
+    assert tripped["locked"] is True
+    book.day_override = 100.0  # back to +1R
+    recovered = desk.guard()
+    assert recovered["locked"] is True and "loss limit" in recovered["reason"]
+    # A restart reads the lock back from the store.
+    again = Desk(store)
+    again.ib, again.mode, again._active = desk.ib, "paper", desk._active
+    assert again.guard()["locked"] is True
+    # The lock belongs to its mode: live is not locked by a paper trip.
+    again.mode = "live"
+    assert again.guard()["locked"] is False
+
+
+def test_kill_switch_lock_ends_with_the_new_york_day(monkeypatch):
+    from app import desk as desk_module
+    from app.book import Quote
+    from app.store import Store
+
+    store = Store()
+    book = Book(account_id="DU1", note="")
+    book.r_dollars = 100
+    book.max_loss_r = 3
+    book.positions["SOXL"] = Position("SOXL", 100, 107.0)
+    book.quotes["SOXL"] = Quote(0, 0, 100, 107, 0, 0, 0)
+    desk = Desk(store)
+    desk.ib = SimpleNamespace(book=book, ready=True)
+    desk.mode = "paper"
+    desk._active = lambda: SimpleNamespace(book=book)
+    monkeypatch.setattr(desk_module, "ny_day", lambda: "2026-12-01")
+    book.day_override, book.day_override_day = -700.0, "2026-12-01"
+    assert desk.guard()["locked"] is True
+    monkeypatch.setattr(desk_module, "ny_day", lambda: "2026-12-02")
+    book.day_override, book.day_override_day = 100.0, "2026-12-02"
+    assert desk.guard()["locked"] is False
+
+
+def test_kill_switch_leaves_core_holdings_out_of_the_day():
+    """A bad day in long-term holdings must not lock trading, and a good one must not hide trading losses."""
+    from app.book import Quote
+    from app.store import Store
+
+    book = Book(account_id="DU1", note="")
+    book.r_dollars = 100
+    book.max_loss_r = 3
+    book.positions["VOO"] = Position("VOO", 100, 400.0)
+    book.positions["SOXL"] = Position("SOXL", 100, 107.0)
+    book.quotes["VOO"] = Quote(0, 0, 395, 400, 0, 0, 0)
+    book.quotes["SOXL"] = Quote(0, 0, 106, 107, 0, 0, 0)
+    book.day_override, book.day_override_day = -600.0, ny_day()
+    book.day_pnl = {"VOO": -500.0, "SOXL": -100.0}
+    desk = Desk(Store())
+    desk.ib = SimpleNamespace(book=book, ready=True)
+    desk.mode = "paper"
+    desk._active = lambda: SimpleNamespace(book=book)
+    assert desk.guard()["locked"] is True  # -6R with VOO counted
+    desk2 = Desk(Store())
+    desk2.ib, desk2.mode, desk2._active = desk.ib, "paper", desk._active
+    desk2.core = {"VOO"}
+    guard = desk2.guard()
+    assert guard["locked"] is False and -3 < guard["dayR"] < 0
+    # A good day in core holdings does not hide a trading loss.
+    book.day_override = 200.0
+    book.day_pnl = {"VOO": 600.0, "SOXL": -400.0}
+    assert desk2.guard()["locked"] is True
+
+
+def test_a_short_is_alerted_at_once_and_once():
+    desk = _paper_desk([Position("RKLB", -20, 20.0)])
+    desk.watch_once(now=100.0)
+    shorts = [text for text in desk.alerts.queue if "SHORT 20" in text]
+    assert len(shorts) == 1 and "long only" in shorts[0]
+    desk.watch_once(now=105.0)
+    assert sum("SHORT" in text for text in desk.alerts.queue) == 1
+    desk.ib.book.positions.pop("RKLB")
+    desk.watch_once(now=110.0)
+    desk.ib.book.positions["RKLB"] = Position("RKLB", -5, 20.0)
+    desk.watch_once(now=115.0)
+    assert sum("SHORT" in text for text in desk.alerts.queue) == 2
+
+
+def test_settings_refusals_name_the_real_range():
+    import asyncio
+
+    from app.errors import DeskError
+
+    desk = Desk()
+    with pytest.raises(DeskError, match="Risk % has to be above 0 and at most 10"):
+        asyncio.run(desk.update_settings({"riskPct": 25}))
+    with pytest.raises(DeskError, match="Max quote age has to be 1 to 300 seconds"):
+        asyncio.run(desk.update_settings({"staleSeconds": 0}))
+
+
+def test_kill_switch_trips_only_on_ibs_own_day_figure_for_today(monkeypatch):
+    """Without IB's day P&L the book's figure is P&L since cost; yesterday's figure is not today's."""
+    from app import desk as desk_module
+    from app.book import Quote
+    from app.store import Store
+
+    book = Book(account_id="DU1", note="")
+    book.r_dollars = 100
+    book.max_loss_r = 3
+    book.positions["SOXL"] = Position("SOXL", 100, 107.0)
+    book.quotes["SOXL"] = Quote(0, 0, 100, 107, 0, 0, 0)  # -7R since cost: a swing trade, not today's loss
+    desk = Desk(Store())
+    desk.ib = SimpleNamespace(book=book, ready=True)
+    desk.mode = "paper"
+    desk._active = lambda: SimpleNamespace(book=book)
+    monkeypatch.setattr(desk_module, "ny_day", lambda: "2026-12-02")
+    assert desk.guard()["locked"] is False
+    book.day_override, book.day_override_day = -700.0, "2026-12-01"  # yesterday's figure, not reset yet
+    assert desk.guard()["locked"] is False
+    book.day_override_day = "2026-12-02"
+    assert desk.guard()["locked"] is True
