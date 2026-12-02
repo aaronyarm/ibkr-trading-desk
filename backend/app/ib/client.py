@@ -131,7 +131,8 @@ class IbBroker:
         self._bar_cache: dict[tuple, tuple[float, list[Bar]]] = {}
         # Panes whose last load timed out; the heartbeat asks for them again.
         self._pane_failed: set[str] = set()
-        self._pane_retry_at = 0.0
+        # Not 0: time.monotonic() counts from boot, so a machine up under PANE_RETRY_SECONDS would never retry.
+        self._pane_retry_at = float("-inf")
         self.history_ms: deque = deque(maxlen=50)
         self._contracts: dict[str, object] = {}
         # conId of each held symbol, from IB's position report, so quotes and orders use the right listing.
