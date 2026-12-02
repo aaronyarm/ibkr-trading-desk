@@ -99,6 +99,8 @@ class View:
     or_high_5: float | None = None
     ema10: float | None = None
     ema20: float | None = None
+    # Highest working sell stop on the symbol, if any.
+    stop: float | None = None
     # New York time for the market-on-open cutoff. None = now.
     now: datetime | None = None
 
@@ -150,6 +152,28 @@ def _require_long(qty_held: int, qty: int) -> None:
         raise DeskError("No position to close")
     if qty > qty_held:
         raise DeskError("Sell is larger than the long")
+
+
+def _stop_after_sell(view: View, rest: int, label: str) -> list[Intent]:
+    """The stop for the shares a partial sell leaves: one cent under the low of day, or the
+    working stop if that is higher (a partial sell never lowers protection).
+
+    Never refuses: when no level can be placed (no day range yet, or the price is already through
+    it) the sell still goes out without a stop and the unprotected watchdog speaks up.
+    """
+    if rest < 1:
+        return []
+    level = None
+    try:
+        _high, low = _day_range(view)
+        level = _resting_stop(view.last, low - 0.01)
+    except DeskError:
+        pass
+    if view.stop is not None and 0 < view.stop < view.last and (level is None or view.stop > level):
+        level = round_down(view.stop)
+    if level is None:
+        return []
+    return [Intent(view.symbol, "SELL", rest, "STP", stop_price=level, tif="GTC", label=label)]
 
 
 def _resting_stop(last: float, raw: float) -> float:
@@ -354,7 +378,8 @@ def build_plan(view: View, action: str, price: float | None, shares: int | None)
         return Plan(
             cancel="symbol",
             intents=[
-                Intent(symbol, "SELL", qty, "LMT", limit_price=round_down(view.last * 0.99), label="sell 33")
+                Intent(symbol, "SELL", qty, "LMT", limit_price=round_down(view.last * 0.99), label="sell 33"),
+                *_stop_after_sell(view, view.qty - qty, "stop at low"),
             ],
         )
 
@@ -364,7 +389,8 @@ def build_plan(view: View, action: str, price: float | None, shares: int | None)
         return Plan(
             cancel="symbol",
             intents=[
-                Intent(symbol, "SELL", qty, "LMT", limit_price=round_down(view.last * 0.99), label="sell 50 last")
+                Intent(symbol, "SELL", qty, "LMT", limit_price=round_down(view.last * 0.99), label="sell 50 last"),
+                *_stop_after_sell(view, view.qty - qty, "stop at low"),
             ],
         )
 

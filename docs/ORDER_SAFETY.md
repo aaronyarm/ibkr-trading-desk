@@ -76,6 +76,7 @@ An armed entry is sent by the desk, not by a key press, so these rules are its o
 
 ## Rules for sells
 
+- **A partial sell keeps the rest protected**: Sell 33% and Sell 50% near the last place a GTC stop on the shares left, one cent under the low of day, or at the old stop if that was higher. A sell is never held back by its stop: if no level can be placed, the sell goes alone and the watchdog alerts (`hotkeys._stop_after_sell`).
 - **Inside the position**: a sell is never larger than the shares held (`book.fit_sells`). Working sell limits count against it. Resting stops are cut when a sell takes shares.
 - **Cancel, confirm, then replace**: when a sell or a new stop replaces working orders, the desk cancels them and waits for IB to confirm each one is gone (`client._confirm_cancelled`, up to 2 s). It refuses the replacement if:
   - IB has not confirmed in time ("The old stop may already be gone: check the position is protected");

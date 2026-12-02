@@ -126,7 +126,7 @@ SQLite in WAL mode with `synchronous=normal`, at `backend/data/desk.sqlite`.
 
 ## Tests
 
-`backend/tests`, run with `pytest` (330 tests). The suite runs on every push (GitHub Actions, `tests.yml`) and on every deploy, in a staging folder on the server before anything is swapped in; a failure stops the deploy with the running desk untouched. `tests/conftest.py` points `DESK_DB` at a fresh temporary database, so no test touches the live data.
+`backend/tests`, run with `pytest` (335 tests). The suite runs on every push (GitHub Actions, `tests.yml`) and on every deploy, in a staging folder on the server before anything is swapped in; a failure stops the deploy with the running desk untouched. `tests/conftest.py` points `DESK_DB` at a fresh temporary database, so no test touches the live data.
 
 | File | Covers |
 |---|---|
