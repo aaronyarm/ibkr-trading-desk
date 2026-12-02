@@ -298,6 +298,7 @@ def make_view(book: Book, symbol: str | None = None) -> View:
         or_high_5=book.or_high.get(5) if own else None,
         ema10=stats.ema10 if stats else None,
         ema20=stats.ema20 if stats else None,
+        stop=max((order.stop_price for order in sell_stops(book, symbol)), default=None),
     )
 
 

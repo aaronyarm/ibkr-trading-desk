@@ -170,7 +170,7 @@ Tabs: **Trade**, **Manage**, **Trail**, **Ticket**, **News**. The chosen tab is 
 
 - **Position header**: shares, average, P&L, R, days in trade ("In trade"), breakeven mark (BE) and locked R.
 - **Entry planner** (Trade): pick the entry (now, at the open, ORH 1 min, ORH 5 min), the size (1R or ½R, breakouts included) and the stop basis (low of day, midpoint, 3-day low, % of price). The preview under it comes from the desk's own planning code and refreshes every second, so the size shown is the size sent. One click sends.
-- **Manage**: move the stop (low of day, midpoint, 3-day low, breakeven), scale out (33%, 50% near the last, 70% with the rest stopped at cost), flatten.
+- **Manage**: move the stop (low of day, midpoint, 3-day low, breakeven), scale out (33% and 50% near the last with the rest stopped at low of day, 70% with the rest stopped at cost), flatten.
 - **Trail**: per-symbol trailing stop setup (see [Trailing stops](#trailing-stops)).
 - **Ticket**: a manual order: side, shares, type (MKT, LMT, STP, STP LMT) and price.
 - **News**: latest stories for the symbol.
@@ -238,7 +238,7 @@ A stop is refused if the price is already through it.
 
 | Action | What it does |
 |---|---|
-| Sell 33% | Limit 1% under the last; cancels the symbol's orders first |
+| Sell 33% | Limit 1% under the last; cancels the symbol's orders first, then stops the rest one cent under the low of day (or keeps the old stop if it was higher). If no low-of-day stop can be placed (no range yet, or the price is through it), the sell still goes and the unprotected alert speaks up |
 | Sell 50% near the last | Same, for half |
 | Sell 70%, stop the rest at cost | Sells 70% at the bid minus 10 cents; stops the rest at your cost |
 | Flatten | Sells the whole position and cancels the symbol's orders |

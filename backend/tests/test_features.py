@@ -547,3 +547,45 @@ def test_positions_split_realized_and_unrealized_per_symbol():
     # Closed: both figures are dropped with the stream.
     broker._take_position(SimpleNamespace(contract=contract, account="U1", position=0, avgCost=0.0))
     assert "LMT" not in broker.book.realized_pnl and "LMT" not in broker.book.unrealized_pnl
+
+
+@pytest.mark.parametrize("action", ["sell_33", "sell_50_last"])
+def test_a_partial_sell_puts_a_stop_at_low_of_day_on_the_rest(action):
+    plan = build_plan(_view(qty=100, avg=9.0), action, None, None)
+    sell, stop = plan.intents
+    assert plan.cancel == "symbol" and sell.order_type == "LMT"
+    assert stop.side == "SELL" and stop.order_type == "STP" and stop.tif == "GTC"
+    assert stop.qty == 100 - sell.qty and stop.stop_price == 9.49 and not stop.attach
+
+
+def test_a_partial_sell_never_lowers_a_higher_stop():
+    plan = build_plan(_view(qty=100, avg=9.0, stop=9.8), "sell_33", None, None)
+    assert plan.intents[1].stop_price == 9.8
+    # A working stop under the low of day is raised to it.
+    plan = build_plan(_view(qty=100, avg=9.0, stop=9.2), "sell_33", None, None)
+    assert plan.intents[1].stop_price == 9.49
+
+
+def test_a_partial_sell_is_never_held_back_by_its_stop():
+    # Price at the low: the low-of-day stop would be through the market, so the sell goes out alone.
+    plan = build_plan(_view(qty=100, avg=9.0, last=9.49, bid=9.48, ask=9.5), "sell_33", None, None)
+    assert [intent.order_type for intent in plan.intents] == ["LMT"]
+    # No day range yet: same.
+    plan = build_plan(_view(qty=100, avg=9.0, high=0, low=0), "sell_50_last", None, None)
+    assert [intent.order_type for intent in plan.intents] == ["LMT"]
+    # Selling the whole long leaves nothing to protect.
+    plan = build_plan(_view(qty=1, avg=9.0), "sell_33", None, None)
+    assert [intent.order_type for intent in plan.intents] == ["LMT"]
+
+
+def test_sell_33_on_the_demo_book_leaves_the_rest_protected():
+    async def go():
+        desk = Desk()
+        book = desk.fake.book
+        held = book.positions[book.symbol].qty
+        await desk.submit({"type": "order", "id": "s33", "action": "sell_33"})
+        stops = [o for o in book.orders if o.symbol == book.symbol and o.side == "SELL" and o.order_type == "STP"]
+        rest = book.positions[book.symbol].qty if book.symbol in book.positions else 0
+        assert rest < held and sum(o.qty for o in stops) == rest
+
+    _run(go())

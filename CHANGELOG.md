@@ -6,6 +6,13 @@ Sections: **Added** (new features), **Changed** (behaviour changes), **Fixed** (
 
 ---
 
+## 2026-12-02 — Partial sells keep the rest stopped
+
+### Safety
+- **Sell 33% and Sell 50% near the last now stop the shares left** one cent under the low of day (GTC), instead of leaving them with no stop after cancelling the old one. A working stop that was higher is kept, so a partial sell never lowers protection. If no level can be placed (no day range yet, or the price is through it), the sell still goes out alone and the unprotected alert speaks up.
+
+335 tests.
+
 ## 2026-12-02 — Review fixes
 
 ### Safety
