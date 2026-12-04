@@ -135,3 +135,20 @@ def test_anchored_vwap_drawings():
             await desk.control({"type": "drawing", "op": "add", "kind": "avwap", "t1": 1700000100, "p1": 10})
 
     asyncio.run(go())
+
+
+def test_demo_ticks_never_put_one_symbol_price_on_another_symbol_chart():
+    desk = Desk()
+    fake = desk.fake
+    pinned = next(pane for pane in fake.book.panes if pane.link == "SPY")
+    followers = [pane for pane in fake.book.panes if not pane.link]
+    spy_close = pinned.bars[-2].close
+    desk_last = fake.book.quotes[fake.book.symbol].last
+    assert abs(spy_close - desk_last) > 100  # far apart, so a mix-up would show
+    for _ in range(50):
+        fake.tick()
+    assert pinned.symbol == "SPY" and abs(pinned.bars[-1].close - spy_close) < 50
+    for pane in followers:
+        # The desk symbol's history is still its own, not the pinned pane's bars.
+        assert fake.history(fake.book.symbol, pane.bar_size, pane.range_key) is pane.bars
+        assert abs(pane.bars[-2].close - desk_last) < 50
