@@ -6,6 +6,16 @@ Sections: **Added** (new features), **Changed** (behaviour changes), **Fixed** (
 
 ---
 
+## 2026-12-04 — Charts open on the recent bars
+
+### Changed
+- **A chart opens on its newest bars**, not the whole range: about one bar per 12 px of chart width, never fewer than 50 or more than 120. This applies on load, on a symbol or timeframe change, and when the layout changes. Older bars are still loaded, so scroll or zoom out to see them. The Reset view button and Insert still show every bar in range.
+
+### Fixed
+- **Demo charts no longer mix symbols.** In the demo book a chart pinned to another symbol (SPY, QQQ) took the desk symbol's price on its last bar, and its bars then replaced the desk symbol's own history. Each demo chart now follows only its own symbol. Paper and live were never affected.
+
+336 tests.
+
 ## 2026-12-02 — Partial sells keep the rest stopped
 
 ### Safety

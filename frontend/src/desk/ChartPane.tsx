@@ -571,7 +571,7 @@ export function ChartPane(props: Props) {
       for (const overlay of computed) {
         overlayRef.current.get(overlay.key)?.setData(overlay.points.map((point) => ({ time: point.time as UTCTimestamp, value: point.value })));
       }
-      if (signature.current !== nextSig) chart.timeScale().fitContent();
+      if (signature.current !== nextSig) showRecent(chart, props.bars.length);
       signature.current = nextSig;
       shown.current = props.bars.length;
       settledRef.current = props.bars[props.bars.length - 2];
@@ -652,7 +652,9 @@ export function ChartPane(props: Props) {
 
   useEffect(() => {
     let frame = requestAnimationFrame(() => {
-      frame = requestAnimationFrame(() => chartRef.current?.timeScale().fitContent());
+      frame = requestAnimationFrame(() => {
+        if (chartRef.current) showRecent(chartRef.current, live.current.bars.length);
+      });
     });
     return () => cancelAnimationFrame(frame);
   }, [props.fitKey]);
@@ -1281,7 +1283,25 @@ function NewsMenu(props: { mode: NewsMode; count: number; total: number; onMode:
   );
 }
 
-/** Back to the view a fresh chart opens with: all bars in range, price scale on auto. */
+/** Widest a bar gets in the opening view, in pixels: about 50 bars in a quarter pane, 100 in a wide one. */
+const OPEN_BAR_PX = 12;
+const OPEN_BARS_MIN = 50;
+const OPEN_BARS_MAX = 120;
+
+/** The view a chart opens with: the newest bars at a readable width, not the whole range. */
+function showRecent(chart: IChartApi, count: number): void {
+  const scale = chart.timeScale();
+  const width = scale.width();
+  const want = width > 0 ? Math.round(width / OPEN_BAR_PX) : 80;
+  const bars = Math.min(OPEN_BARS_MAX, Math.max(OPEN_BARS_MIN, want));
+  if (count <= bars) {
+    scale.fitContent();
+    return;
+  }
+  scale.setVisibleLogicalRange({ from: count - bars - 0.5, to: count - 0.5 + 4 });
+}
+
+/** The Reset button and hotkey: every bar in range, price scale on auto. */
 function resetView(chart: IChartApi): void {
   chart.priceScale("right").applyOptions({ autoScale: true });
   chart.priceScale("vol").applyOptions({ autoScale: true });
