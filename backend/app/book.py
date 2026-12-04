@@ -794,10 +794,9 @@ class FakeBroker:
         raise DeskError("That order is gone")
 
     def _touch_bars(self, symbol: str, last: float) -> None:
-        if symbol != self.book.symbol:
-            return
+        """Move the last bar of every pane showing this symbol. A pinned pane only follows its own symbol."""
         for pane in self.book.panes:
-            if not pane.bars:
+            if pane.symbol != symbol or not pane.bars:
                 continue
             bar = pane.bars[-1]
             pane.bars[-1] = Bar(
