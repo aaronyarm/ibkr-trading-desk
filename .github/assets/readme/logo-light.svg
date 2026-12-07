@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="260" height="72" viewBox="0 0 260 72" role="img" aria-label="desk">
+  <defs>
+    <linearGradient id="g" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0" stop-color="#2f6fe0"/>
+      <stop offset="1" stop-color="#7c5cf0"/>
+    </linearGradient>
+  </defs>
+  <rect x="6" y="36.8" width="13" height="27.2" rx="2.5" fill="url(#g)"/>
+  <rect x="24" y="8" width="13" height="56" rx="2.5" fill="url(#g)"/>
+  <rect x="42" y="22" width="13" height="42" rx="2.5" fill="url(#g)"/>
+  <text x="70" y="61" font-family="Inter, 'Segoe UI', -apple-system, Helvetica, Arial, sans-serif" font-size="62" font-weight="700" letter-spacing="-0.5" fill="#0f1520">desk</text>
+</svg>
