@@ -18,34 +18,13 @@ import type { Bar, ChartMark, Drawing, Levels, NewsBrief, NewsDetail, PriceAlert
 import { onCross, publishCross } from "./bus";
 import type { NewsMode } from "./layout";
 import { compact, orderPrice, px, roundPx } from "./format";
+import { C, useTheme } from "./theme";
 
 type Command = { id: number; type: "fit" | "in" | "out" | "hline" } | null;
 type Point = { time: number; value: number };
 type Overlay = { key: string; label: string; color: string; calc: (bars: Bar[]) => Point[] };
 export type Goto = { id: number; time: number } | null;
 
-const C = {
-  // Matches the tokens in styles.css.
-  bg: "#141c28",
-  text: "#98a9bf",
-  grid: "rgba(36,49,68,0.6)",
-  border: "#243144",
-  up: "#4fc49d",
-  down: "#ef7f8c",
-  stop: "#e7bb73",
-  ext: "#f5a524",
-  accent: "#8ab4ff",
-  orh: "#b39dff",
-  avg: "#98a9bf",
-  line: "#b4c2d6",
-  volMa: "#f2d24b",
-  alert: "#c792ea",
-  avwap: "#ff9f43",
-  channel: "rgba(152, 169, 191, 0.55)",
-  keltner: "rgba(90, 200, 190, 0.6)",
-  level: "#7f91a8",
-  high52: "#d7e0ec",
-};
 const VOL_MA = 50;
 const DAILY = ["1 day", "1 week", "1 month"];
 const HOLD_MS = 2500;
@@ -168,6 +147,7 @@ function orderLine(order: WorkingOrder): { color: string; title: string } {
 }
 
 export function ChartPane(props: Props) {
+  const theme = useTheme();
   const plotRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const candleRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
@@ -237,7 +217,7 @@ export function ChartPane(props: Props) {
   const settledRef = useRef<Bar | undefined>(undefined);
   const [hover, setHover] = useState<Hover>(null);
   const [flash, setFlash] = useState<number | null>(null);
-  const overlays = useMemo(() => overlaysFor(props.barSize), [props.barSize]);
+  const overlays = useMemo(() => overlaysFor(props.barSize), [props.barSize, theme]);
   const intraday = !DAILY.includes(props.barSize);
 
   const drawingKey = useMemo(
@@ -295,8 +275,8 @@ export function ChartPane(props: Props) {
       localization: { timeFormatter: (time: Time) => crossLabel(time, DAILY.includes(live.current.barSize)) },
       crosshair: {
         mode: CrosshairMode.Normal,
-        vertLine: { color: "#67788f", labelBackgroundColor: "#324257" },
-        horzLine: { color: "#67788f", labelBackgroundColor: "#324257" },
+        vertLine: { color: C.cross, labelBackgroundColor: C.crossLabel },
+        horzLine: { color: C.cross, labelBackgroundColor: C.crossLabel },
       },
     });
     const candles = chart.addCandlestickSeries({
@@ -472,7 +452,7 @@ export function ChartPane(props: Props) {
   useEffect(() => {
     for (const [key, series] of overlayRef.current) series.applyOptions({ visible: studyShow(props.studies, key).line });
     volMaRef.current?.applyOptions({ visible: studyShow(props.studies, "volma").line });
-  }, [studyKey, props.barSize]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [studyKey, props.barSize, theme]); // eslint-disable-line react-hooks/exhaustive-deps
   // RS of the benchmark against itself is a flat line.
   const showRs = props.barSize === "1 day" && props.overlays.includes("rs") && props.symbol !== "SPY";
   const rsPoints = useMemo(() => (showRs ? rsLine(props.bars, props.benchmark) : []), [showRs, props.bars, props.benchmark]);
@@ -494,7 +474,7 @@ export function ChartPane(props: Props) {
     if (!rs) return;
     rs.setData(rsPoints.map((point) => ({ time: point.time as UTCTimestamp, value: point.value })));
     rs.setMarkers(rsDots.map((time) => ({ time: time as UTCTimestamp, position: "inBar" as const, shape: "circle" as const, color: RS_COLOR, size: 0.5 })));
-  }, [rsPoints, rsDots, props.barSize]);
+  }, [rsPoints, rsDots, props.barSize, theme]);
 
   const showDonchian = props.overlays.includes("donchian");
   const showKeltner = props.overlays.includes("keltner");
@@ -509,7 +489,7 @@ export function ChartPane(props: Props) {
     put("dcL", channels.dc?.lower);
     put("kcU", channels.kc?.upper);
     put("kcL", channels.kc?.lower);
-  }, [channels, props.barSize]);
+  }, [channels, props.barSize, theme]);
 
   // Anchored VWAPs: one line per anchor, on every timeframe.
   const anchors = props.drawings.filter((item) => item.kind === "avwap" && item.t1 != null);
@@ -533,14 +513,14 @@ export function ChartPane(props: Props) {
       // A daily anchor is stamped at midnight UTC, so an intraday chart starts at that day's first bar.
       series.setData(anchoredVwap(props.bars, item.t1 as number).map((point) => ({ time: point.time as UTCTimestamp, value: point.value })));
     }
-  }, [anchorKey, props.bars, props.barSize]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [anchorKey, props.bars, props.barSize, theme]); // eslint-disable-line react-hooks/exhaustive-deps
   const volAvgAt = useMemo(() => new Map(volAvg.map((point) => [point.time, point.value])), [volAvg]);
 
   // Pre- and post-market bars draw dimmed so the regular session stands out.
   const candle = (bar: Bar) => {
     const base = { time: bar.time as UTCTimestamp, open: bar.open, high: bar.high, low: bar.low, close: bar.close };
     if (!intraday || inSession(bar.time)) return base;
-    const tint = bar.close >= bar.open ? "rgba(79,196,157,0.32)" : "rgba(239,127,140,0.32)";
+    const tint = bar.close >= bar.open ? C.sessionUp : C.sessionDown;
     return { ...base, color: tint, borderColor: tint, wickColor: tint };
   };
 
@@ -559,7 +539,7 @@ export function ChartPane(props: Props) {
       return;
     }
     const nextSig = `${props.symbol}|${props.barSize}|${props.range}|${props.bars[0]?.time}`;
-    const volumeColor = (bar: Bar) => (bar.close >= bar.open ? "rgba(79,196,157,0.35)" : "rgba(239,127,140,0.35)");
+    const volumeColor = (bar: Bar) => (bar.close >= bar.open ? C.volUp : C.volDown);
     const grew = props.bars.length - shown.current;
     // The bar before the newest must be the one already drawn; if not, this is different data.
     const settled = props.bars[props.bars.length - 1 - Math.max(grew, 0) - 1];
@@ -623,7 +603,7 @@ export function ChartPane(props: Props) {
     if (props.overlays.includes("trades")) markers.push(...tradeMarkers(props.bars, props.marks, !intraday));
     markers.sort((a, b) => (a.time as number) - (b.time as number));
     candles.setMarkers(markers);
-  }, [markerKey, props.barSize, tradeKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [markerKey, props.barSize, tradeKey, theme]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!measure) return;
@@ -712,7 +692,7 @@ export function ChartPane(props: Props) {
       if (on("h52")) level("h52", lv.high52w, "52w H", C.high52, LineStyle.LargeDashed);
       if (intraday && on("mid") && lv.dayHigh && lv.dayLow) level("mid", (lv.dayHigh + lv.dayLow) / 2, "Mid", C.line, LineStyle.SparseDotted);
     }
-  }, [orderKey, props.avgCost, props.barSize, orh1, orh5, props.trailLevel, drawingKey, heldTick, levelKey, props.overlays, alertKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [orderKey, props.avgCost, props.barSize, orh1, orh5, props.trailLevel, drawingKey, heldTick, levelKey, props.overlays, alertKey, theme]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Daily, weekly and monthly bars end at the regular close. Outside 9:30-16:00 the latest trade
   // shows as its own line, labelled Pre or Post, the way TradingView does.
@@ -729,7 +709,7 @@ export function ChartPane(props: Props) {
     const options = { price: props.extPrice, color: C.ext, title: label, lineStyle: LineStyle.Dotted, lineWidth: 1 as const, axisLabelVisible: true };
     if (extLine.current) extLine.current.line.applyOptions(options);
     else extLine.current = { series: candles, line: candles.createPriceLine(options) };
-  }, [props.extPrice, intraday, props.symbol, props.bars.length]);
+  }, [props.extPrice, intraday, props.symbol, props.bars.length, theme]);
 
   // Trendlines live on the bar size they were drawn on.
   useEffect(() => {
@@ -760,7 +740,7 @@ export function ChartPane(props: Props) {
         { time: item.t2 as UTCTimestamp, value: item.p2 as number },
       ]);
     }
-  }, [drawingKey, props.barSize, props.symbol]);
+  }, [drawingKey, props.barSize, props.symbol, theme]);
 
   // Follow the other chart's crosshair.
   useEffect(

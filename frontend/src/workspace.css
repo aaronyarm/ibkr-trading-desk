@@ -199,7 +199,7 @@
 .risk-toggle button span { color: var(--muted); font-size: 11px; font-weight: 500; }
 .risk-toggle button:hover:not(:disabled) { border-color: var(--faint); }
 .risk-toggle button.on { background: rgba(138, 180, 255, 0.16); border-color: rgba(138, 180, 255, 0.7); }
-.risk-toggle button.on span { color: #c2d6f3; }
+.risk-toggle button.on span { color: var(--ink-accent); }
 .order-preview { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--line); }
 .quantity { display: flex; align-items: baseline; gap: 8px; margin: 8px 0 10px; }
 .quantity strong { font-size: 30px; font-weight: 600; letter-spacing: -0.03em; line-height: 1; }
@@ -214,13 +214,14 @@
 .risk-meter span { display: block; height: 100%; background: var(--accent); transition: width 0.2s ease; }
 .cap-note { margin: 6px 0 0; font-size: 11px; color: var(--stop); }
 .ws ~ .toasts, .ws .toasts { right: auto; left: 50%; transform: translateX(-50%); top: 62px; }
-.preview-error { margin: 8px 0 0; padding: 8px 10px; border-radius: var(--radius-sm); background: var(--down-soft); color: #ffc0c7; font-size: 12px; border: 1px solid rgba(239, 127, 140, 0.3); }
+.preview-error { margin: 8px 0 0; padding: 8px 10px; border-radius: var(--radius-sm); background: var(--down-soft); color: var(--ink-down); font-size: 12px; border: 1px solid rgba(239, 127, 140, 0.3); }
 .btn.entry-go {
   width: 100%; min-height: 42px; margin-top: 14px; justify-content: center; gap: 12px; font-size: 14px; font-weight: 650;
-  background: var(--up); border-color: var(--up); color: #062a1e;
+  background: var(--up); border-color: var(--up); color: var(--on-buy);
 }
 .btn.entry-go:hover:not(:disabled) { background: #6fd4b0; border-color: #6fd4b0; }
-.btn.entry-go kbd { color: rgba(6, 42, 30, 0.75); border-color: rgba(6, 42, 30, 0.35); }
+html[data-theme="light"] .btn.entry-go:hover:not(:disabled) { background: #0b7353; border-color: #0b7353; }
+.btn.entry-go kbd { color: color-mix(in srgb, var(--on-buy) 75%, transparent); border-color: color-mix(in srgb, var(--on-buy) 35%, transparent); }
 .btn.entry-go:disabled { background: var(--raised); border-color: var(--line-strong); color: var(--muted); }
 .entry-actions {
   position: sticky; bottom: -16px; z-index: 2; margin: 14px -16px -16px; padding: 10px 16px 12px;

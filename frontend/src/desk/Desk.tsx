@@ -18,6 +18,7 @@ import { MacroButtons } from "./Macros";
 import { SessionClock } from "./SessionClock";
 import { PhoneStatus } from "./PhoneStatus";
 import { Frozen } from "./Frozen";
+import { setTheme, useTheme } from "./theme";
 import { usePhoneViewport } from "./viewport";
 import { TradePanel, entryAction, loadEntry, saveEntry, type Entry, type StopBasis, type TrailConfig } from "./TradePanel";
 import { BAR_SIZES, RANGES, type AuditEntry, type ChartMark, type Drawing, type NewsBrief, type PendingAction, type WorkingOrder, type DeskState, type Pane, type Events, type NewsDetail, type Pending, type Preview, type Quote } from "./types";
@@ -835,6 +836,7 @@ export function Desk(props: { popout?: string }) {
                 >
                   Settings
                 </button>
+                <ThemeMenuItem onDone={() => setMenuOpen(false)} />
                 <button
                   role="menuitem"
                   className={stopAsked ? "danger" : ""}
@@ -852,6 +854,7 @@ export function Desk(props: { popout?: string }) {
           </div>
         ) : (
           <div className="app-tools">
+            <ThemeButton />
             <button className="icon-btn" title={`Keyboard (${keys.help || "?"})`} aria-label="Keyboard shortcuts" onClick={() => setKeysOpen(true)}>
               <Icon path="M3 7h18v10H3zM6 10h1M9 10h1M12 10h1M15 10h1M18 10h0M7 14h10" />
             </button>
@@ -1412,6 +1415,40 @@ function Toasts(props: { items: Toast[] }) {
         </div>
       ))}
     </div>
+  );
+}
+
+const SUN = "M12 3v2M12 19v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M3 12h2M19 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z";
+const MOON = "M21 14.5A8.5 8.5 0 1 1 9.5 3a7 7 0 0 0 11.5 11.5z";
+
+function ThemeButton() {
+  const theme = useTheme();
+  const light = theme === "light";
+  return (
+    <button
+      className="icon-btn"
+      title={light ? "Dark theme" : "Light theme"}
+      aria-label={light ? "Switch to dark theme" : "Switch to light theme"}
+      onClick={() => setTheme(light ? "dark" : "light")}
+    >
+      <Icon path={light ? MOON : SUN} />
+    </button>
+  );
+}
+
+function ThemeMenuItem(props: { onDone: () => void }) {
+  const theme = useTheme();
+  const light = theme === "light";
+  return (
+    <button
+      role="menuitem"
+      onClick={() => {
+        setTheme(light ? "dark" : "light");
+        props.onDone();
+      }}
+    >
+      {light ? "Dark theme" : "Light theme"}
+    </button>
   );
 }
 
