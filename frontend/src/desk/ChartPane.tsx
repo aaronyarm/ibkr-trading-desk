@@ -539,14 +539,15 @@ export function ChartPane(props: Props) {
   }, [anchorKey, props.bars, props.barSize]); // eslint-disable-line react-hooks/exhaustive-deps
   const volAvgAt = useMemo(() => new Map(volAvg.map((point) => [point.time, point.value])), [volAvg]);
 
-  // Outside the regular session the candle takes the session color from the Levels menu.
+  // Outside the regular session the wick and border take the session color. The body stays
+  // the up or down color, so a session tint cannot repaint a run of candles.
   const sessionKey = `${ink.pre}|${ink.post}|${ink.overnight}`;
   const candle = (bar: Bar) => {
     const base = { time: bar.time as UTCTimestamp, open: bar.open, high: bar.high, low: bar.low, close: bar.close };
     const kind = sessionOf(bar.time);
     if (!intraday || kind === "rth") return base;
     const tint = kind === "pre" ? ink.pre : kind === "post" ? ink.post : ink.overnight;
-    return { ...base, color: tint, borderColor: tint, wickColor: tint };
+    return { ...base, borderColor: tint, wickColor: tint };
   };
 
   useEffect(() => {
