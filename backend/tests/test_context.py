@@ -25,11 +25,12 @@ def test_premarket_range_ignores_the_session_and_other_days():
     today = date(2026, 10, 16)
     bars = [
         _bar(date(2026, 10, 15), 8, 0, 99, 1),
+        _bar(today, 2, 0, 50.0, 1.0),
         _bar(today, 4, 0, 10.5, 10.0),
         _bar(today, 9, 25, 11.2, 10.4),
         _bar(today, 9, 30, 15.0, 9.0),
     ]
-    assert premarket_range(bars, today) == (11.2, 10.0)
+    assert premarket_range(bars, today) == (11.2, 10.0, 11.2)
     assert premarket_range(bars, date(2026, 10, 17)) is None
 
 
@@ -38,10 +39,10 @@ def test_levels_use_the_last_finished_session():
     utc = lambda y, m, d: int(datetime(y, m, d, tzinfo=timezone.utc).timestamp())
     book.daily["RKLB"] = [Bar(utc(2020, 1, 2), 9, 12, 8, 11, 100), Bar(utc(2099, 1, 1), 11, 13, 10, 12, 100)]
     book.quotes["RKLB"] = Quote(0, 0, 12, 11, 13, 10, 100, open=11.5)
-    book.premarket["RKLB"] = (11.8, 11.1)
+    book.premarket["RKLB"] = (11.8, 11.1, 11.4)
     got = levels(book, "RKLB")
     assert (got["prevHigh"], got["prevLow"], got["prevClose"]) == (12, 8, 11)
-    assert got["open"] == 11.5 and got["pmHigh"] == 11.8 and got["pmLow"] == 11.1
+    assert got["open"] == 11.5 and got["pmHigh"] == 11.8 and got["pmLow"] == 11.1 and got["pmClose"] == 11.4
 
 
 def test_quote_carries_gap_halt_and_fundamentals():

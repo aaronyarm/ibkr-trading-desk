@@ -12,7 +12,7 @@ import {
   type UTCTimestamp,
 } from "lightweight-charts";
 import { anchoredVwap, donchian, ema, keltner, sma, volumeSma, vwap } from "./indicators";
-import { LinkChip, OverlayMenu, RS_COLOR, StudiesMenu, studyShow, type Studies, rsLeads, rsLine, tradeMarkers, type OverlayKey } from "./chartExtras";
+import { DEFAULT_LEVEL_COLORS, LinkChip, OverlayMenu, RS_COLOR, StudiesMenu, studyShow, type LevelColors, type Studies, rsLeads, rsLine, tradeMarkers, type OverlayKey } from "./chartExtras";
 import { SENTIMENT_COLOR, barDays, bucketNews, bucketTone, matchBar, newsTime, type Bucket } from "./news";
 import type { Bar, ChartMark, Drawing, Levels, NewsBrief, NewsDetail, PriceAlert, WorkingOrder } from "./types";
 import { onCross, publishCross } from "./bus";
@@ -142,6 +142,8 @@ type Props = {
   benchmark: [number, number][];
   overlays: OverlayKey[];
   onOverlays: (next: OverlayKey[]) => void;
+  levelColors: LevelColors;
+  onLevelColors: (next: LevelColors) => void;
   studies: Studies;
   onStudies: (next: Studies) => void;
   // Avg cost minus stop for the open position, so the measure tool can show R.
@@ -168,6 +170,7 @@ function orderLine(order: WorkingOrder): { color: string; title: string } {
 }
 
 export function ChartPane(props: Props) {
+  const ink = props.levelColors ?? DEFAULT_LEVEL_COLORS;
   const plotRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const candleRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
@@ -536,12 +539,15 @@ export function ChartPane(props: Props) {
   }, [anchorKey, props.bars, props.barSize]); // eslint-disable-line react-hooks/exhaustive-deps
   const volAvgAt = useMemo(() => new Map(volAvg.map((point) => [point.time, point.value])), [volAvg]);
 
-  // Pre- and post-market bars draw dimmed so the regular session stands out.
+  // Outside the regular session the wick and border take the session color. The body stays
+  // the up or down color, so a session tint cannot repaint a run of candles.
+  const sessionKey = `${ink.pre}|${ink.post}|${ink.overnight}`;
   const candle = (bar: Bar) => {
     const base = { time: bar.time as UTCTimestamp, open: bar.open, high: bar.high, low: bar.low, close: bar.close };
-    if (!intraday || inSession(bar.time)) return base;
-    const tint = bar.close >= bar.open ? "rgba(79,196,157,0.32)" : "rgba(239,127,140,0.32)";
-    return { ...base, color: tint, borderColor: tint, wickColor: tint };
+    const kind = sessionOf(bar.time);
+    if (!intraday || kind === "rth") return base;
+    const tint = kind === "pre" ? ink.pre : kind === "post" ? ink.post : ink.overnight;
+    return { ...base, borderColor: tint, wickColor: tint };
   };
 
   useEffect(() => {
@@ -558,7 +564,7 @@ export function ChartPane(props: Props) {
       settledRef.current = undefined;
       return;
     }
-    const nextSig = `${props.symbol}|${props.barSize}|${props.range}|${props.bars[0]?.time}`;
+    const nextSig = `${props.symbol}|${props.barSize}|${props.range}|${props.bars[0]?.time}|${sessionKey}`;
     const volumeColor = (bar: Bar) => (bar.close >= bar.open ? "rgba(79,196,157,0.35)" : "rgba(239,127,140,0.35)");
     const grew = props.bars.length - shown.current;
     // The bar before the newest must be the one already drawn; if not, this is different data.
@@ -589,7 +595,7 @@ export function ChartPane(props: Props) {
     }
     shown.current = props.bars.length;
     settledRef.current = props.bars[props.bars.length - 2];
-  }, [props.bars, props.symbol, props.barSize, props.range, computed, volAvg]);
+  }, [props.bars, props.symbol, props.barSize, props.range, computed, volAvg, sessionKey]);
 
   const lastMark = props.marks[props.marks.length - 1];
   const tradeKey = `${props.overlays.includes("trades")}|${props.marks.length}|${lastMark?.t}|${props.bars.length}|${props.bars[0]?.time}`;
@@ -678,8 +684,8 @@ export function ChartPane(props: Props) {
       lines.current.set(key, candles.createPriceLine({ price, color, title, lineStyle: style, lineWidth: width }));
     };
     if (props.avgCost) add("avg", props.avgCost, C.high52, "Avg", LineStyle.Dashed, 2);
-    if (orh1) add("orh1", orh1, C.orh, "ORH 1", LineStyle.Dotted);
-    if (orh5 && orh5 !== orh1) add("orh5", orh5, C.orh, "ORH 5", LineStyle.Dotted);
+    if (orh1 && props.overlays.includes("orh1")) add("orh1", orh1, C.orh, "ORH 1", LineStyle.Dotted);
+    if (orh5 && orh5 !== orh1 && props.overlays.includes("orh5")) add("orh5", orh5, C.orh, "ORH 5", LineStyle.Dotted);
     if (props.trailLevel) add("trail", props.trailLevel, C.stop, "Trail", LineStyle.SparseDotted, 2);
     for (const order of ordersRef.current) {
       const price = orderPrice(order);
@@ -700,19 +706,20 @@ export function ChartPane(props: Props) {
         if (price != null && price > 0) add(`lv:${key}`, price, color, title, style, 1);
       };
       if (intraday && on("prev")) {
-        level("pdh", lv.prevHigh, "PDH");
-        level("pdl", lv.prevLow, "PDL");
-        level("pdc", lv.prevClose, "PDC", C.level, LineStyle.SparseDotted);
+        level("pdh", lv.prevHigh, "PDH", ink.pdh);
+        level("pdl", lv.prevLow, "PDL", ink.pdl);
+        level("pdc", lv.prevClose, "PDC", ink.pdc, LineStyle.SparseDotted);
       }
       if (intraday && on("open")) level("open", lv.open, "Open", C.line, LineStyle.SparseDotted);
       if (intraday && on("pm")) {
-        level("pmh", lv.pmHigh, "PMH", C.stop);
-        level("pml", lv.pmLow, "PML", C.stop);
+        level("pmh", lv.pmHigh, "PMH", ink.pmh);
+        level("pml", lv.pmLow, "PML", ink.pml);
+        level("pmc", lv.pmClose ?? null, "PMC", ink.pmc, LineStyle.SparseDotted);
       }
       if (on("h52")) level("h52", lv.high52w, "52w H", C.high52, LineStyle.LargeDashed);
       if (intraday && on("mid") && lv.dayHigh && lv.dayLow) level("mid", (lv.dayHigh + lv.dayLow) / 2, "Mid", C.line, LineStyle.SparseDotted);
     }
-  }, [orderKey, props.avgCost, props.barSize, orh1, orh5, props.trailLevel, drawingKey, heldTick, levelKey, props.overlays, alertKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [orderKey, props.avgCost, props.barSize, orh1, orh5, props.trailLevel, drawingKey, heldTick, levelKey, props.overlays, alertKey, ink]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Daily, weekly and monthly bars end at the regular close. Outside 9:30-16:00 the latest trade
   // shows as its own line, labelled Pre or Post, the way TradingView does.
@@ -1067,7 +1074,7 @@ export function ChartPane(props: Props) {
         <div className="pane-tools">
         <LinkChip link={props.link} symbol={props.symbol} onLink={props.onLink} />
         <StudiesMenu studies={props.studies} daily={!intraday} onChange={props.onStudies} />
-        <OverlayMenu on={props.overlays} onChange={props.onOverlays} />
+        <OverlayMenu on={props.overlays} onChange={props.onOverlays} colors={ink} onColors={props.onLevelColors} />
         <NewsMenu mode={props.newsMode} count={newsCount} total={props.news.length} onMode={props.onNewsMode} />
         <button
           className="icon-btn sm"
@@ -1324,10 +1331,18 @@ function extendedLabel(stamp: number): "Pre" | "Post" | null {
   return null;
 }
 
-function inSession(stamp: number): boolean {
+type SessionKind = "rth" | "pre" | "post" | "overnight";
+
+/** Regular hours 9:30–16:00, premarket 4:00–9:30, after hours 16:00–20:00, otherwise overnight. Weekends are overnight. */
+function sessionOf(stamp: number): SessionKind {
+  const day = WEEKDAY.format(new Date(stamp * 1000));
+  if (day === "Sat" || day === "Sun") return "overnight";
   const [hour, minute] = SESSION.format(new Date(stamp * 1000)).split(":").map(Number);
   const minutes = hour * 60 + minute;
-  return minutes >= 570 && minutes < 960;
+  if (minutes >= 570 && minutes < 960) return "rth";
+  if (minutes >= 240 && minutes < 570) return "pre";
+  if (minutes >= 960 && minutes < 1200) return "post";
+  return "overnight";
 }
 
 export const SHORT: Record<string, string> = {

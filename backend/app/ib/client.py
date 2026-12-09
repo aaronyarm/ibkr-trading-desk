@@ -450,7 +450,7 @@ class IbBroker:
         return [_ib_bar(bar) for bar in rows]
 
     async def ensure_premarket(self, symbol: str) -> None:
-        """Today's premarket high and low (4:00-9:30 New York) for one symbol."""
+        """Today's premarket high, low and close (4:00-9:30 New York) for one symbol."""
         today = ny_today()
         try:
             contract = await self._contract(symbol)
