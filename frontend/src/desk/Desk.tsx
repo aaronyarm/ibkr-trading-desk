@@ -2,8 +2,9 @@ import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { applyBook, applyTick } from "./apply";
 import { BookPanel, type DockTab } from "./BookPanel";
 import { ChartPane, SHORT, type Goto } from "./ChartPane";
+import { DEFAULT_LEVEL_COLORS } from "./chartExtras";
 import { ChartGuard } from "./ChartGuard";
-import { DEFAULT_LAYOUT, LIMITS, clamp, loadLayout, saveLayout, useNarrow, usePhone, type Layout } from "./layout";
+import { DEFAULT_LAYOUT, LIMITS, clamp, loadLayout, normalizeLayout, saveLayout, useNarrow, usePhone, type Layout } from "./layout";
 import { Watchlist } from "./Watchlist";
 import { NewsPanel, type NewsFocus } from "./NewsPanel";
 import { LogPanel } from "./LogPanel";
@@ -628,6 +629,8 @@ export function Desk(props: { popout?: string }) {
         benchmark={state.benchmark ?? []}
         overlays={layout.overlays}
         onOverlays={(next) => setLayout((current) => ({ ...current, overlays: next }))}
+        levelColors={layout.levelColors ?? DEFAULT_LEVEL_COLORS}
+        onLevelColors={(next) => setLayout((current) => ({ ...current, levelColors: next }))}
         studies={layout.studies ?? {}}
         onStudies={(next) => setLayout((current) => ({ ...current, studies: next }))}
         alerts={state.alerts ?? []}
@@ -962,7 +965,7 @@ export function Desk(props: { popout?: string }) {
                 current={layout}
                 panes={state.panes}
                 onApply={(saved) => {
-                  setLayout({ ...DEFAULT_LAYOUT, ...saved.layout });
+                  setLayout(normalizeLayout(saved.layout));
                   for (const pane of saved.panes) {
                     control({
                       type: "pane",

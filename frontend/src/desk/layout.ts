@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { DEFAULT_OVERLAYS, type OverlayKey, type Studies } from "./chartExtras";
+import { DEFAULT_LEVEL_COLORS, DEFAULT_OVERLAYS, OVERLAYS, levelColorsFrom, type LevelColors, type OverlayKey, type Studies } from "./chartExtras";
 
 // How the trader arranged the screen. Kept in this browser only.
 export type NewsMode = "all" | "positive" | "negative" | "off";
@@ -21,6 +21,10 @@ export type Layout = {
   newsMode: Record<string, NewsMode>;
   // Levels and studies shown on every chart.
   overlays: OverlayKey[];
+  // Colors for prior-day and premarket lines, and for extended-session candles.
+  levelColors: LevelColors;
+  // Set once ORH 1 and ORH 5 joined the level list, so older layouts keep those lines on.
+  levelRev?: number;
   // Moving-average and volume-average labels and lines, for every chart.
   studies: Studies;
 };
@@ -38,8 +42,28 @@ export const DEFAULT_LAYOUT: Layout = {
   watchOpen: true,
   newsMode: {},
   overlays: DEFAULT_OVERLAYS,
+  levelColors: DEFAULT_LEVEL_COLORS,
+  levelRev: 1,
   studies: {},
 };
+
+const OVERLAY_KEYS = new Set<string>(OVERLAYS.map((item) => item.key));
+
+export function normalizeLayout(saved: Partial<Layout> | null | undefined): Layout {
+  const raw = saved ?? {};
+  const listed = Array.isArray(raw.overlays) ? raw.overlays : DEFAULT_OVERLAYS;
+  const overlays = listed.filter((key): key is OverlayKey => OVERLAY_KEYS.has(key));
+  const withOrh = raw.levelRev ? overlays : [...new Set<OverlayKey>([...overlays, "orh1", "orh5"])];
+  return {
+    ...DEFAULT_LAYOUT,
+    ...raw,
+    overlays: withOrh,
+    levelColors: levelColorsFrom(raw.levelColors),
+    levelRev: 1,
+    studies: raw.studies ?? {},
+    newsMode: raw.newsMode ?? {},
+  };
+}
 
 export const LIMITS = {
   split: [0.15, 0.85],
@@ -59,7 +83,7 @@ export function loadLayout(): Layout {
   try {
     const raw = window.localStorage.getItem(KEY);
     if (!raw) return DEFAULT_LAYOUT;
-    return { ...DEFAULT_LAYOUT, ...JSON.parse(raw) };
+    return normalizeLayout(JSON.parse(raw));
   } catch {
     return DEFAULT_LAYOUT;
   }

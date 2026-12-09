@@ -219,6 +219,8 @@ def _times(end: datetime, count: int, step: int) -> list[int]:
 
 NY = ZoneInfo("America/New_York")
 SESSION_OPEN = dt_time(9, 30)
+# US equity premarket. Bars before this are the overnight session, not the premarket range.
+PREMARKET_OPEN = dt_time(4, 0)
 
 
 @dataclass
@@ -322,13 +324,17 @@ def ny_today() -> date:
     return datetime.now(NY).date()
 
 
-def premarket_range(bars: list[Bar], day) -> tuple[float, float] | None:
-    """High and low of the intraday bars on `day` that start before the 9:30 New York open."""
+def premarket_range(bars: list[Bar], day) -> tuple[float, float, float] | None:
+    """High, low and last close of the 4:00–9:30 New York premarket on `day`.
+
+    Overnight bars, before 4:00, are left out. The close is the last premarket bar's close.
+    """
     picked = []
     for bar in bars:
         stamp = datetime.fromtimestamp(bar.time, NY)
-        if stamp.date() == day and stamp.time() < SESSION_OPEN:
+        if stamp.date() == day and PREMARKET_OPEN <= stamp.time() < SESSION_OPEN:
             picked.append(bar)
     if not picked:
         return None
-    return max(bar.high for bar in picked), min(bar.low for bar in picked)
+    last = max(picked, key=lambda bar: bar.time)
+    return max(bar.high for bar in picked), min(bar.low for bar in picked), last.close

@@ -3,19 +3,62 @@ import type { SeriesMarker, Time, UTCTimestamp } from "lightweight-charts";
 import type { Bar, ChartMark } from "./types";
 
 // Chart extras the trader can switch on and off for every chart at once.
-export type OverlayKey = "prev" | "open" | "pm" | "h52" | "rs" | "trades" | "mid" | "donchian" | "keltner";
+export type OverlayKey = "prev" | "open" | "pm" | "orh1" | "orh5" | "h52" | "rs" | "trades" | "mid" | "donchian" | "keltner";
 export const OVERLAYS: { key: OverlayKey; label: string; hint: string }[] = [
   { key: "trades", label: "My trades", hint: "Fill arrows and stop placements" },
   { key: "rs", label: "RS line vs SPY", hint: "Daily · dot = RS high before price" },
   { key: "prev", label: "Prior day H / L / C", hint: "Intraday" },
   { key: "open", label: "Today's open", hint: "Intraday" },
-  { key: "pm", label: "Premarket H / L", hint: "Intraday" },
+  { key: "pm", label: "Premarket H / L / C", hint: "Intraday · 4:00–9:30" },
+  { key: "orh1", label: "ORH 1", hint: "Intraday · 1 minute opening range high" },
+  { key: "orh5", label: "ORH 5", hint: "Intraday · 5 minute opening range high" },
   { key: "h52", label: "52-week high", hint: "All charts" },
   { key: "mid", label: "Day midpoint", hint: "Intraday · half the day's range" },
   { key: "donchian", label: "Donchian 20", hint: "Highest high / lowest low, 20 bars" },
   { key: "keltner", label: "Keltner bands", hint: "20 EMA ± 2 ATR(10)" },
 ];
-export const DEFAULT_OVERLAYS: OverlayKey[] = ["trades", "rs", "prev", "open", "pm", "h52"];
+export const DEFAULT_OVERLAYS: OverlayKey[] = ["trades", "rs", "prev", "open", "pm", "orh1", "orh5", "h52"];
+
+// Line colors the Levels menu can change. Kept with the layout, in this browser only.
+export type LevelColorKey = "pdh" | "pdl" | "pdc" | "pmh" | "pml" | "pmc" | "pre" | "post" | "overnight";
+export type LevelColors = Record<LevelColorKey, string>;
+export const DEFAULT_LEVEL_COLORS: LevelColors = {
+  pdh: "#7f91a8",
+  pdl: "#7f91a8",
+  pdc: "#7f91a8",
+  pmh: "#e7bb73",
+  pml: "#e7bb73",
+  pmc: "#e7bb73",
+  pre: "#5b8def",
+  post: "#c084fc",
+  overnight: "#f0a04b",
+};
+
+const PRIOR_SWATCHES: { key: LevelColorKey; label: string }[] = [
+  { key: "pdh", label: "H" },
+  { key: "pdl", label: "L" },
+  { key: "pdc", label: "C" },
+];
+const PM_SWATCHES: { key: LevelColorKey; label: string }[] = [
+  { key: "pmh", label: "H" },
+  { key: "pml", label: "L" },
+  { key: "pmc", label: "C" },
+];
+const SESSION_SWATCHES: { key: LevelColorKey; label: string }[] = [
+  { key: "pre", label: "Premarket" },
+  { key: "post", label: "After hours" },
+  { key: "overnight", label: "Overnight" },
+];
+
+export function levelColorsFrom(saved: Partial<LevelColors> | undefined): LevelColors {
+  const next = { ...DEFAULT_LEVEL_COLORS };
+  if (!saved) return next;
+  for (const key of Object.keys(DEFAULT_LEVEL_COLORS) as LevelColorKey[]) {
+    const value = saved[key];
+    if (typeof value === "string" && /^#[0-9a-fA-F]{6}$/.test(value)) next[key] = value;
+  }
+  return next;
+}
 
 export const RS_COLOR = "#5aa9ff";
 const RS_LOOKBACK = 250;
@@ -247,7 +290,35 @@ export function StudiesMenu(props: { studies: Studies; daily: boolean; onChange:
   );
 }
 
-export function OverlayMenu(props: { on: OverlayKey[]; onChange: (next: OverlayKey[]) => void }) {
+function Swatches(props: {
+  items: { key: LevelColorKey; label: string }[];
+  colors: LevelColors;
+  name: string;
+  onChange: (key: LevelColorKey, value: string) => void;
+}) {
+  return (
+    <div className="level-swatches" onPointerDown={(event) => event.stopPropagation()}>
+      {props.items.map((item) => (
+        <label key={item.key} className="level-swatch">
+          <input
+            type="color"
+            aria-label={`${props.name} ${item.label} color`}
+            value={props.colors[item.key]}
+            onChange={(event) => props.onChange(item.key, event.target.value)}
+          />
+          <span>{item.label}</span>
+        </label>
+      ))}
+    </div>
+  );
+}
+
+export function OverlayMenu(props: {
+  on: OverlayKey[];
+  onChange: (next: OverlayKey[]) => void;
+  colors: LevelColors;
+  onColors: (next: LevelColors) => void;
+}) {
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -259,6 +330,9 @@ export function OverlayMenu(props: { on: OverlayKey[]; onChange: (next: OverlayK
     return () => window.removeEventListener("pointerdown", close);
   }, [open]);
   const count = props.on.length;
+  const colors = props.colors ?? DEFAULT_LEVEL_COLORS;
+  const paint = (key: LevelColorKey, value: string) => props.onColors({ ...colors, [key]: value });
+  const swatches = (key: OverlayKey) => (key === "prev" ? PRIOR_SWATCHES : key === "pm" ? PM_SWATCHES : null);
   return (
     <div className="news-menu" ref={box}>
       <button className={`chip-toggle ${count ? "on" : ""}`} onClick={() => setOpen((value) => !value)} aria-haspopup="menu" aria-expanded={open} title="Levels and studies on every chart">
@@ -271,9 +345,10 @@ export function OverlayMenu(props: { on: OverlayKey[]; onChange: (next: OverlayK
         </svg>
       </button>
       {open ? (
-        <ul className="menu" role="menu">
+        <ul className="menu levels-menu" role="menu">
           {OVERLAYS.map((item) => {
             const checked = props.on.includes(item.key);
+            const row = swatches(item.key);
             return (
               <li key={item.key}>
                 <button
@@ -288,9 +363,14 @@ export function OverlayMenu(props: { on: OverlayKey[]; onChange: (next: OverlayK
                     <small>{item.hint}</small>
                   </span>
                 </button>
+                {row && checked ? <Swatches items={row} colors={colors} name={item.label} onChange={paint} /> : null}
               </li>
             );
           })}
+          <li className="level-sessions">
+            <span>Session candles</span>
+            <Swatches items={SESSION_SWATCHES} colors={colors} name="Session" onChange={paint} />
+          </li>
         </ul>
       ) : null}
     </div>

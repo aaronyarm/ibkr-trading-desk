@@ -162,8 +162,8 @@ class Book:
     daily: dict[str, list[Bar]] = field(default_factory=dict)
     # Float, short interest and sector per symbol, from EP Desk. Shared by both books.
     fundamentals: dict[str, dict] = field(default_factory=dict)
-    # Today's premarket high and low per symbol.
-    premarket: dict[str, tuple[float, float]] = field(default_factory=dict)
+    # Today's premarket high, low and last close per symbol.
+    premarket: dict[str, tuple[float, float, float]] = field(default_factory=dict)
     # Symbols with a waiting price alert: they need a live quote.
     alert_symbols: list[str] = field(default_factory=list)
     or_high: dict[int, float] = field(default_factory=dict)
@@ -975,6 +975,7 @@ def levels(book: Book, symbol: str) -> dict:
         "open": quote.open if quote and quote.open > 0 else None,
         "pmHigh": pm[0] if pm else None,
         "pmLow": pm[1] if pm else None,
+        "pmClose": pm[2] if pm else None,
         "high52w": stats.high_52w if stats else None,
         "dayHigh": quote.high if quote and quote.high > 0 else None,
         "dayLow": quote.low if quote and quote.low > 0 else None,
