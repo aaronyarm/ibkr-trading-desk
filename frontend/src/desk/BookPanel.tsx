@@ -253,9 +253,65 @@ function Positions(props: { rows: Position[]; active: string; open: Map<string, 
               </tr>
             ))}
           </tbody>
+          <PositionTotals rows={props.rows} />
         </table>
       )}
     </ScrollList>
+  );
+}
+
+const sum = (values: (number | null | undefined)[]) => values.reduce<number>((total, value) => total + (value ?? 0), 0);
+
+/**
+ * Totals under the positions. Money columns are summed per trading currency, so euros never land in the
+ * dollar figure; the first row also carries the currency-free columns (R, share of account, risk).
+ */
+function PositionTotals(props: { rows: Position[] }) {
+  if (props.rows.length < 2) return null;
+  const groups = new Map<string, Position[]>();
+  for (const row of props.rows) {
+    const currency = row.currency || "USD";
+    groups.set(currency, [...(groups.get(currency) ?? []), row]);
+  }
+  const currencies = [...groups.keys()].sort((a, b) => (a === "USD" ? -1 : b === "USD" ? 1 : a.localeCompare(b)));
+  const mixed = currencies.length > 1;
+  const risked = props.rows.filter((row) => row.riskR != null);
+  return (
+    <tfoot>
+      {currencies.map((currency, index) => {
+        const rows = groups.get(currency)!;
+        const first = index === 0;
+        const open = sum(rows.map((row) => row.openPnl));
+        const day = rows.some((row) => row.dayPnl != null) ? sum(rows.map((row) => row.dayPnl)) : null;
+        const realized = sum(rows.map((row) => row.realizedPnl));
+        const unrealized = rows.some((row) => row.unrealizedPnl != null) ? sum(rows.map((row) => row.unrealizedPnl)) : null;
+        const openR = sum(props.rows.map((row) => row.openR));
+        return (
+          <tr key={currency} className="totals">
+            <td title={mixed ? `Totals for the ${rows.length} ${currency} ${rows.length === 1 ? "holding" : "holdings"}, in ${currency}` : undefined}>
+              Total
+              {mixed ? <span className="ccy">{currency}</span> : null}
+            </td>
+            <td />
+            <td />
+            <td />
+            <td />
+            <td />
+            <td className={tone(open)}>{moneyIn(open, currency)}</td>
+            <td className={day == null ? "" : tone(day)}>{moneyIn(day, currency)}</td>
+            <td className={first ? tone(openR) : ""}>{first ? signed(openR) : ""}</td>
+            <td className={realized ? tone(realized) : "faint"}>{realized ? moneyIn(realized, currency) : "—"}</td>
+            <td className={unrealized == null ? "" : tone(unrealized)}>{moneyIn(unrealized, currency)}</td>
+            <td>{first ? num(sum(props.rows.map((row) => row.pctAccount)), 0, "%") : ""}</td>
+            <td>{moneyIn(sum(rows.map((row) => row.qty * row.last)), currency)}</td>
+            <td />
+            <td />
+            <td>{first ? (risked.length ? num(sum(risked.map((row) => row.riskR)), 2) : "—") : ""}</td>
+            <td />
+          </tr>
+        );
+      })}
+    </tfoot>
   );
 }
 
