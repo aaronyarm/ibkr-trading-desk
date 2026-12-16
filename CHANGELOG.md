@@ -6,6 +6,14 @@ Sections: **Added** (new features), **Changed** (behaviour changes), **Fixed** (
 
 ---
 
+## 2026-12-16 — Page perf check
+
+### Added
+
+- **`?perf=1` page check.** Open the desk with `?perf=1` and it measures itself for 30 s after a 5 s settle. It records how busy the page keeps the main thread (a MessageChannel ping loop) and how smooth its frames are (requestAnimationFrame), so it works on an iPhone with no console. The result shows in a box at the bottom left (tap to close) and goes to the desk: `GET /api/page-perf` lists this session's runs, newest first, and each one is logged. A run is thrown away if the page was hidden, or if frames stopped (window covered). Without the flag nothing changes.
+
+---
+
 ## 2026-12-16 — Chart load timing
 
 ### Added

@@ -20,6 +20,7 @@ import { PhoneStatus } from "./PhoneStatus";
 import { Frozen } from "./Frozen";
 import { usePhoneViewport } from "./viewport";
 import { expectChart, setChartTimingReport } from "./chartTiming";
+import { perfRequested, runPerfCheck } from "./perf";
 import { TradePanel, entryAction, loadEntry, saveEntry, type Entry, type StopBasis, type TrailConfig } from "./TradePanel";
 import { BAR_SIZES, RANGES, type AuditEntry, type ChartMark, type Drawing, type NewsBrief, type PendingAction, type WorkingOrder, type DeskState, type Pane, type Events, type NewsDetail, type Pending, type Preview, type Quote } from "./types";
 
@@ -126,12 +127,17 @@ export function Desk(props: { popout?: string }) {
   const lastPrice = useRef<number | null>(null);
   const socket = useRef<WebSocket | null>(null);
   useEffect(() => {
-    setChartTimingReport((message) => {
+    const report = (message: Record<string, unknown>) => {
       const ws = socket.current;
-      if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(message));
-    });
+      if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+      ws.send(JSON.stringify(message));
+      return true;
+    };
+    setChartTimingReport(report);
+    // ?perf=1 measures this page once (main window only) and reports to /api/page-perf.
+    if (perfRequested() && !props.popout) void runPerfCheck(report);
     return () => setChartTimingReport(null);
-  }, []);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const shownSymbol = useRef("");
   const pendingRef = useRef<Pending[]>([]);
   // Called when the desk refuses a send, keyed by message id.

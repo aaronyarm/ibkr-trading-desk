@@ -103,6 +103,7 @@ journalctl -u ibgateway-live -n 200 --no-pager  # IBC / Gateway log
 curl -s http://127.0.0.1:8787/api/state | head -c 400
 curl -s "http://127.0.0.1:8787/api/audit?limit=40"
 curl -s "http://127.0.0.1:8787/api/chart-timing?recent=20"
+curl -s http://127.0.0.1:8787/api/page-perf   # results of ?perf=1 page checks
 ```
 
 The Log tab in the page shows the same audit log live, with CSV export.
