@@ -99,6 +99,12 @@ async def state():
     return desk.state()
 
 
+@app.get("/api/chart-timing")
+async def chart_timing(recent: int = 50):
+    """Click-to-drawn chart times this session: p50/p95 for cached and fresh loads, and the latest switches."""
+    return desk.chart_timing.summary(max(0, min(recent, 1000)))
+
+
 @app.get("/api/audit")
 async def audit(limit: int = 300, kind: str | None = None, symbol: str | None = None):
     return desk.audit.recent(limit, kind, symbol)

@@ -31,6 +31,7 @@ from app.book import (
     sell_stops,
 )
 from app.alerts import CATEGORIES, Alerts
+from app.chart_timing import ChartTimings
 from app.audit import Audit, ny_day
 from app.health import STALE_SECONDS as HEALTH_STALE_SECONDS, assess, before_open, entry_check, extended_hours, in_regular_session, minutes_into_session
 from app.errors import DeskError, GatewayUnreachable
@@ -151,6 +152,7 @@ class Desk:
         # Alert actions waiting for the trader's OK: alert id -> {symbol, action, text, expires}.
         self.pending_actions: dict[int, dict] = {}
         self.ib = None
+        self.chart_timing = ChartTimings()
         self.mode = "demo"
         self.message = ""
         # True while Connect waits for Gateway to start and log in.
@@ -334,6 +336,9 @@ class Desk:
             return
         if kind == "symbol":
             await self._set_symbol(str(msg.get("symbol", "")))
+            return
+        if kind == "chartTiming":
+            self._chart_timing(msg)
             return
         if kind == "pane":
             ext = msg.get("ext")
@@ -572,6 +577,7 @@ class Desk:
         broker.on_drop = lambda: self._remember_book(broker)
         broker.on_resync = lambda: self._check_after_resync(broker)
         broker.on_panes = self._on_panes
+        broker.timings = self.chart_timing
         try:
             await broker.connect(host, port, client_id)
         except DeskError:
@@ -1989,6 +1995,21 @@ class Desk:
                 raise DeskError("Unknown chart pane")
             pane.link = link
         self.store.set_pane_link(pane_id, link)
+
+    def _chart_timing(self, msg: dict) -> None:
+        """The page drew a chart's new bars. Kept for IB charts only; demo bars would skew the numbers.
+
+        A malformed report is dropped quietly: it is a measurement, not a command.
+        """
+        if self.mode not in BROKER_MODES or self.ib is None:
+            return
+        pane_id, symbol = msg.get("paneId"), str(msg.get("symbol", "")).upper()
+        bar_size, range_key = msg.get("barSize"), msg.get("range")
+        if not isinstance(pane_id, str) or not SYMBOL.fullmatch(symbol):
+            return
+        if bar_size not in STEP_SECONDS or range_key not in RANGE_DAYS:
+            return
+        self.chart_timing.rendered(pane_id, symbol, bar_size, range_key, msg.get("ms"))
 
     async def _set_pane(self, pane_id: str, bar_size: str, range_key: str, ext: bool | None = None) -> None:
         if bar_size not in STEP_SECONDS or range_key not in RANGE_DAYS:

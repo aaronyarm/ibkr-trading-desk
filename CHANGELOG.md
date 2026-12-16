@@ -6,6 +6,14 @@ Sections: **Added** (new features), **Changed** (behaviour changes), **Fixed** (
 
 ---
 
+## 2026-12-16 — Chart load timing
+
+### Added
+
+- **Click-to-drawn chart timing.** A symbol or timeframe change starts a clock on each pane it reloads; the page reports back once the new bars are on screen. The desk adds its own parts of a fresh load (contract lookup, IB's history answer, request to landed bars) and keeps a session of these in memory. `GET /api/chart-timing` shows p50/p95/max for cached and fresh loads against the targets (500 ms cached, 1.5 s fresh, at p95), the p50 of each server part, and the latest switches. A switch over its target is logged as a `slow chart` warning. Demo charts are not measured. This is step one of the chart-speed work: the numbers decide what to fix next.
+
+---
+
 ## 2026-12-16 — Bar close countdown
 
 ### Added

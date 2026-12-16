@@ -19,6 +19,7 @@ import { SessionClock } from "./SessionClock";
 import { PhoneStatus } from "./PhoneStatus";
 import { Frozen } from "./Frozen";
 import { usePhoneViewport } from "./viewport";
+import { expectChart, setChartTimingReport } from "./chartTiming";
 import { TradePanel, entryAction, loadEntry, saveEntry, type Entry, type StopBasis, type TrailConfig } from "./TradePanel";
 import { BAR_SIZES, RANGES, type AuditEntry, type ChartMark, type Drawing, type NewsBrief, type PendingAction, type WorkingOrder, type DeskState, type Pane, type Events, type NewsDetail, type Pending, type Preview, type Quote } from "./types";
 
@@ -124,6 +125,13 @@ export function Desk(props: { popout?: string }) {
   const asked = useRef(new Set<string>());
   const lastPrice = useRef<number | null>(null);
   const socket = useRef<WebSocket | null>(null);
+  useEffect(() => {
+    setChartTimingReport((message) => {
+      const ws = socket.current;
+      if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(message));
+    });
+    return () => setChartTimingReport(null);
+  }, []);
   const shownSymbol = useRef("");
   const pendingRef = useRef<Pending[]>([]);
   // Called when the desk refuses a send, keyed by message id.
@@ -266,7 +274,22 @@ export function Desk(props: { popout?: string }) {
       return false;
     }
     ws.send(JSON.stringify(payload));
+    expectCharts(payload);
     return true;
+  }
+
+  // Start the click-to-drawn clock on every pane this change reloads.
+  function expectCharts(payload: Record<string, unknown>) {
+    if (!state) return;
+    if (payload.type === "symbol" && typeof payload.symbol === "string") {
+      // Pinned panes keep their own symbol and do not reload.
+      for (const pane of state.panes) if (!pane.link) expectChart(pane.id, payload.symbol, pane.barSize, pane.range);
+    } else if (payload.type === "pane" && typeof payload.barSize === "string" && typeof payload.range === "string") {
+      const pane = state.panes.find((item) => item.id === payload.paneId);
+      if (!pane) return;
+      const link = typeof payload.link === "string" ? payload.link : pane.link;
+      expectChart(pane.id, link || state.symbol, payload.barSize, payload.range);
+    }
   }
 
   function send(payload: Record<string, unknown>, label = "Sending", onRefused?: () => void) {

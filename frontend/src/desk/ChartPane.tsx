@@ -18,6 +18,7 @@ import { SENTIMENT_COLOR, barDays, bucketNews, bucketTone, matchBar, newsTime, t
 import type { Bar, ChartMark, Drawing, Levels, NewsBrief, NewsDetail, PriceAlert, WorkingOrder } from "./types";
 import { onCross, publishCross } from "./bus";
 import { barCloseAt, formatCountdown } from "./countdown";
+import { chartDrawn } from "./chartTiming";
 import type { NewsMode } from "./layout";
 import { compact, orderPrice, px, roundPx } from "./format";
 
@@ -575,7 +576,10 @@ export function ChartPane(props: Props) {
       for (const overlay of computed) {
         overlayRef.current.get(overlay.key)?.setData(overlay.points.map((point) => ({ time: point.time as UTCTimestamp, value: point.value })));
       }
-      if (signature.current !== nextSig) showRecent(chart, props.bars.length);
+      if (signature.current !== nextSig) {
+        showRecent(chart, props.bars.length);
+        chartDrawn(props.paneId, props.symbol, props.barSize, props.range);
+      }
       signature.current = nextSig;
       shown.current = props.bars.length;
       settledRef.current = props.bars[props.bars.length - 2];

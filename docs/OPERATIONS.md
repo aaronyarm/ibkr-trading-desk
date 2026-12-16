@@ -102,6 +102,7 @@ journalctl -u desk -n 200 --no-pager            # desk log (reconnects, refusals
 journalctl -u ibgateway-live -n 200 --no-pager  # IBC / Gateway log
 curl -s http://127.0.0.1:8787/api/state | head -c 400
 curl -s "http://127.0.0.1:8787/api/audit?limit=40"
+curl -s "http://127.0.0.1:8787/api/chart-timing?recent=20"
 ```
 
 The Log tab in the page shows the same audit log live, with CSV export.
