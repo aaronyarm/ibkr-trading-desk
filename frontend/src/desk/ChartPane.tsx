@@ -3,6 +3,7 @@ import {
   ColorType,
   CrosshairMode,
   LineStyle,
+  MismatchDirection,
   createChart,
   type IChartApi,
   type IPriceLine,
@@ -16,6 +17,7 @@ import { LinkChip, OverlayMenu, RS_COLOR, StudiesMenu, studyShow, type Studies, 
 import { SENTIMENT_COLOR, barDays, bucketNews, bucketTone, matchBar, newsTime, type Bucket } from "./news";
 import type { Bar, ChartMark, Drawing, Levels, NewsBrief, NewsDetail, PriceAlert, WorkingOrder } from "./types";
 import { onCross, publishCross } from "./bus";
+import { barCloseAt, formatCountdown } from "./countdown";
 import type { NewsMode } from "./layout";
 import { compact, orderPrice, px, roundPx } from "./format";
 
@@ -47,6 +49,8 @@ const C = {
   high52: "#d7e0ec",
 };
 const VOL_MA = 50;
+// Half the height of the live price label, so the countdown sits directly under it.
+const COUNT_GAP = 9;
 const DAILY = ["1 day", "1 week", "1 month"];
 const HOLD_MS = 2500;
 // Daily bars are stamped at midnight UTC of their session date.
@@ -781,6 +785,46 @@ export function ChartPane(props: Props) {
     [props.paneId, props.barSize],
   );
 
+  // Time left in the forming bar, in a box under the live price label on the price axis.
+  // A frame loop keeps it on the label while the chart scrolls or rescales, and writes to the
+  // DOM directly so the pane does not re-render every second.
+  const countRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    let frame = 0;
+    let shownText = "";
+    const draw = () => {
+      frame = requestAnimationFrame(draw);
+      const box = countRef.current;
+      const chart = chartRef.current;
+      const candles = candleRef.current;
+      // The series' own last bar is what its price label shows, so follow that, not props.
+      const bar = candles?.dataByIndex(Number.MAX_SAFE_INTEGER, MismatchDirection.NearestLeft) as
+        | { time: number; open: number; close: number }
+        | null
+        | undefined;
+      if (!box) return;
+      const now = Date.now() / 1000;
+      const end = chart && candles && bar ? barCloseAt(props.barSize, bar.time, now, props.ext) : null;
+      const y = end != null && candles && bar ? candles.priceToCoordinate(bar.close) : null;
+      const height = plotRef.current?.clientHeight ?? 0;      const width = chart ? chart.priceScale("right").width() : 0;
+      if (!bar || end == null || y == null || y < 0 || y > height || width <= 0) {
+        if (box.style.display !== "none") box.style.display = "none";
+        return;
+      }
+      const text = formatCountdown(end - now);
+      if (text !== shownText) {
+        box.textContent = text;
+        shownText = text;
+      }
+      box.style.display = "";
+      box.style.width = `${width}px`;
+      box.style.transform = `translateY(${Math.round(y + COUNT_GAP)}px)`;
+      box.style.background = bar.close >= bar.open ? C.up : C.down;
+    };
+    frame = requestAnimationFrame(draw);
+    return () => cancelAnimationFrame(frame);
+  }, [props.barSize, props.ext]);
+
   // Leaving trend mode drops a half-drawn line.
   useEffect(() => {
     if (props.armed === "trend") return;
@@ -1162,6 +1206,7 @@ export function ChartPane(props: Props) {
         {props.bars.length === 0 ? (
           <div className="plot-empty">{props.error ? props.error : `Loading ${props.symbol} · ${props.barSize}…`}</div>
         ) : null}
+        <div className="bar-countdown num" ref={countRef} style={{ display: "none" }} aria-hidden="true" />
         {measure ? <MeasureBox a={measure.a} b={measure.b} riskPerShare={props.riskPerShare} /> : null}
         {autoOff ? (
           <button
