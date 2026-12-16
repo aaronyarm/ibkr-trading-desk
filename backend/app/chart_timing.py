@@ -55,6 +55,8 @@ class ChartTimings:
         # The latest load per pane: what it asked for and when each step happened.
         self._loads: dict[str, dict] = {}
         self._received: float | None = None
+        # Chart loads cancelled because a newer one for the same pane started first.
+        self.cancelled = 0
 
     def received(self) -> None:
         """A symbol or chart change message arrived. The loads it starts are timed from here."""
@@ -162,5 +164,6 @@ class ChartTimings:
             # The targets are for intraday charts; daily and longer loads are kept apart so they do not skew them.
             "intraday": group([row for row in rows if row["barSize"] not in DAILY_BARS]),
             "daily": group([row for row in rows if row["barSize"] in DAILY_BARS]),
+            "cancelledLoads": self.cancelled,
             "recent": rows[-recent:][::-1],
         }
