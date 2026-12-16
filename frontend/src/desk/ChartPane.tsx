@@ -18,6 +18,7 @@ import { SENTIMENT_COLOR, barDays, bucketNews, bucketTone, matchBar, newsTime, t
 import type { Bar, ChartMark, Drawing, Levels, NewsBrief, NewsDetail, PriceAlert, WorkingOrder } from "./types";
 import { onCross, publishCross } from "./bus";
 import { barCloseAt, formatCountdown } from "./countdown";
+import { chartDrawn, forgetChart } from "./chartTiming";
 import type { NewsMode } from "./layout";
 import { compact, orderPrice, px, roundPx } from "./format";
 
@@ -173,6 +174,8 @@ function orderLine(order: WorkingOrder): { color: string; title: string } {
 
 export function ChartPane(props: Props) {
   const plotRef = useRef<HTMLDivElement>(null);
+  // Runs before the bars effect below, so an old wait is gone before this mount's first draw.
+  useEffect(() => forgetChart(props.paneId), [props.paneId]);
   const chartRef = useRef<IChartApi | null>(null);
   const candleRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
   const volumeRef = useRef<ISeriesApi<"Histogram"> | null>(null);
@@ -575,7 +578,10 @@ export function ChartPane(props: Props) {
       for (const overlay of computed) {
         overlayRef.current.get(overlay.key)?.setData(overlay.points.map((point) => ({ time: point.time as UTCTimestamp, value: point.value })));
       }
-      if (signature.current !== nextSig) showRecent(chart, props.bars.length);
+      if (signature.current !== nextSig) {
+        showRecent(chart, props.bars.length);
+        chartDrawn(props.paneId, props.symbol, props.barSize, props.range);
+      }
       signature.current = nextSig;
       shown.current = props.bars.length;
       settledRef.current = props.bars[props.bars.length - 2];

@@ -10,6 +10,7 @@ import time
 from collections import deque
 from datetime import date, datetime, timezone
 
+from app.chart_timing import ChartTimings
 from app.bars import NY, Bar, daily_stats, ib_history_params, ny_today, opening_range, premarket_range, to_12h
 from app.book import STOP_TYPES, WORKING, Book, Fill, Order, Pane, Position, Quote, load_settings, public_state, retire
 from app.ep_feed import LIST_NAME as EP_LIST
@@ -134,6 +135,10 @@ class IbBroker:
         # Not 0: time.monotonic() counts from boot, so a machine up under PANE_RETRY_SECONDS would never retry.
         self._pane_retry_at = float("-inf")
         self.history_ms: deque = deque(maxlen=50)
+        # Click-to-drawn chart times. The desk swaps in its own, so they outlive a reconnect.
+        self.timings = ChartTimings()
+        # (symbol, bar size, range, ext) -> (contract lookup ms, IB history ms) of the last load.
+        self._stage_ms: dict[tuple, tuple[int, int]] = {}
         self._contracts: dict[str, object] = {}
         # conId of each held symbol, from IB's position report, so quotes and orders use the right listing.
         self._position_conids: dict[str, int] = {}
@@ -653,7 +658,9 @@ class IbBroker:
         symbol = pane.target(self.book.symbol)
         key = (symbol, bar_size, range_key, pane.ext)
         cached = self._bar_cache.get(key)
-        if cached is not None and time.monotonic() - cached[0] < BAR_CACHE_SECONDS:
+        fresh_copy = cached is not None and time.monotonic() - cached[0] < BAR_CACHE_SECONDS
+        self.timings.started(pane_id, symbol, bar_size, range_key, fresh_copy)
+        if fresh_copy:
             # Show the recent copy now; the fresh load replaces it in a moment.
             pane.bars = list(cached[1])
             pane.symbol = symbol
@@ -708,6 +715,8 @@ class IbBroker:
         pane.bars = bars
         pane.symbol = symbol
         pane.error = ""
+        qualify_ms, ib_ms = self._stage_ms.pop((symbol, bar_size, range_key, pane.ext), (None, None))
+        self.timings.landed(pane.id, symbol, bar_size, range_key, qualify_ms, ib_ms)
         self._cache_bars((symbol, bar_size, range_key, pane.ext), bars)
         self._histories[pane.id] = handle
         if handle is not None:
@@ -742,6 +751,7 @@ class IbBroker:
 
     async def _history(self, symbol: str, bar_size: str, range_key: str, ext: bool = False):
         size, duration, aggregate = ib_history_params(bar_size, range_key)
+        looked_up = time.perf_counter()
         contract = await self._contract(symbol)
         started = time.perf_counter()
         handle = await self.ib.reqHistoricalDataAsync(
@@ -758,6 +768,7 @@ class IbBroker:
         )
         elapsed = time.perf_counter() - started
         self.history_ms.append(round(elapsed * 1000))
+        self._stage_ms[(symbol, bar_size, range_key, ext)] = (round((started - looked_up) * 1000), round(elapsed * 1000))
         # The desk log shows WARNING and up, so only slow loads appear there.
         log.log(
             logging.WARNING if elapsed >= SLOW_HISTORY_SECONDS else logging.INFO,
