@@ -6,6 +6,14 @@ Sections: **Added** (new features), **Changed** (behaviour changes), **Fixed** (
 
 ---
 
+## 2026-12-16 — Bar close countdown
+
+### Added
+
+- **Countdown to the bar close** under the live price on the price axis, the way TradingView shows it: `mm:ss`, `hh:mm:ss`, or `Nd hh:mm` for weekly and monthly bars. Intraday bars count to the end of the bar, capped at the session close (16:00, or 20:00 with extended hours). Daily, weekly and monthly bars count to 16:00 today, Friday, or the last weekday of the month. It hides when the market is closed or the newest bar is not the one forming now. Holidays and 1 pm early closes are not known to it yet, so on those days it counts to 16:00.
+
+---
+
 ## 2026-12-04 — Charts open on the recent bars
 
 ### Changed

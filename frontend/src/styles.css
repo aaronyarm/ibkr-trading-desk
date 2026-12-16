@@ -227,6 +227,12 @@ body.resizing .plot { pointer-events: none; }
 .pane-error { color: var(--down); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .plot-wrap { position: relative; min-height: 0; display: grid; }
 .plot { min-height: 0; }
+/* Time left in the forming bar, under the live price label on the price axis. */
+.bar-countdown {
+  position: absolute; top: 0; right: 0; height: 16px; line-height: 16px; text-align: center;
+  font: 11px Inter, system-ui, sans-serif; font-variant-numeric: tabular-nums; color: #0b1018;
+  border-top: 1px solid rgba(11, 16, 24, 0.35); pointer-events: none; z-index: 3; will-change: transform;
+}
 .plot-empty { position: absolute; inset: 0; display: grid; place-items: center; color: var(--faint); font-size: 12px; pointer-events: none; }
 .pane-head .spacer { flex: 1; }
 .pane-head > * { flex-shrink: 0; }
