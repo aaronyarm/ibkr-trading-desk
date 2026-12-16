@@ -335,12 +335,14 @@ class Desk:
             await self._send({"type": "pong"})
             return
         if kind == "symbol":
+            self.chart_timing.received()
             await self._set_symbol(str(msg.get("symbol", "")))
             return
         if kind == "chartTiming":
             self._chart_timing(msg)
             return
         if kind == "pane":
+            self.chart_timing.received()
             ext = msg.get("ext")
             if "link" in msg:
                 self._set_link(_required(msg, "paneId"), str(msg.get("link") or ""))
@@ -2083,6 +2085,9 @@ class Desk:
 
     async def _send(self, message: dict) -> None:
         await self._send_raw(json.dumps(message))
+        if message.get("type") == "snapshot":
+            # Snapshots carry every pane's bars: charts that landed are on their way to the page.
+            self.chart_timing.pushed()
 
     async def _send_raw(self, raw: str) -> None:
         dead = []

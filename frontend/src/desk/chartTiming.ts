@@ -15,6 +15,23 @@ export function setChartTimingReport(next: Report | null): void {
   report = next;
 }
 
+// A hidden tab draws late (frames are paused), so its waits would read as slow loads. Drop them.
+if (typeof document !== "undefined") {
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) waiting.clear();
+  });
+}
+
+// A pane that was not on screen when the change was made (another layout, the phone's trade tab)
+// would report the whole time it was hidden, so it forgets an old wait when it mounts. A wait from
+// the same click that mounted it (picking a symbol on the phone opens the chart tab) is kept.
+const MOUNT_GRACE_MS = 300;
+
+export function forgetChart(paneId: string): void {
+  const wait = waiting.get(paneId);
+  if (wait && performance.now() - wait.at > MOUNT_GRACE_MS) waiting.delete(paneId);
+}
+
 export function expectChart(paneId: string, symbol: string, barSize: string, range: string): void {
   waiting.set(paneId, { symbol: symbol.toUpperCase(), barSize, range, at: performance.now() });
 }
