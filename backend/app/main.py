@@ -105,6 +105,12 @@ async def chart_timing(recent: int = 50):
     return desk.chart_timing.summary(max(0, min(recent, 1000)))
 
 
+@app.get("/api/page-perf")
+async def page_perf():
+    """?perf=1 page checks this session, newest first."""
+    return list(desk.page_perf)[::-1]
+
+
 @app.get("/api/audit")
 async def audit(limit: int = 300, kind: str | None = None, symbol: str | None = None):
     return desk.audit.recent(limit, kind, symbol)

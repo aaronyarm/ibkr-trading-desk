@@ -5,13 +5,14 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import os
 import re
 import time
-from collections import OrderedDict
+from collections import OrderedDict, deque
 
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timezone
 
 from app.bars import NY, RANGE_DAYS, STEP_SECONDS
 from app.book import (
@@ -153,6 +154,8 @@ class Desk:
         self.pending_actions: dict[int, dict] = {}
         self.ib = None
         self.chart_timing = ChartTimings()
+        # ?perf=1 page checks (busy share, frame times), newest last. Memory only.
+        self.page_perf: deque = deque(maxlen=50)
         self.mode = "demo"
         self.message = ""
         # True while Connect waits for Gateway to start and log in.
@@ -340,6 +343,9 @@ class Desk:
             return
         if kind == "chartTiming":
             self._chart_timing(msg)
+            return
+        if kind == "pagePerf":
+            self._page_perf(msg)
             return
         if kind == "pane":
             self.chart_timing.received()
@@ -2012,6 +2018,46 @@ class Desk:
         if bar_size not in STEP_SECONDS or range_key not in RANGE_DAYS:
             return
         self.chart_timing.rendered(pane_id, symbol, bar_size, range_key, msg.get("ms"))
+
+    def _page_perf(self, msg: dict) -> None:
+        """Keep one ?perf=1 result. Numbers out of range are dropped as null; it is a measurement, not a command."""
+
+        def number(key: str, low: float, high: float) -> float | None:
+            value = msg.get(key)
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+                return None
+            return value if low <= value <= high else None
+
+        record = {
+            "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "mode": self.mode,
+            "seconds": number("seconds", 0, 600),
+            "busyPct": number("busyPct", 0, 100),
+            "gapP95": number("gapP95", 0, 60_000),
+            "gapMax": number("gapMax", 0, 60_000),
+            "fps": number("fps", 0, 1000),
+            "frameP50": number("frameP50", 0, 60_000),
+            "frameP95": number("frameP95", 0, 60_000),
+            "frameP99": number("frameP99", 0, 60_000),
+            "frameMax": number("frameMax", 0, 60_000),
+            "framesOver50": number("framesOver50", 0, 1_000_000),
+            "charts": number("charts", 0, 16),
+            "layoutCharts": number("layoutCharts", 0, 16),
+            "overlays": number("overlays", 0, 64),
+            "width": number("width", 0, 20_000),
+            "height": number("height", 0, 20_000),
+            "dpr": number("dpr", 0, 10),
+            "userAgent": str(msg.get("userAgent", ""))[:200],
+        }
+        if record["busyPct"] is None:
+            return
+        self.page_perf.append(record)
+        # The desk log shows WARNING and up; this is not a fault, but it must be readable there.
+        log.warning(
+            "page perf (%s, %s charts): busy %s%%, %s fps, frame p95 %s ms, %s over 50 ms",
+            "phone" if "iPhone" in record["userAgent"] else "desktop", record["charts"], record["busyPct"],
+            record["fps"], record["frameP95"], record["framesOver50"],
+        )
 
     async def _set_pane(self, pane_id: str, bar_size: str, range_key: str, ext: bool | None = None) -> None:
         if bar_size not in STEP_SECONDS or range_key not in RANGE_DAYS:
