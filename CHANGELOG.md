@@ -12,6 +12,10 @@ Sections: **Added** (new features), **Changed** (behaviour changes), **Fixed** (
 
 - **Open risk on positions.** The Positions table shows the money each trade still loses against its average cost if the stop fills: 10 shares at $100 with the stop raised from $90 to $97 goes from $100 to $30. Once the stop is over cost it shows the locked-in profit with a `+` in green. The total adds only trades still at risk. The Risk column is unchanged: it measures from the last price, so it includes open profit.
 
+### Changed
+
+- **Book tables scroll sideways on desktop.** When the Positions, Orders or Fills columns do not fit the panel, the table scrolls horizontally instead of cutting off the right-hand columns. The symbol column stays pinned on the left, as on phone.
+
 ---
 
 ## 2026-12-16 — Page perf check
