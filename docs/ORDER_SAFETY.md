@@ -49,6 +49,7 @@ key press / button / alert / custom button
 | Live confirm | On live, a buy must come from the red confirm card (or an alert's OK). An armed entry is confirmed when it is armed: the arm needs a second press and the server refuses a live arm without it | `desk._enforce_live`, `desk._arm_control` |
 | Live cap | On live, shares and dollars must fit the live caps. A market buy is priced off its own symbol's ask | `desk._enforce_live` |
 | Double press | The same buy (symbol, size, type) within the double-press window → refused | `desk._enforce_repeat` |
+| Moved buys | Dragging a working buy limit **up**, or moving a buy stop either way, passes the kill switch, size caps, IB health, quote checks, live confirm and live cap like a new buy. Dragging a buy limit down is always free. The attached stop does not move with the entry, so the live confirm card shows the new risk | `desk._enforce_move` |
 
 ## Armed opening-range entries
 
@@ -71,7 +72,7 @@ An armed entry is sent by the desk, not by a key press, so these rules are its o
 - **A refused replace puts the old stop back**: when a stop key, sell or entry has cancelled the symbol's orders and is then refused (IB did not confirm every cancel in time, an old sell filled meanwhile, or the long no longer covers the new sell), the desk re-places each old stop IB confirmed **Cancelled**, at its old price and time in force. Together with every sell still working or still on its way out, the restored stops never cover more than the long IB reports, so they can never sell into a short. A stop whose cancel IB has not confirmed is not put back, since it may still be live. A stop the price has already fallen through (at or above the last) is not put back, because it would sell at once; the refusal says so and that the position is unprotected. The refusal says what came back (`client._restore_stops`). The trail and a drag move every stop on the symbol at that price together, so the two stops an add leaves behave as one.
 - **Stops trigger** (Settings) sets `outsideRth` on protective sell stops: regular hours only, or extended hours too.
 - **No stop through the market**: a stop at or above the last is refused.
-- **Watchdog**: a position held 30 s with no working stop sends a Telegram alert. A **short** is alerted at once, with no grace: the desk is long only, so a short is always an accident.
+- **Watchdog**: a position with any shares no working stop covers for 30 s sends a Telegram alert, with the count when stops cover only part of it (`book.uncovered`). Shares behind a working sell limit count as uncovered, since the limit does not protect them. If more shares go bare later, it alerts again. A **short** is alerted at once, with no grace: the desk is long only, so a short is always an accident.
 - **Trails belong to their mode**: a trailing stop set on demo, paper or live runs only in that mode, so a paper trail never places or moves a stop on a live holding. (Trails saved before this became one per mode, unchanged, when the desk first started with it.)
 
 ## Rules for sells
@@ -112,6 +113,7 @@ A confirmed cancel (202) and IB order warnings (399, 2109) stay quiet.
 ## Kill switches
 
 - **Daily loss limit**: entries locked until tomorrow (latched, per mode; core holdings left out). Exits work.
+- **Working buys are cancelled when entries lock** (`desk._pull_buys`), core symbols included. Sell stops and sell limits stay, and so does a buy on a symbol held short, since it closes the short. The desk checks on every book push and every 5 s, so a buy that was on its way out when the switch tripped goes too. It asks IB up to 3 times, 10 s apart, then sends a Telegram alert to cancel by hand. A buy can still fill before IB takes the cancel. While the Gateway is down nothing can be cancelled; it runs once the book syncs.
 
 ## Alert actions
 

@@ -256,6 +256,8 @@ dialog.wide { width: min(960px, calc(100vw - 32px)); }
 .popout-head .spacer { flex: 1; }
 .popout-body { display: flex; min-height: 0; min-width: 0; }
 .popout-body > .pane { flex: 1; }
+/* Out of the grid, over the chart. Zero height, so it never takes a click meant for the chart. */
+.popout-confirm { position: fixed; top: 34px; right: 0; width: min(380px, 100vw); height: 0; z-index: 5; }
 
 /* Hotkey editor: four columns, no scrolling. */
 dialog.wide { width: min(1240px, calc(100vw - 32px)); }

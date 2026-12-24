@@ -106,6 +106,8 @@ def _stop_row(avg, stop_price):
     book.r_dollars = 100
     position = Position("RKLB", 10, avg)
     stop = None if stop_price is None else Order("1", "RKLB", "SELL", 10, "STP", None, stop_price, "Submitted", "GTC")
+    book.positions["RKLB"] = position
+    book.orders = [stop] if stop else []
     return _position_dict(book, position, avg, stop)
 
 
