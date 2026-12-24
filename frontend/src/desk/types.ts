@@ -64,6 +64,8 @@ export type Position = {
   stopOrderId: string | null;
   // Stop distance from the average cost, in %. Negative = stop over cost.
   stopPct?: number | null;
+  // Loss against the average cost if the stop fills, in the holding's currency. Negative = profit locked in.
+  openRisk?: number | null;
   riskDollars: number | null;
   riskPct: number | null;
   openR: number;

@@ -178,6 +178,7 @@ function Positions(props: { rows: Position[]; active: string; open: Map<string, 
       size: (row) => row.pctAccount,
       stop: (row) => row.stop,
       stopPct: (row) => row.stopPct,
+      openRisk: (row) => row.openRisk,
       risk: (row) => row.riskR,
       trend: trendRank,
     },
@@ -204,7 +205,8 @@ function Positions(props: { rows: Position[]; active: string; open: Map<string, 
               {th("size", "Size", "Position value: shares × last. 100 shares at $1 is $100. In the holding's own currency")}
               {th("stop", "Stop")}
               {th("stopPct", "Stop %", "Stop distance from your average cost. $100 cost with a $99 stop is 1%. + = stop over cost")}
-              {th("risk", "Risk", "Risk to the stop, in R")}
+              {th("openRisk", "Open risk", "What you lose against your average cost if the stop fills at its price: (avg − stop) × shares. Moves with the stop. + = profit the stop locks in")}
+              {th("risk", "Risk", "From the last price down to the stop, in R. Includes open profit you would give back")}
               {th("trend", "Trend", "Above both EMAs, under the 10 EMA, then under the 20 EMA")}
             </tr>
           </thead>
@@ -246,6 +248,7 @@ function Positions(props: { rows: Position[]; active: string; open: Map<string, 
                   <BeMark row={row} />
                 </td>
                 <td className={row.stopPct != null && row.stopPct <= 0 ? "up" : ""}>{stopPctLabel(row.stopPct)}</td>
+                <td className={row.openRisk != null && row.openRisk <= 0 ? "up" : ""}>{openRiskLabel(row.openRisk, row.currency)}</td>
                 <td>{row.riskR == null ? "—" : num(row.riskR, 2)}</td>
                 <td className={row.belowEma20 ? "down" : row.belowEma10 ? "flat" : "up"}>
                   {row.belowEma20 ? "< 20E" : row.belowEma10 ? "< 10E" : row.belowEma10 == null ? "—" : "above"}
@@ -258,6 +261,12 @@ function Positions(props: { rows: Position[]; active: string; open: Map<string, 
       )}
     </ScrollList>
   );
+}
+
+/** "$21.84" at risk, "+$25.96" once the stop is over cost and locks in profit. */
+function openRiskLabel(value: number | null | undefined, currency?: string): string {
+  if (value == null) return "—";
+  return value < 0 ? `+${moneyIn(-value, currency)}` : moneyIn(value, currency);
 }
 
 const sum = (values: (number | null | undefined)[]) => values.reduce<number>((total, value) => total + (value ?? 0), 0);
@@ -285,6 +294,8 @@ function PositionTotals(props: { rows: Position[] }) {
         const day = rows.some((row) => row.dayPnl != null) ? sum(rows.map((row) => row.dayPnl)) : null;
         const realized = sum(rows.map((row) => row.realizedPnl));
         const unrealized = rows.some((row) => row.unrealizedPnl != null) ? sum(rows.map((row) => row.unrealizedPnl)) : null;
+        // Locked-in profit on one trade does not cancel the risk on another, so only the losing side is added.
+        const openRisk = rows.some((row) => row.openRisk != null) ? sum(rows.map((row) => Math.max(0, row.openRisk ?? 0))) : null;
         const openR = sum(props.rows.map((row) => row.openR));
         return (
           <tr key={currency} className="totals">
@@ -306,6 +317,7 @@ function PositionTotals(props: { rows: Position[] }) {
             <td>{moneyIn(sum(rows.map((row) => row.qty * row.last)), currency)}</td>
             <td />
             <td />
+            <td title="Open risk of the trades whose stop is under cost. Locked-in profit is not subtracted">{moneyIn(openRisk, currency)}</td>
             <td>{first ? (risked.length ? num(sum(risked.map((row) => row.riskR)), 2) : "—") : ""}</td>
             <td />
           </tr>

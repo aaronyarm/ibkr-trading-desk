@@ -6,6 +6,14 @@ Sections: **Added** (new features), **Changed** (behaviour changes), **Fixed** (
 
 ---
 
+## 2026-12-24 — Open risk column
+
+### Added
+
+- **Open risk on positions.** The Positions table shows the money each trade still loses against its average cost if the stop fills: 10 shares at $100 with the stop raised from $90 to $97 goes from $100 to $30. Once the stop is over cost it shows the locked-in profit with a `+` in green. The total adds only trades still at risk. The Risk column is unchanged: it measures from the last price, so it includes open profit.
+
+---
+
 ## 2026-12-16 — Page perf check
 
 ### Added

@@ -101,12 +101,24 @@ def test_percent_stop_must_be_set():
         build_plan(_view(stop_pct=0), "buy_100_pct", None, None)
 
 
-def _stop_pct(avg, stop_price):
+def _stop_row(avg, stop_price):
     book = Book()
     book.r_dollars = 100
     position = Position("RKLB", 10, avg)
     stop = None if stop_price is None else Order("1", "RKLB", "SELL", 10, "STP", None, stop_price, "Submitted", "GTC")
-    return _position_dict(book, position, avg, stop)["stopPct"]
+    return _position_dict(book, position, avg, stop)
+
+
+def _stop_pct(avg, stop_price):
+    return _stop_row(avg, stop_price)["stopPct"]
+
+
+def test_open_risk_follows_the_stop_against_cost():
+    assert _stop_row(100.0, 90.0)["openRisk"] == 100.0
+    assert _stop_row(100.0, 97.0)["openRisk"] == 30.0
+    assert _stop_row(100.0, 100.0)["openRisk"] == 0
+    assert _stop_row(100.0, 102.0)["openRisk"] == -20.0
+    assert _stop_row(100.0, None)["openRisk"] is None
 
 
 def test_stop_pct_is_the_stop_distance_from_cost():
