@@ -34,7 +34,7 @@ from app.book import (
     uncovered,
 )
 from app.alerts import CATEGORIES, Alerts
-from app.chart_timing import ChartTimings
+from app.chart_timing import KEEP as TIMINGS_KEEP, ChartTimings
 from app.audit import Audit, ny_day
 from app.health import STALE_SECONDS as HEALTH_STALE_SECONDS, assess, before_open, entry_check, extended_hours, in_regular_session, minutes_into_session
 from app.errors import DeskError, GatewayUnreachable
@@ -161,7 +161,7 @@ class Desk:
         # Alert actions waiting for the trader's OK: alert id -> {symbol, action, text, expires}.
         self.pending_actions: dict[int, dict] = {}
         self.ib = None
-        self.chart_timing = ChartTimings()
+        self.chart_timing = ChartTimings(saved=self.store.chart_timings(TIMINGS_KEEP))
         # ?perf=1 page checks (busy share, frame times), newest last. Memory only.
         self.page_perf: deque = deque(maxlen=50)
         self.mode = "demo"
@@ -784,6 +784,12 @@ class Desk:
             self.ib.close()
             self.ib = None
         self.audit.close()
+        rows = self.chart_timing.take_unsaved()
+        if rows:
+            try:
+                self.store.add_chart_timings(rows, TIMINGS_KEEP)
+            except Exception:
+                log.exception("chart timing save failed")
 
     async def run_ticks(self) -> None:
         # DESK_DEMO_TICK speeds the demo book up to live-like rates for page benchmarks.
@@ -1101,6 +1107,22 @@ class Desk:
                 self._saved_snapshot = raw
             except Exception:
                 log.exception("snapshot save failed")
+
+    async def run_chart_timings(self) -> None:
+        while True:
+            await asyncio.sleep(5)
+            await self.save_chart_timings()
+
+    async def save_chart_timings(self) -> None:
+        """Store new chart load times in a worker thread. A failed save is tried again on the next pass."""
+        rows = self.chart_timing.take_unsaved()
+        if not rows:
+            return
+        try:
+            await asyncio.to_thread(self.store.add_chart_timings, rows, TIMINGS_KEEP)
+        except Exception:
+            self.chart_timing.put_back(rows)
+            log.exception("chart timing save failed")
 
     def _enforce_live(self, book, plan: Plan, msg: dict) -> None:
         """Real money: every buy needs the trader's confirm and stays under the live size cap.

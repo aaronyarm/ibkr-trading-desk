@@ -102,6 +102,7 @@ SQLite in WAL mode with `synchronous=normal`, at `backend/data/desk.sqlite`.
 | held | Open date per position |
 | audit | The audit log |
 | news | Massive stories (own connection, worker thread) |
+| chart_timings | Chart load times, newest 5,000 (own connection, worker thread) |
 
 ## Concurrency
 
@@ -122,6 +123,7 @@ SQLite in WAL mode with `synchronous=normal`, at `backend/data/desk.sqlite`.
 | Watch | 5 s | Positions without a stop, feed health, reconnect backstop |
 | Trail | 10 s | Raises trailed stops |
 | Snapshot | 5 s | Saves positions and orders for the reconnect report |
+| Chart timings | 5 s | Stores new chart load times |
 | News | 2 min | New stories for the active symbol |
 
 ## Tests

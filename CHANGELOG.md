@@ -6,6 +6,16 @@ Sections: **Added** (new features), **Changed** (behaviour changes), **Fixed** (
 
 ---
 
+## 2026-12-25 — Chart timings survive a restart
+
+### Changed
+
+- **Chart load times are stored in the desk database** (newest 5,000) and read back at start. A deploy used to wipe them, so a sample needed one unbroken session. Now they add up during normal use. `GET /api/chart-timing?since=2026-12-28` counts only newer loads, to compare before and after a change.
+
+373 tests.
+
+---
+
 ## 2026-12-25 — Order-safety gaps
 
 ### Safety

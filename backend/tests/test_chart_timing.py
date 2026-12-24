@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+from types import SimpleNamespace
 
 from app.chart_timing import CACHED_TARGET_MS, FRESH_TARGET_MS, ChartTimings, percentile
 from app.desk import Desk
@@ -164,3 +165,59 @@ def test_desk_keeps_reports_for_ib_charts_only():
         assert [row["symbol"] for row in desk.chart_timing.records] == ["AAPL"]
 
     _run(go())
+
+
+REPORT = {"type": "chartTiming", "paneId": "m", "symbol": "AAPL", "barSize": "5 min", "range": "5D"}
+
+
+def _file_desk(path):
+    desk = Desk(Store(str(path)))
+    desk.mode, desk.ib = "paper", SimpleNamespace(close=lambda: None)
+    return desk
+
+
+def test_timings_survive_a_restart(tmp_path):
+    async def go():
+        first = _file_desk(tmp_path / "desk.sqlite")
+        await first.control({**REPORT, "ms": 250})
+        await first.save_chart_timings()
+        await first.save_chart_timings()  # nothing new: nothing stored twice
+        await first.control({**REPORT, "ms": 900})
+        first.shutdown()  # a deploy stores what the last pass has not
+        again = _file_desk(tmp_path / "desk.sqlite")
+        assert [row["totalMs"] for row in again.chart_timing.records] == [250, 900]
+        assert not again.chart_timing.unsaved
+        again.store.add_chart_timings([{"at": "z", "totalMs": 1}], keep=2)
+        assert [row["totalMs"] for row in again.store.chart_timings(10)] == [900, 1]
+        again.shutdown()
+
+    _run(go())
+
+
+def test_a_failed_save_is_tried_again_in_order(tmp_path, monkeypatch):
+    async def go():
+        desk = _file_desk(tmp_path / "desk.sqlite")
+        real = desk.store.add_chart_timings
+
+        def broken(rows, keep):
+            raise OSError("disk full")
+
+        monkeypatch.setattr(desk.store, "add_chart_timings", broken)
+        await desk.control({**REPORT, "ms": 1})
+        await desk.control({**REPORT, "ms": 2})
+        await desk.save_chart_timings()
+        await desk.control({**REPORT, "ms": 3})
+        monkeypatch.setattr(desk.store, "add_chart_timings", real)
+        await desk.save_chart_timings()
+        assert [row["totalMs"] for row in desk.store.chart_timings(10)] == [1, 2, 3]
+        desk.shutdown()
+
+    _run(go())
+
+
+def test_since_leaves_older_loads_out():
+    row = {"barSize": "5 min", "cached": False, "queueMs": None, "serverMs": None, "qualifyMs": None, "ibMs": None, "pushMs": None}
+    timings = ChartTimings(saved=[{**row, "at": f"2026-12-{day}T15:00:00+00:00", "totalMs": day} for day in (24, 28, 29)])
+    assert timings.summary()["intraday"]["fresh"]["count"] == 3
+    later = timings.summary(since="2026-12-28", recent=0)
+    assert later["intraday"]["fresh"]["count"] == 2 and later["from"].startswith("2026-12-28") and later["recent"] == []
