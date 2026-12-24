@@ -9,7 +9,8 @@ The page times the whole wait and reports it once the new bars are drawn. The de
 
 What is left (totalMs minus those) is the socket both ways and the drawing in the browser.
 
-The records stay in memory for the session (a restart clears them) and are read from /api/chart-timing.
+The newest records stay in memory and are read from /api/chart-timing. The desk also stores them every few
+seconds, off the order path, and reads them back at start, so normal use builds up the numbers across days.
 """
 
 from __future__ import annotations
@@ -25,8 +26,8 @@ log = logging.getLogger("desk")
 # The targets this work aims for, at p95. A switch slower than its target is logged as a warning.
 CACHED_TARGET_MS = 500
 FRESH_TARGET_MS = 1500
-# About one busy session of switches.
-KEEP = 1000
+# In memory and read back at start: a few busy sessions of switches.
+KEEP = 5000
 # A frontend number past this is a stale wait (a tab asleep, a lost load), not a chart load.
 MAX_MS = 120_000
 # A change message only counts as the start of a load that begins this soon after it.
@@ -50,8 +51,10 @@ def _ms(start: float | None, end: float | None) -> int | None:
 
 
 class ChartTimings:
-    def __init__(self, keep: int = KEEP):
-        self.records: deque = deque(maxlen=keep)
+    def __init__(self, keep: int = KEEP, saved: list[dict] | None = None):
+        self.records: deque = deque(saved or (), maxlen=keep)
+        # Kept since the last save, oldest first.
+        self.unsaved: deque = deque(maxlen=keep)
         # The latest load per pane: what it asked for and when each step happened.
         self._loads: dict[str, dict] = {}
         self._received: float | None = None
@@ -115,6 +118,7 @@ class ChartTimings:
             "pushMs": _ms(load["landedAt"], load["sentAt"]) if load else None,
         }
         self.records.append(record)
+        self.unsaved.append(record)
         target = CACHED_TARGET_MS if cached else FRESH_TARGET_MS
         if record["totalMs"] > target:
             log.warning(
@@ -124,7 +128,17 @@ class ChartTimings:
             )
         return record
 
-    def summary(self, recent: int = 50) -> dict:
+    def take_unsaved(self) -> list[dict]:
+        rows = list(self.unsaved)
+        self.unsaved.clear()
+        return rows
+
+    def put_back(self, rows: list[dict]) -> None:
+        """A save failed: the next one tries these again, before anything newer."""
+        self.unsaved.extendleft(reversed(rows))
+
+    def summary(self, recent: int = 50, since: str = "") -> dict:
+        """`since` (a UTC date or time, 2026-12-28 or 2026-12-28T14:30) leaves older records out."""
         def stats(rows: list[dict], target: int) -> dict:
             totals = [row["totalMs"] for row in rows]
             return {
@@ -157,10 +171,12 @@ class ChartTimings:
                 "freshParts": parts(fresh),
             }
 
-        rows = list(self.records)
+        rows = [row for row in self.records if row["at"] >= since]
         return {
+            "from": rows[0]["at"] if rows else None,
+            "to": rows[-1]["at"] if rows else None,
             # The targets are for intraday charts; daily and longer loads are kept apart so they do not skew them.
             "intraday": group([row for row in rows if row["barSize"] not in DAILY_BARS]),
             "daily": group([row for row in rows if row["barSize"] in DAILY_BARS]),
-            "recent": rows[-recent:][::-1],
+            "recent": rows[::-1][:recent],
         }
