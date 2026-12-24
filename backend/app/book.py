@@ -1035,6 +1035,10 @@ def _position_dict(book: Book, position: Position, last: float, stop: Order | No
         "stopPct": None
         if stop is None or stop.stop_price is None or not position.avg
         else round((position.avg - stop.stop_price) / position.avg * 100, 2),
+        # What the stop would lose against the average cost, in the holding's currency. Negative = profit locked in.
+        "openRisk": None
+        if stop is None or stop.stop_price is None or not position.avg
+        else round((position.avg - stop.stop_price) * position.qty, 2),
         "riskDollars": None if risk is None else round(risk, 2),
         "riskPct": None if risk is None else round(risk / net * 100, 2),
         "openR": round(usd(pnl) / book.r_dollars, 2) if book.r_dollars else 0,
