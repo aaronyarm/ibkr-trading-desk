@@ -6,6 +6,23 @@ Sections: **Added** (new features), **Changed** (behaviour changes), **Fixed** (
 
 ---
 
+## 2026-12-25 — Order-safety gaps
+
+### Safety
+
+- **A stop that covers only part of a position no longer counts as full protection.** Holding 100 shares with a stop for 20 showed as protected and sent no alert. The watchdog now alerts on the uncovered shares, the Positions table, the Trade panel and the position check show them, and breakeven needs every share stopped at or over cost. Risk and open risk add up each stop for its own shares.
+- **The kill switch cancels working buys.** It refused new buys but left resting ones working, so they could still fill. Sell orders stay.
+- **Moving a buy passes the entry checks.** Dragging a buy limit up, or moving a buy stop, skipped the kill switch, size caps, quote checks, live confirm and live cap. On live it now shows the confirm card. Dragging a buy limit down is always free.
+
+### Fixed
+
+- **The no-stop alert works again after a reconnect.** A position that got its stop while the Gateway was down was remembered as already reported, so losing that stop later sent nothing.
+- **The confirm card shows wherever a buy can be dragged.** The phone switches to the Trade tab for it, and pop-out charts show it over the chart.
+
+370 tests.
+
+---
+
 ## 2026-12-24 — Open risk column
 
 ### Added

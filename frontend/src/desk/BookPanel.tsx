@@ -57,7 +57,7 @@ export function BookPanel(props: Props) {
   const positions = props.state.positions;
   // Core holdings have no stop by design; only trades without one are a problem.
   const trades = positions.filter((row) => !row.core);
-  const naked = trades.filter((row) => row.stop == null);
+  const naked = trades.filter((row) => row.stop == null || (row.uncovered ?? 0) > 0);
   const book = props.state.portfolio;
   // IB's account figure is in dollars; adding the rows would mix pounds and euros into it.
   const unrealized = props.state.account.unrealized;
@@ -79,7 +79,7 @@ export function BookPanel(props: Props) {
               <span
                 title={[
                   `Risk to your working stops across ${book.trades} ${book.trades === 1 ? "trade" : "trades"}, core holdings left out. An estimate: a gap through a stop loses more.`,
-                  book.unprotected.length ? `No stop: ${book.unprotected.join(", ")} (not in the risk figure).` : "",
+                  book.unprotected.length ? `Shares with no stop: ${naked.map((row) => `${row.symbol} ${row.uncovered ?? Math.abs(row.qty)}`).join(", ")} (not in the risk figure).` : "",
                   book.sectors.length ? `Exposure by sector: ${book.sectors.map((item) => `${item.name} ${item.pct}%`).join(", ")}.` : "",
                   book.core ? `Core: ${book.core} ${book.core === 1 ? "holding" : "holdings"}, ${book.coreExposurePct}% of the account.` : "",
                 ]
@@ -123,7 +123,11 @@ export function BookPanel(props: Props) {
           <span className="faint">No open positions</span>
         ) : naked.length ? (
           <span className="unprotected">
-            {naked.length === 1 ? `${naked[0].symbol} has no protective stop` : `${naked.length} positions have no protective stop`}
+            {naked.length > 1
+              ? `${naked.length} positions have shares with no protective stop`
+              : naked[0].stop == null
+                ? `${naked[0].symbol} has no protective stop`
+                : `${naked[0].symbol}: ${naked[0].uncovered} of ${naked[0].qty} shares have no protective stop`}
           </span>
         ) : trades.length === 0 ? (
           <span className="faint">Core holdings only · no trades open</span>
@@ -246,6 +250,9 @@ function Positions(props: { rows: Position[]; active: string; open: Map<string, 
                 <td className={row.stop == null && !row.core ? "down" : row.stop == null ? "faint" : ""}>
                   {row.stop == null ? (row.core ? "—" : "none") : px(row.stop)}
                   <BeMark row={row} />
+                  {row.stop != null && row.uncovered && !row.core ? (
+                    <span className="down" title={`${row.uncovered} of ${row.qty} shares have no protective stop`}> −{row.uncovered} sh</span>
+                  ) : null}
                 </td>
                 <td className={row.stopPct != null && row.stopPct <= 0 ? "up" : ""}>{stopPctLabel(row.stopPct)}</td>
                 <td className={row.openRisk != null && row.openRisk <= 0 ? "up" : ""}>{openRiskLabel(row.openRisk, row.currency)}</td>

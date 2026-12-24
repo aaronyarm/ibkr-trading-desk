@@ -52,7 +52,7 @@ const PREVIEW_MS = 1000;
 type PhoneTab = "chart" | "trade" | "book" | "watch";
 type Command = { id: number; type: "fit" | "in" | "out" | "hline" };
 type Toast = { id: number; text: string; tone: "ok" | "error" | "warn" | "info" };
-type Order = Record<string, unknown> & { type: "order" | "manual" };
+type Order = Record<string, unknown> & { type: "order" | "manual" | "modify" };
 
 export function Desk(props: { popout?: string }) {
   const [state, setState] = useState<DeskState | null>(null);
@@ -339,12 +339,18 @@ export function Desk(props: { popout?: string }) {
     const action = String(order.action ?? "");
     const liveBuy = state?.mode === "live" && isBuy(order);
     if (liveBuy || (state?.settings.confirmOrders && !IMMEDIATE.has(action))) {
-      setConfirm({ order, label });
-      setPreview(null);
-      requestPreview(order, `confirm:${Date.now()}`);
+      askConfirm(order, label);
       return;
     }
     send(order);
+  }
+
+  function askConfirm(order: Order, label: string) {
+    setConfirm({ order, label });
+    setPreview(null);
+    // The card sits in the Trade tab, which the phone hides while the chart is on screen.
+    if (phone) setTab("trade");
+    requestPreview(order, `confirm:${Date.now()}`);
   }
 
   function act(action: string) {
@@ -681,7 +687,14 @@ export function Desk(props: { popout?: string }) {
         onRange={(barSize, nextRange, ext) => control({ type: "pane", paneId: pane.id, barSize, range: nextRange, ...(ext === undefined ? {} : { ext }) })}
         onModify={(orderId, next, onRefused) => {
           setArmed(null);
-          send({ type: "modify", orderId, price: next }, "Sending", onRefused);
+          const order: Order = { type: "modify", orderId, price: next };
+          const moved = state.orders.find((item) => item.id === orderId);
+          // Live: a buy moved up (or a buy stop moved at all) needs the confirm card, as a new buy does.
+          if (state.mode === "live" && moved?.side === "BUY" && !(moved.type === "LMT" && moved.limitPrice != null && next <= moved.limitPrice)) {
+            askConfirm(order, `Move ${moved.symbol} buy to ${next}`);
+            return;
+          }
+          send(order, "Sending", onRefused);
         }}
         onDisarm={() => setArmed(null)}
         onTrimClick={(next) => {
@@ -715,6 +728,8 @@ export function Desk(props: { popout?: string }) {
           <span className="spacer" />
           <span className="faint">Pop-out · follows the desk&apos;s symbol · chart keys only</span>
         </header>
+        {/* A buy dragged here on live still needs its confirm. */}
+        <div className="popout-confirm">{previewCard}</div>
         <div className="popout-body">{chartView(pane, "popout", true)}</div>
         <Toasts items={toasts} />
       </main>
