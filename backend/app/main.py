@@ -113,6 +113,12 @@ async def page_perf():
     return list(desk.page_perf)[::-1]
 
 
+@app.get("/api/plans")
+async def plans(since: str = "", mode: str = ""):
+    """Each entry's plan with its fills, for the trade journal. `since` is a New York day, `mode` paper or live."""
+    return desk.audit.plans(since, mode)
+
+
 @app.get("/api/audit")
 async def audit(limit: int = 300, kind: str | None = None, symbol: str | None = None):
     return desk.audit.recent(limit, kind, symbol)

@@ -55,6 +55,8 @@ class Intent:
     outside_rth: bool = True
     attach: bool = False
     label: str = ""
+    # The IB order it became, set by the broker once placed.
+    order_id: str = field(default="", compare=False)
 
 
 @dataclass

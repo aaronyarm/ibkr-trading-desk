@@ -6,6 +6,16 @@ Sections: **Added** (new features), **Changed** (behaviour changes), **Fixed** (
 
 ---
 
+## 2026-12-25 — Entry plans for the trade journal
+
+### Added
+
+- **Every buy sent on paper or live records its plan**: action, shares, planned entry, stop, dollar risk, 1R and shares already held. IB's reports carry only the fills. `GET /api/plans` returns each plan with its fills and IB's execution ids, for the trade journal to read.
+
+377 tests.
+
+---
+
 ## 2026-12-25 — Chart timings survive a restart
 
 ### Changed

@@ -828,6 +828,7 @@ class IbBroker:
             nxt = intents[index + 1] if index + 1 < len(intents) else None
             hold = nxt is not None and nxt.attach
             placed = self._place(intent, parent if intent.attach else 0, transmit=not hold)
+            intent.order_id = str(placed)
             if not intent.attach:
                 parent = placed
 

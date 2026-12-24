@@ -416,6 +416,7 @@ Every request, refusal, send, IB status change, fill, rejection, realized P&L, t
 
 - **Log tab**: live, with filters and search. **Export CSV** (`/api/audit.csv`, `?day=YYYY-MM-DD` for one day).
 - **Timing on every sent order**: key-press time (page clock), desk receive time, send-to-IB time, the page-to-desk gap and the desk's own processing time. Status lines carry IB's acknowledgement time; fills carry the time since the order went to IB.
+- **Entry plans** (paper and live): each buy sent also logs its plan: the action, shares, planned entry, stop, dollar risk, 1R at that moment, and the shares already held. `GET /api/plans?since=YYYY-MM-DD&mode=live` returns them with their fills. Each fill has IB's execution id, so a trade journal can match them to IB's own reports. The plan is the one at send; moving the entry or stop later does not change it.
 - Logging never waits on the disk: an entry is appended in memory and a writer thread stores it within a quarter second.
 
 ---
