@@ -175,7 +175,9 @@ class Audit:
         """
         self.flush()
         rows = self.conn.execute(
-            f"select {COLUMNS} from audit where day >= ? and kind in ('plan', 'fill') order by id", (since,)
+            "select id, ts, day, mode, kind, symbol, ref, message, data from audit "
+            "where day >= ? and kind in ('plan', 'fill') order by id",
+            (since,),
         )
         out: list[dict] = []
         latest: dict[tuple[str, str], dict] = {}
