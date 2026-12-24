@@ -46,7 +46,7 @@ It:
 2. refuses during market hours (9:25 New York to 5 minutes after the close, on a trading day, from `app.calendar`) and while an armed entry is `sending` or `working`. `DESK_DEPLOY_FORCE=1 tools/deploy_server.sh` deploys anyway;
 3. builds the page and ships the code and the page;
 4. unpacks both into `/opt/desk/.stage`, builds a new Python environment in `/opt/desk/venvs` if the requirements changed, and runs the full test suite there as the `desk` user. The running desk's packages are never changed. A failure prints the last 30 lines and stops: the running desk's files are never touched;
-5. saves the running code and page to `/opt/desk/.rollback/previous.tgz`, then replaces `backend/app`, `backend/tests` and `backend/tools` whole (a module deleted in the repo is gone on the server too) swaps the page in, and points `backend/.venv` (a link) at the environment that was tested. Only that one and the rollback copy's are kept;
+5. saves the running code and page to `/opt/desk/.rollback/previous.tgz`, then replaces `backend/app`, `backend/tests` and `backend/tools` whole (a module deleted in the repo is gone on the server too), swaps the page in, and points `backend/.venv` (a link) at the environment that was tested. Only that one and the rollback copy's are kept;
 6. refreshes the systemd units, timers and the polkit rule (`ibgateway-live.service` is installed by hand, once, on purpose);
 7. resets ownership (`desk` owns only what it runs; `desk.env` stays root's, 600);
 8. restarts **only** the desk and checks it answers.

@@ -120,7 +120,7 @@ tar -czf "$ROLLBACK/previous.tgz" --exclude=backend/data --exclude=desk.env \
 rm -rf backend/app backend/tests backend/tools
 tar -xzf /tmp/desk.tgz -C "$DESK"
 rm -rf frontend/dist.old && { [ ! -d frontend/dist ] || mv frontend/dist frontend/dist.old; } && mv "$STAGE/frontend/dist" frontend/dist && rm -rf frontend/dist.old
-ln -s "$VENV" "$LINK.new" && mv -T "$LINK.new" "$LINK"
+ln -sfn "$VENV" "$LINK.new" && mv -T "$LINK.new" "$LINK"
 rm -rf "$STAGE" /tmp/desk.tgz /tmp/dist.tgz
 
 # 4. Units, timers, ownership, restart.
