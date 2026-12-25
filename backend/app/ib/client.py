@@ -65,8 +65,10 @@ READ_WAIT_SECONDS = 2.0
 READ_GIVE_UP_SECONDS = 10.0
 # IB complained about a resting order: how often the desk asks whether IB still has it.
 LIVE_LOOK_SECONDS = 1.0
+# The second look at an order that was missing from the list and should be cancelled. An exit may be waiting.
+GONE_LOOK_SECONDS = 0.2
 # With these the order really is over. After any other error the desk asks IB before it believes that.
-GONE_CODES = {104, 161, 202, 10147, 10148}
+GONE_CODES = {104, 135, 136, 161, 202, 10147, 10148}
 # IB kept the order but not the change that was asked for.
 CHANGE_REFUSED_CODES = {105, 110, 321, 329, 434}
 # Other apps may use numbers up to the largest IB allows. Counting on from there would break ours.
@@ -1139,6 +1141,12 @@ class IbBroker:
         nobody waiting, and the first full answer after that is thrown away in case it holds the old tail."""
         if time.monotonic() - self._asked_at.setdefault(name, time.monotonic()) < READ_GIVE_UP_SECONDS:
             return
+        future = self._asked.get(name)
+        if future is not None and future.done():
+            # It did come, after whoever asked had stopped waiting.
+            del self._asked[name]
+            self._asked_at.pop(name, None)
+            return
         wrapper = getattr(self.ib, "wrapper", None)
         for slot in (getattr(wrapper, "_futures", None), getattr(wrapper, "_results", None)):
             if isinstance(slot, dict):
@@ -1669,6 +1677,14 @@ class IbBroker:
         if order_id in self._leaving and status == "Cancelled" and code and code not in GONE_CODES:
             # IB refused a change that was sent before the cancel. The order works until IB confirms the cancel.
             trade.orderStatus.status = "PendingCancel"
+            if order_id not in self._looking:
+                try:
+                    loop = asyncio.get_running_loop()
+                except RuntimeError:
+                    return
+                task = self._looking[order_id] = loop.create_task(self._ask_if_gone(trade))
+                task.add_done_callback(lambda _task: self._looking.pop(order_id, None))
+                task.add_done_callback(_log_task_error)
             return
         if was is None:
             return
@@ -1687,6 +1703,21 @@ class IbBroker:
             self._looking[order_id] = task
             task.add_done_callback(lambda _task: self._looking.pop(order_id, None))
             task.add_done_callback(_log_task_error)
+
+    async def _ask_if_gone(self, trade) -> None:
+        """IB answered a cancel with an error that does not say the order is gone. Its own list decides,
+        or an exit would wait for a confirmation that never comes. Missing twice in a row: it is gone."""
+        link, order_id, missing = self.ib, int(trade.order.orderId), 0
+        while self.ib is link and link.isConnected() and trade.orderStatus.status == "PendingCancel" and missing < 2:
+            trades = await self._open_orders() if self.ready else None
+            if trades is not None:
+                missing = 0 if any(item is trade for item in trades) else missing + 1
+            if missing < 2:
+                await asyncio.sleep(GONE_LOOK_SECONDS if missing else LIVE_LOOK_SECONDS / 2)
+        if missing >= 2 and self.ib is link and trade.orderStatus.status == "PendingCancel":
+            self._leaving.discard(order_id)
+            trade.orderStatus.status = "Cancelled"
+            link.orderStatusEvent.emit(trade)
 
     async def _ask_if_live(self, trade) -> None:
         """IB's own list decides. Missing from two full lists in a row: the order is gone, and the trader is told."""

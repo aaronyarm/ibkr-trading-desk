@@ -13,6 +13,7 @@ from ib_async import IB, Contract, Order, OrderState
 from app import desk as desk_module
 from app.book import Quote
 from app.desk import Desk
+from app.errors import DeskError
 from app.hotkeys import Intent, Modify, Plan
 from app.ib import client as ib_client
 from app.ib.client import IbBroker
@@ -921,5 +922,51 @@ def test_a_list_that_misses_a_holding_is_asked_again(gone):
         server.ib.client.reqPositions = lambda: server._soon(short)
         await broker._fresh_positions()
         assert len(asked) == 2 and ("RKLB" in broker.book.positions) is not gone
+
+    _run(go())
+
+
+# Found by the third review.
+
+
+@pytest.mark.parametrize("code", [135, 136, 999])
+@pytest.mark.parametrize("gone", [True, False])
+def test_an_odd_answer_to_a_cancel_is_checked_and_does_not_block_exits(code, gone):
+    async def go():
+        server = Server({"RKLB": 100}, [order(11, "SELL", 100)])
+        desk, broker = await restart(server)
+        desk._stop_task.cancel()
+        await asyncio.sleep(0.03)
+        if gone:
+            server.ib.client.cancelOrder = lambda number, *_: (server.orders.pop((1, number), None), server._soon(
+                lambda: server.ib.wrapper.error(number, code, "no such order", "")))
+        else:
+            server.ib.client.cancelOrder = lambda number, *_: server._soon(lambda: server.ib.wrapper.error(number, 999, "?", ""))
+        plan = Plan(cancel="symbol", intents=[Intent("RKLB", "SELL", 100, "MKT")])
+        if gone:
+            await broker.send(plan)
+            assert len(server.sent) == 1
+        else:
+            with pytest.raises(DeskError, match="not confirmed"):
+                await broker.send(plan)
+            assert server.sent == []
+
+    _run(go())
+
+
+def test_a_list_nobody_collected_does_not_spoil_the_next(monkeypatch):
+    monkeypatch.setattr(ib_client, "READ_GIVE_UP_SECONDS", 0.1)
+
+    async def go():
+        server = Server({"RKLB": 100}, [])
+        desk, broker = await restart(server)
+        desk._stop_task.cancel()
+        await asyncio.sleep(0.03)
+        server.ib.client.reqPositions = lambda: asyncio.get_running_loop().call_later(0.06, server._positions)
+        assert await broker.read_account() is None
+        await asyncio.sleep(0.2)  # the answer lands, and nobody waits for it
+        broker._catch_up()
+        server.ib.client.reqPositions = lambda: server._soon(server._positions)
+        assert await broker.read_account() is not None
 
     _run(go())

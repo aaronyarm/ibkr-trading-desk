@@ -27,7 +27,7 @@ Sections: **Added** (new features), **Changed** (behaviour changes), **Fixed** (
 - **A position list that misses a holding is asked for again** before a sell or a check believes it.
 - **The Telegram switch "Position without a stop" is now "Stop missing or too large"** and covers both. Your on/off choice is kept.
 
-455 tests.
+462 tests.
 
 ---
 
