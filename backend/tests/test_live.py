@@ -1,5 +1,6 @@
 """Live trading: the account gate, the port gate, the live order guard and live-only settings."""
 
+from contextlib import nullcontext
 import asyncio
 
 import pytest
@@ -134,6 +135,9 @@ class _Sent:
         self.ready = True
         self.mode = "live"
         self.plans = []
+
+    def exit_first(self):
+        return nullcontext()
 
     async def send(self, plan):
         self.plans.append(plan)

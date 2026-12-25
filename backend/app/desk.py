@@ -10,6 +10,7 @@ import os
 import re
 import time
 from collections import OrderedDict, deque
+from contextlib import nullcontext
 
 from dataclasses import replace
 from datetime import datetime, timezone
@@ -253,10 +254,22 @@ class Desk:
         symbol = _plan_symbol(msg) or self._active().book.symbol
         self.audit.log("request", self.mode, symbol, str(msg.get("id", "")), _describe_request(msg), request=_clean(msg))
         try:
-            return await self._submit(msg)
+            with self._exit_first(msg):
+                return await self._submit(msg)
         except DeskError as exc:
             self.audit.log("refused", self.mode, symbol, str(msg.get("id", "")), exc.message)
             raise
+
+    def _exit_first(self, msg: dict):
+        """Flatten and Close all never wait behind a stop key. One that would be refused anyway changes nothing."""
+        ib, action = self.ib, msg.get("action")
+        if msg.get("type") != "order" or self.mode not in BROKER_MODES or ib is None or not ib.ready:
+            return nullcontext()
+        held = [symbol for symbol, position in ib.book.positions.items() if position.qty > 0]
+        wanted = str(msg.get("symbol") or ib.book.symbol).strip().upper()
+        if action == "flatten" and wanted == ib.book.symbol and wanted in held or action == "panic" and msg.get("confirmed") is True and held:
+            return ib.exit_first()
+        return nullcontext()
 
     async def _submit(self, msg: dict) -> dict:
         started = time.perf_counter()
@@ -1494,6 +1507,14 @@ class Desk:
                 self.alerts.notify(f"{symbol}: {message}", key=f"unmoved {message}", cooldown=900, category="protection")
             elif self.mode in BROKER_MODES:
                 self.alerts.notify(f"Order rejected · {symbol} · {message}", category="rejects")
+        elif kind == "stop":
+            # Where a stop really is, read from IB after it gave no answer to a change.
+            message = str(data.get("status", ""))
+            if set(re.findall(r"#(\d+)", self.move_notices.get(symbol, ""))) <= {ref} and data.get("ok"):
+                self.move_notices.pop(symbol, None)
+            else:
+                self.move_notices[symbol] = f"{symbol}: {message}"
+            self.alerts.notify(f"{symbol}: {message}", category="protection")
         elif kind in {"disconnect", "connect"}:
             message = str(data.get("status", ""))
             if self.mode in BROKER_MODES:

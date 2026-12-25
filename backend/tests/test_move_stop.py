@@ -577,3 +577,170 @@ def test_a_part_filled_sell_leaves_no_leftover_stop():
         assert server.stops() == {11: (60, 16.99)}
 
     _run(go())
+
+
+# Flatten and Close all go ahead of a stop key.
+
+
+EXITS = [("flatten", {}), ("panic", {"confirmed": True})]
+
+
+async def _exit_during(desk, first, action, more, after=0.05):
+    """Press `first`, then the exit a moment later. Returns how long the exit took, and what became of the first."""
+    key = asyncio.ensure_future(press(desk, first))
+    await asyncio.sleep(after)
+    assert not key.done()
+    begun = ib_client.time.perf_counter()
+    await press(desk, action, **more)
+    took = ib_client.time.perf_counter() - begun
+    [said] = await asyncio.gather(key, return_exceptions=True)
+    return took, said
+
+
+def _sold(server):
+    return [line[2] for line in server.log if line[0] == "new" and server.orders[(1, line[1])]["order"].orderType == "MKT"]
+
+
+@pytest.mark.parametrize("action,more", EXITS, ids=["flatten", "close all"])
+@pytest.mark.parametrize("silence", ["the change", "the lists", "a cancel"])
+def test_an_exit_never_waits_behind_a_stop_key(action, more, silence, monkeypatch):
+    monkeypatch.setattr(ib_client, "MOVE_WAIT_SECONDS", 1.0)
+    monkeypatch.setattr(ib_client, "MOVE_SECONDS", 3.5)
+
+    async def go():
+        server, desk, _ = await start(100, [order(11, "SELL", 60, stop=16), order(12, "SELL", 40, "LMT")])
+        if silence == "the change":
+            server.silent.add(11)
+        elif silence == "the lists":
+            server.answer["orders"] = False
+        else:
+            server.keep.add(12)
+            asyncio.get_running_loop().call_later(0.12, lambda: (server.keep.clear(), server._cancel(12)))
+        took, said = await _exit_during(desk, "stop_lod", action, more)
+        assert took < 0.3, took
+        assert isinstance(said, DeskError) and "Flatten or Close all" in said.message
+        await asyncio.sleep(0.05)
+        assert _sold(server) == [100] and server.stops().keys() <= {101, 102}, server.log
+        assert "not moved" not in phone(desk) and "did not" not in phone(desk)
+
+    _run(go())
+
+
+@pytest.mark.parametrize("action,more", EXITS, ids=["flatten", "close all"])
+def test_an_exit_stops_a_buy_that_waits_for_its_stop(action, more):
+    async def go():
+        server, desk, _ = await start(100, [order(11, "SELL", 100, stop=16)])
+        server.silent.add(11)
+        took, said = await _exit_during(desk, "buy_10", action, more)
+        assert "buy was not sent" in said.message
+        await asyncio.sleep(0.05)
+        assert _sold(server) == [100]
+        assert not [row for row in server.orders.values() if row["order"].action == "BUY"]
+
+    _run(go())
+
+
+def test_an_exit_passes_every_stop_key_in_the_queue():
+    async def go():
+        server, desk, _ = await start(100, [order(11, "SELL", 100, stop=16)])
+        server.silent.add(11)
+        keys = [asyncio.ensure_future(press(desk, action)) for action in ("stop_lod", "buy_10", "stop_lod")]
+        await asyncio.sleep(0.04)
+        begun = ib_client.time.perf_counter()
+        await press(desk, "flatten")
+        assert ib_client.time.perf_counter() - begun < 0.12
+        said = await asyncio.gather(*keys, return_exceptions=True)
+        assert all(isinstance(item, DeskError) for item in said) and _sold(server) == [100]
+
+    _run(go())
+
+
+def test_an_unconfirmed_close_all_does_not_stop_the_key():
+    async def go():
+        server, desk, _ = await start(100, [order(11, "SELL", 100, stop=16)])
+        row = server.orders[(1, 11)]
+        server.silent.add(11)
+
+        def yes():
+            row["order"].auxPrice = 16.99
+            server.tell(row)
+
+        asyncio.get_running_loop().call_later(0.1, yes)
+        key = asyncio.ensure_future(press(desk, "stop_lod"))
+        await asyncio.sleep(0.03)
+        with pytest.raises(DeskError, match="confirm"):
+            await press(desk, "panic")
+        assert (await key)["ok"]
+
+    _run(go())
+
+
+def test_the_other_symbols_stop_is_still_followed_after_an_exit():
+    async def go():
+        server, desk, broker = await start(100, [order(11, "SELL", 100, stop=16)])
+        server.held["ABC"] = 50
+        server.row("ABC", 50)
+        broker.book.quotes["ABC"] = broker.book.quotes["RKLB"]
+        server.silent.add(11)
+        key = asyncio.ensure_future(press(desk, "stop_lod"))
+        await asyncio.sleep(0.04)
+        broker.book.symbol = "ABC"
+        await press(desk, "flatten")
+        [said] = await asyncio.gather(key, return_exceptions=True)
+        assert isinstance(said, DeskError) and _sold(server) == [50] and server.cancelled == []
+        server.ib.wrapper.error(11, 201, "IB says no", "")
+        assert await until(lambda: "#11" in phone(desk) and "old stop" in phone(desk))
+        assert broker.book.orders[0].stop_price == 16
+
+    _run(go())
+
+
+def test_a_refused_change_is_not_taken_for_a_confirmed_cancel():
+    """The stop still works at IBKR until its cancel is confirmed. A market sell next to it could go short."""
+    async def go():
+        server, desk, _ = await start(100, [order(11, "SELL", 100, stop=16)])
+        server.silent.add(11)
+        server.keep.add(11)
+        loop = asyncio.get_running_loop()
+        sold_early = []
+
+        def refuse():
+            server.ib.wrapper.error(11, 201, "IB says no", "")
+            loop.call_later(0.04, lambda: sold_early.extend(_sold(server)))
+            loop.call_later(0.06, lambda: (server.keep.clear(), server._cancel(11)))
+
+        loop.call_later(0.08, refuse)
+        await _exit_during(desk, "stop_lod", "flatten", {}, after=0.04)
+        assert sold_early == [] and _sold(server) == [100]
+
+    _run(go())
+
+
+# After silence the desk reads the real stop instead of guessing.
+
+
+@pytest.mark.parametrize("moved", [True, False])
+@pytest.mark.parametrize("how", ["key", "drag"])
+def test_after_silence_the_real_stop_is_looked_up_and_told(moved, how, monkeypatch):
+    monkeypatch.setattr(ib_client, "READ_GIVE_UP_SECONDS", 0.2)
+
+    async def go():
+        server, desk, broker = await start(100, [order(11, "SELL", 100, stop=16)])
+        row = server.orders[(1, 11)]
+        server.silent.add(11)
+        server.answer["orders"] = False
+        if how == "key":
+            with pytest.raises(DeskError):
+                await press(desk, "stop_lod")
+        else:
+            await desk.submit({"type": "modify", "id": "s1", "orderId": "11", "price": 16.99})
+            assert await until(lambda: "did not confirm" in phone(desk))
+        if moved:
+            row["order"].auxPrice = 16.99
+        server.answer["orders"] = True
+        want = 16.99 if moved else 16
+        assert await until(lambda: f"#11 is at {want:g} at IBKR" in phone(desk)), phone(desk)
+        assert broker.book.orders[0].stop_price == want
+        assert ("#11" in page(desk)) is not moved
+
+    _run(go())
