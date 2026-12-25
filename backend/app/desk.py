@@ -68,11 +68,20 @@ UNPROTECTED_GRACE = 30
 PULL_RETRY = 10
 PULL_TRIES = 3
 FEED_GRACE = 30
-# Stop check after a reconnect: time between the two looks that must agree, between checks while
+# Stop check after a reconnect: time between looks while the numbers settle, between looks while
 # something is still wrong, and how many looks without an answer from IB before the trader is told.
 STOP_CHECK_SETTLE = 3.0
 STOP_CHECK_AGAIN = 30.0
 STOP_CHECK_MISSES = 3
+# The shares and orders of a symbol must stay the same this long before a stop is cut. IB's share count can
+# trail a fill, and a stop cut too far leaves shares unprotected.
+STOP_CHECK_CUT_AFTER = 30.0
+# Told by now even when the numbers never settle.
+STOP_CHECK_TELL_AFTER = 15.0
+# All fine is looked at again this long after the reconnect: a Gateway that just logged in can list orders late.
+STOP_CHECK_LATER = (30.0, 180.0)
+# The same words go to Telegram again only after this long, unless the stops were fine in between.
+STOP_CHECK_REPEAT = 3600.0
 ORH_ACTIONS = {"buy_orh_1", "buy_orh_5", "buy_orh_1_50", "buy_orh_5_50"}
 # Actions on every symbol at once: an order for one of these is never held back by the symbol on screen.
 DESK_WIDE_ACTIONS = {"panic", "cancel_entries"}
@@ -150,6 +159,8 @@ class Desk:
         # Stops that sell more than is held, found after a reconnect: {symbol: text}, until Got it or fixed.
         self.stop_notices: dict[str, str] = {}
         self._stop_task: asyncio.Task | None = None
+        # What went to Telegram about each symbol, and when. Outlives a short drop, so it is not said twice.
+        self._stop_said: dict[str, dict[str, float]] = {}
         self.hotkeys: dict[str, str] = _load_hotkeys(self.store.get_setting("hotkeys"))
         # Chart lines per symbol: horizontal lines on every pane, trendlines on the bar size they were drawn on.
         self.drawings: dict[str, list[dict]] = {}
@@ -1145,71 +1156,103 @@ class Desk:
         return self.ib is broker and self.mode in BROKER_MODES and broker.ready
 
     async def _run_stop_check(self, broker) -> None:
-        """Look twice, act once, look again until every stop fits. A dropped link ends it, and the next
-        reconnect starts it over: nothing is remembered, so a crash at any point loses nothing."""
+        """Look, wait until the numbers hold still, act once, look again until every stop fits. A dropped link
+        ends it, and the next reconnect starts it over: nothing it needs is remembered, so a crash at any point
+        loses nothing. The order lock is held only to send the cut, never while waiting for IB."""
         told: dict[str, str] = {}
         cut: dict[str, stop_check.Cut] = {}
-        misses = 0
+        steady: dict[str, tuple[float, tuple]] = {}
+        since: dict[str, float] = {}
+        fine: dict[str, int] = {}
+        later = list(STOP_CHECK_LATER)
+        start = time.monotonic()
+        misses = looks = 0
         while self._checking(broker):
-            wait = STOP_CHECK_AGAIN
+            wait = STOP_CHECK_SETTLE
             try:
-                async with self.lock:
-                    before = await broker.read_account()
-                await asyncio.sleep(STOP_CHECK_SETTLE)
-                async with self.lock:
-                    now = await broker.read_account() if before is not None and self._checking(broker) else None
-                    if not self._checking(broker):
-                        return
-                    if now is None:
-                        misses += 1
-                        wait = STOP_CHECK_SETTLE if misses < STOP_CHECK_MISSES else STOP_CHECK_AGAIN
-                        if misses >= STOP_CHECK_MISSES:
-                            self._tell_stop(told, "", "The desk could not check your stops against your shares: IBKR did not send the full list. "
-                                            "Nothing was changed. Check them in IBKR. The desk keeps trying.")
-                    else:
-                        misses = 0
-                        found = {item.symbol: item for item in stop_check.findings(now, before)}
-                        self._stops_fixed(told, cut, found, now)
-                        for item in found.values():
-                            if self._handle_stop(broker, told, cut, item):
-                                wait = 0.0  # just cut: see at once whether IB took it
-                        if not found:
+                moves = dict(broker.moves)
+                now = await broker.read_account()
+                if not self._checking(broker):
+                    return
+                at = time.monotonic()
+                if now is None:
+                    misses += 1
+                    if misses >= STOP_CHECK_MISSES:
+                        wait = STOP_CHECK_AGAIN
+                        self._tell_stop(told, "", "The desk could not check your stops against your shares: IBKR did not send the full list. "
+                                        "Nothing was changed. Check them in IBKR. The desk keeps trying.")
+                else:
+                    misses, looks = 0, looks + 1
+                    views = {symbol: now.of(symbol) for symbol in {order.symbol for order in now.orders}}
+                    steady = {
+                        symbol: steady[symbol] if symbol in steady and steady[symbol][1] == view else (at, view)
+                        for symbol, view in views.items()
+                    }
+                    age = {symbol: at - stamp for symbol, (stamp, _) in steady.items()}
+                    sure = {symbol for symbol in age if age[symbol] >= STOP_CHECK_CUT_AFTER}
+                    found = {item.symbol: item for item in stop_check.findings(now, sure)}
+                    self._stops_fixed(told, cut, fine, found, now)
+                    since = {symbol: since.get(symbol, at) for symbol in found}
+                    for symbol, item in found.items():
+                        if age[symbol] >= STOP_CHECK_SETTLE or at - since[symbol] >= STOP_CHECK_TELL_AFTER:
+                            await self._handle_stop(broker, told, cut, item, moves.get(symbol, 0))
+                    if found:
+                        young = any(symbol not in sure for symbol in found) and at - min(since.values()) < 2 * STOP_CHECK_CUT_AFTER
+                        wait = STOP_CHECK_SETTLE if young or cut else STOP_CHECK_AGAIN
+                    elif looks >= 2 and all(value >= STOP_CHECK_SETTLE for value in age.values()):
+                        while later and later[0] <= at - start:
+                            later.pop(0)
+                        if not later:
                             return
+                        wait = later[0] - (at - start)
             except Exception:
                 log.exception("stop check failed")
             await asyncio.sleep(wait)
 
-    def _handle_stop(self, broker, told: dict[str, str], cut: dict[str, stop_check.Cut], item) -> bool:
-        """Tell the trader, and cut the stop when that is allowed. True when a change went out."""
+    async def _handle_stop(self, broker, told: dict[str, str], cut: dict[str, stop_check.Cut], item, moves: int) -> None:
+        """Tell the trader, and cut the stop when that is allowed."""
         head = stop_check.headline(item)
         sent = cut.get(item.symbol)
         if sent is not None:
             # One try. Repeating a change IB refused could only add to the mess.
             self._tell_stop(told, item.symbol, f"{head} IBKR did not confirm cutting stop #{sent.id} from {sent.was} to {sent.to}. Check it in IBKR and change it there.")
-            return False
+            return
         if item.cut is None:
             self._tell_stop(told, item.symbol, f"{head} {item.why}")
-            return False
-        cut[item.symbol] = item.cut
+            return
         change = f"stop #{item.cut.id} from {item.cut.was} to {item.cut.to}"
-        try:
-            broker.cut_stop(item.cut.id, item.cut.was, item.cut.to)
-        except DeskError as exc:
-            self._tell_stop(told, item.symbol, f"{head} The desk could not cut {change}. {exc.message}. Check it in IBKR.")
-            return False
+        async with self.lock:
+            if not self._checking(broker) or broker.moves.get(item.symbol, 0) != moves:
+                return  # something happened since the look, so look again
+            try:
+                broker.cut_stop(item.cut.id, item.cut.was, item.cut.to)
+            except DeskError as exc:
+                # Nothing reached IB, so the next look may try again.
+                self._tell_stop(told, item.symbol, f"{head} The desk could not cut {change} yet. {exc.message}. Check it in IBKR.")
+                return
+            cut[item.symbol] = item.cut
         self._tell_stop(told, item.symbol, f"{head} Cutting {change}. Waiting for IBKR.")
-        return True
 
-    def _stops_fixed(self, told: dict[str, str], cut: dict[str, stop_check.Cut], found: dict, now) -> None:
-        for symbol in [symbol for symbol in told if symbol not in found]:
-            sent = cut.pop(symbol, None)
+    def _stops_fixed(self, told: dict[str, str], cut: dict[str, stop_check.Cut], fine: dict[str, int], found: dict, now) -> None:
+        for symbol, sent in list(cut.items()):
             # Only what IB itself lists counts as confirmed: the trader may have fixed it by hand.
-            if sent is not None and any(o.client == now.client and o.id == sent.id and o.qty == sent.to for o in now.orders):
+            if any(o.client == now.client and o.id == sent.id and o.qty == sent.to for o in now.orders):
+                del cut[symbol]
                 self._tell_stop(told, symbol, f"{symbol}: IBKR confirmed the change. Stop #{sent.id} is now {sent.to} shares, down from {sent.was}.")
-            else:
-                self.stop_notices.pop(symbol, None)
-                self.alerts.notify(f"{symbol}: the stops fit your shares again." if symbol else "Your stops were checked. IBKR answers again.", category="protection")
-            del told[symbol]
+                if symbol not in found:
+                    self._stop_said.pop(symbol, None)
+                    told.pop(symbol, None)
+        for symbol in list(fine):
+            if symbol in found:
+                del fine[symbol]
+        for symbol in [symbol for symbol in self._stop_said if symbol not in found]:
+            # One look can miss an order that IB lists late, so it takes two.
+            fine[symbol] = fine.get(symbol, 0) + 1
+            if fine[symbol] < 2:
+                continue
+            for memory in (fine, cut, told, self.stop_notices, self._stop_said):
+                memory.pop(symbol, None)
+            self.alerts.notify(f"{symbol}: the stops fit your shares again." if symbol else "Your stops were checked. IBKR answers again.", category="protection")
         self._on_ib()
 
     def _tell_stop(self, told: dict[str, str], symbol: str, text: str) -> None:
@@ -1218,9 +1261,12 @@ class Desk:
             return
         told[symbol] = text
         self.stop_notices[symbol] = text
-        self.alerts.notify(text, category="protection")
-        self.audit.log("reconcile", self.mode, symbol, message=text)
-        log.warning("stop check: %s", text)
+        said, at = self._stop_said.setdefault(symbol, {}), time.monotonic()
+        if at - said.get(text, float("-inf")) >= STOP_CHECK_REPEAT:
+            said[text] = at
+            self.alerts.notify(text, category="protection")
+            self.audit.log("reconcile", self.mode, symbol, message=text)
+            log.warning("stop check: %s", text)
         self._on_ib()
 
     async def run_snapshots(self) -> None:

@@ -93,27 +93,45 @@ def _waiting(order: OpenOrder, orders: tuple[OpenOrder, ...]) -> bool:
     )
 
 
-def findings(now: Reading, before: Reading | None) -> list[Finding]:
-    """Symbols whose stops sell more than is held. `before` is an earlier look: a symbol the two
-    looks disagree on is still moving, and is told but not touched."""
+def findings(now: Reading, sure: set[str]) -> list[Finding]:
+    """Symbols whose stops sell more than is held. `sure` names the symbols whose shares and orders have
+    not changed for long enough. The others are told but not touched: after a reconnect IB's lists can
+    trail the fills."""
     out = []
     for symbol in sorted({order.symbol for order in now.orders}):
         holdings, orders = now.of(symbol)
         stops = [o for o in orders if o.side == "SELL" and o.kind in STOPS and o.left > 0 and not _waiting(o, orders)]
+        if not stops:
+            continue
+        listings = {h.con_id for h in holdings if h.con_id} | {o.con_id for o in stops if o.con_id}
+        if len(listings) > 1:
+            # Two listings under one name: shares of the one do not cover a stop on the other.
+            for con_id in sorted(listings):
+                held = sum(h.qty for h in holdings if h.con_id == con_id)
+                covered = sum(o.left for o in stops if o.con_id == con_id)
+                if covered > max(0, held):
+                    out.append(Finding(symbol, held, covered, why=(
+                        "This symbol has more than one listing, and these are the numbers of one listing. "
+                        "Nothing was changed. Check them in IBKR.")))
+                    break
+            continue
         held = sum(h.qty for h in holdings)
         covered = sum(o.left for o in stops)
-        if not stops or covered <= max(0, held):
-            continue
-        settled = before is not None and before.of(symbol) == (holdings, orders)
-        out.append(_judge(symbol, held, covered, holdings, orders, stops, settled, now.client))
+        if covered > max(0, held):
+            out.append(_judge(symbol, held, covered, orders, stops, symbol in sure, now.client))
     return out
 
 
-def _judge(symbol, held, covered, holdings, orders, stops, settled: bool, client: int) -> Finding:
+def _judge(symbol, held, covered, orders, stops, sure: bool, client: int) -> Finding:
     def leave(why: str) -> Finding:
         return Finding(symbol, held, covered, why=why)
 
     outside = [o for o in stops if o.client != client or o.id <= 0]
+    if held <= 0 and not sure:
+        return leave(
+            f"If stop {_names(stops)} triggers now, you go short. Right after a reconnect IBKR's share list can be late, "
+            "so the desk keeps looking before it says what to do. Check the share count in IBKR."
+        )
     if held <= 0:
         where = " It was placed outside the desk, so cancel it there." if outside else ""
         return leave(
@@ -125,12 +143,10 @@ def _judge(symbol, held, covered, holdings, orders, stops, settled: bool, client
     others = [o for o in orders if o not in stops and not (o.side == "SELL" and o.kind in STOPS)]
     if others:
         return leave("Another order on this symbol is still open, so nothing was changed. The desk looks again until it is done.")
-    if not settled or any(o.status not in RESTING or o.filled > 0 for o in stops):
-        return leave("An order or the share count is still changing, so nothing was changed. The desk looks again.")
+    if any(o.status not in RESTING or o.filled > 0 for o in stops):
+        return leave("An order is still changing, so nothing was changed. The desk looks again.")
     if any(o.linked for o in stops):
         return leave(f"Stop {_names(stops)} is linked to another order, so nothing was changed. Check it in IBKR.")
-    if len({h.con_id for h in holdings if h.con_id} | {o.con_id for o in stops if o.con_id}) > 1:
-        return leave("The shares and the stops are on different listings, so nothing was changed. Check them in IBKR.")
     if any(o.kind not in DESK_STOPS or o.qty != int(o.qty) for o in stops):
         return leave(f"Stop {_names(stops)} is not one the desk can change. Check it in IBKR.")
     over = int(covered) - math.floor(held)
@@ -140,6 +156,8 @@ def _judge(symbol, held, covered, holdings, orders, stops, settled: bool, client
     if stop is None:
         low = order[0]
         return leave(f"There is one stop too many. Safest: cancel the lower one, stop #{low.id} at {low.price:g}, after checking IBKR.")
+    if not sure:
+        return leave("The desk cuts the stop to fit once the numbers have stayed the same for a while. Nothing was changed yet.")
     return Finding(symbol, held, covered, cut=Cut(stop.id, int(stop.qty), int(stop.qty) - over))
 
 

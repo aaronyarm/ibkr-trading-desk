@@ -4,6 +4,8 @@ The fake sits on ib_async's real wrapper, so order echoes, rejections and other 
 through the same library code as with IB."""
 
 import asyncio
+import time
+from types import SimpleNamespace
 
 import pytest
 from ib_async import IB, Contract, Order, OrderState
@@ -76,9 +78,12 @@ class Server:
         if not self.answer["positions"]:
             return
         for symbol, qty in self.held.items():
-            contract = Contract(symbol=symbol, secType="STK", conId=1 if symbol == "RKLB" else 2, currency="USD")
-            self.ib.wrapper.position(ACCOUNT, contract, qty, 18.0)
+            self.row(symbol, qty)
         self.ib.wrapper.positionEnd()
+
+    def row(self, symbol, qty):
+        contract = Contract(symbol=symbol, secType="STK", conId=1 if symbol == "RKLB" else 2, currency="USD")
+        self.ib.wrapper.position(ACCOUNT, contract, qty, 18.0)
 
     def tell(self, row):
         order_id = row["order"].orderId
@@ -123,6 +128,8 @@ class Server:
 def quick(monkeypatch):
     monkeypatch.setattr(desk_module, "STOP_CHECK_SETTLE", 0.01, raising=False)
     monkeypatch.setattr(desk_module, "STOP_CHECK_AGAIN", 0.02, raising=False)
+    monkeypatch.setattr(desk_module, "STOP_CHECK_CUT_AFTER", 0.03, raising=False)
+    monkeypatch.setattr(desk_module, "STOP_CHECK_LATER", (0.1, 0.2), raising=False)
     monkeypatch.setattr(ib_client, "READ_WAIT_SECONDS", 0.03, raising=False)
 
 
@@ -155,11 +162,13 @@ async def restart(server, desk=None):
 
 
 async def until(test, wait=1.5):
-    for _ in range(int(wait / 0.01)):
+    # Windows ends a sleep under 16 ms at once, so count time and not rounds.
+    end = time.perf_counter() + wait
+    while time.perf_counter() < end:
         if test():
             return True
-        await asyncio.sleep(0.01)
-    return False
+        await asyncio.sleep(0.02)
+    return bool(test())
 
 
 def page(desk):
@@ -261,7 +270,7 @@ def test_a_normal_book_is_left_alone(held, orders):
     (40, [order(11, "SELL", 100, filled=10)], "changing"),
     (40, [order(11, "SELL", 60, client=7)], "outside the desk"),
     (100, [order(11, "SELL", 100), order(11, "SELL", 50, client=7)], "outside the desk"),
-    (40, [order(11, "SELL", 60, oca="pair")], "linked"),
+    (40, [order(11, "SELL", 30, oca="pair"), order(12, "SELL", 30, oca="pair")], "linked"),
     (40, [order(10, "SELL", 40), order(11, "SELL", 40)], "cancel"),
 ], ids=["part-filled buy open", "sell open", "outside buy open", "cancel on its way", "stop part filled", "outside stop",
         "outside stop, same number", "linked", "one stop too many"])
@@ -365,8 +374,7 @@ def test_a_refused_cut_fixed_by_hand_is_not_called_confirmed():
     _run(go())
 
 
-def test_an_order_waits_only_for_one_look_not_for_the_whole_check(monkeypatch):
-    """Close all must not queue behind the pause between two looks."""
+def test_an_order_does_not_wait_for_the_pause_between_looks(monkeypatch):
     monkeypatch.setattr(desk_module, "STOP_CHECK_SETTLE", 5)
 
     async def go():
@@ -473,5 +481,356 @@ def test_outside_orders_never_reach_the_book_or_the_cancel_keys():
         await broker.send(Plan(cancel="symbol"))
         await broker.send(Plan(cancel="entries"))
         assert server.cancelled == [11]
+
+    _run(go())
+
+
+# Found by an independent review of the first version. Each one failed on it.
+
+
+def test_close_all_never_waits_for_the_check():
+    """A silent IB: the check's own question must not hold up a cancel or a sell."""
+    async def go():
+        server = Server({"RKLB": 40}, [order(11, "SELL", 40)])
+        desk, broker = await restart(server)
+        server.answer = {"positions": False, "orders": False}
+        for _ in range(20):
+            assert not desk.lock.locked(), "the check holds the order lock while it waits for IB"
+            await asyncio.sleep(0.004)
+
+    _run(go())
+
+
+class SlowList:
+    """IB answers share requests one after the other. The first one stalls halfway."""
+
+    def __init__(self, server, stall):
+        self.server, self.stall, self.asked, self.busy = server, stall, 0, False
+        server.ib.client.reqPositions = self.ask
+
+    def ask(self):
+        self.asked += 1
+        if not self.busy:
+            self.busy = True
+            asyncio.get_running_loop().create_task(self.answer())
+
+    async def answer(self):
+        done = 0
+        while done < self.asked:
+            rows = list(self.server.held.items())
+            self.server.row(*rows[0])
+            await asyncio.sleep(self.stall)
+            self.stall = 0
+            for row in rows[1:]:
+                self.server.row(*row)
+            self.server.ib.wrapper.positionEnd()
+            done += 1
+            await asyncio.sleep(0.005)
+        self.busy = False
+
+
+@pytest.mark.parametrize("first", ["check", "sell"])
+def test_a_slow_share_list_never_makes_close_all_drop_a_position(monkeypatch, first):
+    """One gives up waiting, the other asks again and gets the tail of the first answer: a holding seems gone."""
+    monkeypatch.setattr(ib_client, "POSITIONS_WAIT_SECONDS", 0.03 if first == "sell" else 0.2)
+
+    async def go():
+        server = Server({"RKLB": 100, "NVDL": 50}, [])
+        desk, broker = await restart(server)
+        await until(lambda: server.reads >= 3)
+        desk._stop_task.cancel()
+        await asyncio.sleep(0.01)
+        SlowList(server, 0.05)
+        both = {"RKLB": 100, "NVDL": 50}
+        if first == "check":
+            assert await broker.read_account() is None
+            await broker._fresh_positions()
+        else:
+            await broker._fresh_positions()
+            now = await broker.read_account()
+            assert now is None or {h.symbol: h.qty for h in now.holdings} == both
+        assert {s: p.qty for s, p in broker.book.positions.items()} == both
+        await asyncio.sleep(0.1)
+        now = await broker.read_account()
+        assert {h.symbol: h.qty for h in now.holdings} == both
+
+    _run(go())
+
+
+@pytest.mark.parametrize("name", ["positions", "orders"])
+def test_an_answer_lost_with_the_link_does_not_block_the_check_for_good(monkeypatch, name):
+    """1100 and 1102 on one socket: the question asked in between is never answered, later ones are."""
+    monkeypatch.setattr(ib_client, "READ_GIVE_UP_SECONDS", 0.08, raising=False)
+
+    async def go():
+        server = Server({"RKLB": 40}, [order(11, "SELL", 100)])
+        client = server.ib.client
+        ask = "reqPositions" if name == "positions" else "reqAllOpenOrders"
+        real, asked = getattr(client, ask), []
+        desk, broker = await restart(server)
+        setattr(client, ask, lambda: asked.append(1) or (real() if len(asked) > 1 else None))
+        assert await until(lambda: server.size(11) == 40, 3)
+        # The page still hears about a price-only move.
+        server.orders[(1, 11)]["order"].auxPrice = 17.5
+        await asyncio.sleep(0.35)
+        assert not server.ib.wrapper._results.get("openOrders")
+        server.tell(server.orders[(1, 11)])
+        assert broker.book.orders[0].stop_price == 17.5
+
+    _run(go())
+
+
+def test_a_moved_stop_shows_its_new_price_while_ib_is_slow_with_the_list():
+    async def go():
+        from app.hotkeys import Modify
+        server = Server({"RKLB": 100}, [order(11, "SELL", 100)])
+        desk, broker = await restart(server)
+        desk._stop_task.cancel()
+        await asyncio.sleep(0.05)
+        server.answer["orders"] = False
+        assert await broker.read_account() is None
+        await broker.send(Plan(modifies=[Modify("11", stop_price=17.8)]))
+        server.orders[(1, 11)]["order"].auxPrice = 17.8
+        server.tell(server.orders[(1, 11)])
+        broker._catch_up()  # the heartbeat does this every second
+        assert broker.book.orders[0].stop_price == 17.8
+
+    _run(go())
+
+
+def test_a_sell_does_not_trust_the_first_list_after_a_lost_answer():
+    async def go():
+        server = Server({"RKLB": 40}, [])
+        desk, broker = await restart(server)
+        desk._stop_task.cancel()
+        broker._doubt["positions"] = 2
+        server.held.clear()
+        await broker._fresh_positions()
+        assert broker.book.positions["RKLB"].qty == 40
+        for _ in range(2):
+            await broker.read_account()
+        await broker._fresh_positions()
+        assert "RKLB" not in broker.book.positions
+
+    _run(go())
+
+
+@pytest.mark.parametrize("gone", [False, True])
+def test_after_an_error_ib_decides_whether_the_stop_still_lives(monkeypatch, gone):
+    monkeypatch.setattr(ib_client, "LIVE_LOOK_SECONDS", 0.01, raising=False)
+
+    async def go():
+        server = Server({"RKLB": 100}, [order(11, "SELL", 100)])
+        desk, broker = await restart(server)
+        await asyncio.sleep(0.05)
+        if gone:
+            server.orders.clear()
+        server.ib.wrapper.error(11, 201, "margin", "")
+        assert [item.id for item in broker.book.orders] == ["11"], "kept until IB has answered"
+        await asyncio.sleep(0.15)
+        assert [item.id for item in broker.book.orders] == ([] if gone else ["11"])
+        assert ("no longer has sell order #11" in phone(desk)) == gone
+
+    _run(go())
+
+
+def test_a_finished_order_is_never_sent_again():
+    async def go():
+        from app.hotkeys import Modify
+        server = Server({"RKLB": 100}, [order(11, "SELL", 100)])
+        desk, broker = await restart(server)
+        broker._trades[11].orderStatus.status = "Cancelled"
+        with pytest.raises(ib_client.DeskError):
+            await broker.send(Plan(modifies=[Modify("11", stop_price=17.8)]))
+        assert server.sent == []
+
+    _run(go())
+
+
+def test_the_alert_comes_again_when_the_problem_does():
+    async def go():
+        server = Server({"RKLB": 40}, [order(11, "SELL", 60, client=7)])
+        desk, broker = await restart(server)
+        assert await until(lambda: "outside the desk" in phone(desk))
+        row = server.orders.pop((7, 11))
+        assert await until(lambda: "fit your shares again" in phone(desk))
+        server.orders[(7, 11)] = row
+        desk.start_stop_check(broker)
+        assert await until(lambda: phone(desk).count("outside the desk") == 2)
+
+    _run(go())
+
+
+def test_the_last_row_of_a_moving_position_counts_not_the_sum():
+    async def go():
+        server = Server({"RKLB": 40}, [order(11, "SELL", 140)])
+        asked = []
+
+        def rows():
+            asked.append(1)
+            if len(asked) <= 3:
+                server.row("RKLB", 100)  # sold down to 40 while the list was on its way
+            server._positions()
+
+        server.ib.client.reqPositions = lambda: server._soon(rows)
+        await restart(server)
+        assert await until(lambda: server.size(11) == 40)
+
+    _run(go())
+
+
+def test_orders_that_ib_lists_late_are_still_checked():
+    """Right after a Gateway login the order list can be empty for a moment."""
+    async def go():
+        server = Server({"RKLB": 40}, [])
+
+        def appear(reads):
+            if reads == 4:
+                row = order(11, "SELL", 100)
+                server.orders[(1, 11)] = row
+
+        server.before_orders = appear
+        await restart(server)
+        assert await until(lambda: (1, 11) in server.orders and server.size(11) == 40, 3)
+
+    _run(go())
+
+
+def test_an_empty_share_list_after_login_does_not_say_cancel_the_stop(monkeypatch):
+    monkeypatch.setattr(desk_module, "STOP_CHECK_CUT_AFTER", 0.3)
+
+    async def go():
+        server = Server({}, [order(11, "SELL", 100)])
+        desk, _ = await restart(server)
+        assert await until(lambda: "you go short" in phone(desk)), "told early, without the advice"
+        server.held["RKLB"] = 100
+        assert await until(lambda: "fit your shares again" in phone(desk))
+        assert "cancel" not in phone(desk) and server.sent == []
+
+    _run(go())
+
+
+def test_a_late_share_count_does_not_cut_the_stop_too_far(monkeypatch):
+    """The count lags the fill by several looks. The cut waits longer than the alert does."""
+    monkeypatch.setattr(desk_module, "STOP_CHECK_CUT_AFTER", 0.25, raising=False)
+
+    async def go():
+        server = Server({"RKLB": 40}, [order(11, "SELL", 100)])
+        desk, _ = await restart(server)
+        await asyncio.sleep(0.15)
+        assert server.sent == []
+        server.held["RKLB"] = 100
+        await asyncio.sleep(0.4)
+        assert server.sent == [] and server.size(11) == 100
+
+    _run(go())
+
+
+def test_a_part_filled_buy_is_trimmed_once_even_if_its_end_is_told_twice():
+    async def go():
+        server = Server({"RKLB": 90}, [order(10, "BUY", 100, "LMT", filled=90), order(11, "SELL", 100, parent=10)])
+        desk, broker = await restart(server)
+        await asyncio.sleep(0.05)
+        # The link is lost, the buy ends meanwhile, the link comes back.
+        broker._on_error(-1, 1100, "lost", None)
+        del server.orders[(1, 10)]
+        broker._on_error(-1, 1102, "back", None)
+        assert await until(lambda: server.size(11) == 90)
+        # Cancelling the buy the desk still shows: IB does not know it any more.
+        server.ib.wrapper.error(10, 10147, "not found", "")
+        await asyncio.sleep(0.1)
+        assert server.size(11) == 90, server.sent
+
+    _run(go())
+
+
+@pytest.mark.parametrize("code", [201, 399])
+def test_a_stop_ib_complains_about_stays_on_the_book(code):
+    """ib_async calls it Cancelled. It is live, and a trail must not put a second one next to it."""
+    async def go():
+        server = Server({"RKLB": 40}, [order(11, "SELL", 100)])
+        server.on_place = "silent" if code == 201 else "accept"
+        desk, broker = await restart(server)
+        assert await until(lambda: server.sent)
+        server.ib.wrapper.error(11, code, "IB text", "")
+        await asyncio.sleep(0)
+        assert [item.id for item in broker.book.orders] == ["11"]
+        assert broker.ib.openTrades(), "the cancel keys must still reach it"
+
+    _run(go())
+
+
+def test_a_stop_moved_since_the_look_is_not_put_back(monkeypatch):
+    monkeypatch.setattr(desk_module, "STOP_CHECK_CUT_AFTER", 0.1, raising=False)
+
+    async def go():
+        from app.hotkeys import Modify
+        server = Server({"RKLB": 40}, [order(11, "SELL", 100)])
+        prices = []
+        place = server._place
+        server.ib.client.placeOrder = lambda i, c, o: (prices.append((o.totalQuantity, o.auxPrice)), place(i, c, o))
+        desk, broker = await restart(server)
+        await asyncio.sleep(0.05)
+        async with desk.lock:
+            await broker.send(Plan(modifies=[Modify("11", stop_price=17.8)]))
+        server.orders[(1, 11)]["order"].auxPrice = 17.8
+        assert await until(lambda: server.size(11) == 40)
+        assert [price for _, price in prices] == [17.8, 17.8]
+
+    _run(go())
+
+
+def test_another_apps_fill_does_not_replace_our_order():
+    async def go():
+        server = Server({"RKLB": 100}, [order(11, "SELL", 60), order(11, "SELL", 40, client=7, stop=15.0)])
+        desk, broker = await restart(server)
+        await until(lambda: server.reads >= 3)
+        other = next(t for t in server.ib.trades() if t.order.clientId == 7)
+        broker._on_exec(other, SimpleNamespace(execution=SimpleNamespace(shares=5, price=15.0, execId="x")))
+        assert broker._trades[11].order.clientId == 1 and [(o.id, o.qty) for o in broker.book.orders] == [("11", 60)]
+
+    _run(go())
+
+
+def test_two_listings_are_compared_each_on_its_own():
+    from app.stop_check import Holding, OpenOrder, Reading, findings
+    now = Reading(1, (Holding("RKLB", 100, 1), Holding("RKLB", 100, 2)),
+                  (OpenOrder(11, 1, "RKLB", "SELL", "STP", 150, 0, "PreSubmitted", con_id=1),))
+    found = findings(now, {"RKLB"})
+    assert len(found) == 1 and found[0].cut is None and "listing" in found[0].why
+
+
+def test_a_lone_attached_stop_in_a_group_of_its_own_is_not_linked():
+    """IB can give an attached stop a group. With nothing else in it, there is nothing to upset."""
+    async def go():
+        server = Server({"RKLB": 40}, [order(11, "SELL", 100, parent=5, oca="123")])
+        await restart(server)
+        assert await until(lambda: server.size(11) == 40)
+
+    _run(go())
+
+
+def test_the_same_alert_is_not_sent_again_after_every_short_drop():
+    async def go():
+        server = Server({"RKLB": 40}, [order(11, "SELL", 60, client=7)])
+        desk, broker = await restart(server)
+        assert await until(lambda: "outside the desk" in phone(desk))
+        for _ in range(3):
+            desk.start_stop_check(broker)
+            assert await until(lambda: "outside the desk" in page(desk))
+        assert phone(desk).count("outside the desk") == 1
+
+    _run(go())
+
+
+def test_another_apps_huge_order_number_does_not_break_ours():
+    async def go():
+        server = Server({"RKLB": 100}, [order(11, "SELL", 60), order(2147483647, "SELL", 10, client=7)])
+        server.ib.client._reqIdSeq = 50
+        del server.ib.client.updateReqId, server.ib.client.getReqId
+        desk, _ = await restart(server)
+        await until(lambda: server.reads >= 3)
+        await asyncio.sleep(0.05)
+        assert server.ib.client._reqIdSeq < 2_000_000_000
 
     _run(go())

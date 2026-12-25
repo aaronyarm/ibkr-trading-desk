@@ -43,9 +43,9 @@ def test_ib_sell_stops_follow_the_setting_and_working_stops_are_updated():
     assert buy.outsideRth is True  # entries keep their own setting
 
     working = SimpleNamespace(
-        order=SimpleNamespace(action="SELL", orderType="STP", outsideRth=False),
+        order=SimpleNamespace(orderId=7, action="SELL", orderType="STP", outsideRth=False),
         orderStatus=SimpleNamespace(status="Submitted"),
-        contract=None,
+        contract=SimpleNamespace(symbol="RKLB"),
     )
     broker._trades = {7: working}
     broker.ib.placed.clear()
