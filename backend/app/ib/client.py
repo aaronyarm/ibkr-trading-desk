@@ -8,6 +8,8 @@ import math
 import statistics
 import time
 from collections import Counter, deque
+from contextlib import contextmanager
+from dataclasses import replace
 from datetime import date, datetime, timezone
 from types import SimpleNamespace
 
@@ -17,7 +19,7 @@ from app.book import STOP_TYPES, WORKING, Book, Fill, Order, Pane, Position, Quo
 from app.ep_feed import LIST_NAME as EP_LIST
 from app.errors import DeskError
 from app.health import in_regular_session
-from app.hotkeys import Intent, Plan
+from app.hotkeys import Intent, Plan, round_px
 from app.ib.session import assert_local, reconnect_delay
 from app.stop_check import RESTING, Holding, OpenOrder, Reading
 from app.store import Store
@@ -67,10 +69,22 @@ READ_GIVE_UP_SECONDS = 10.0
 LIVE_LOOK_SECONDS = 1.0
 # The second look at an order that was missing from the list and should be cancelled. An exit may be waiting.
 GONE_LOOK_SECONDS = 0.2
+# How long IB has to confirm a change to a stop, and how long a stop key may take in all. Flatten and
+# Close all do not wait for it: they end it.
+MOVE_WAIT_SECONDS = 1.0
+# IB's share count can trail a fill. How long a stop's size waits for the count to catch up, and how long
+# shares that a fill sold are not sold again by an exit, whatever the count says.
+FILL_SETTLE_SECONDS = 1.0
+SOLD_SECONDS = 3.0
+# "Too late to cancel" can come before the word about the fill. An exit waits this long for it.
+TOO_LATE_WAIT_SECONDS = 0.5
+MOVE_SECONDS = 3.5
 # With these the order really is over. After any other error the desk asks IB before it believes that.
 GONE_CODES = {104, 135, 136, 161, 202, 10147, 10148}
+# Of those, the ones that can mean the order filled.
+TOO_LATE_CODES = {104, 135, 136, 161, 10147, 10148}
 # IB kept the order but not the change that was asked for.
-CHANGE_REFUSED_CODES = {105, 110, 321, 329, 434}
+CHANGE_REFUSED_CODES = {105, 110, 321, 329, 434, 2102}
 # Other apps may use numbers up to the largest IB allows. Counting on from there would break ours.
 MAX_ORDER_ID = 2_000_000_000
 # A chart request IB has not answered in this long is cancelled and asked again (ib_async waits 60 s
@@ -150,8 +164,29 @@ class IbBroker:
         self._doubt: dict[str, int] = {}
         # Own orders resting at IB: {order id: last status IB gave}.
         self._live: dict[int, str] = {}
-        # Changes sent and not echoed by IB yet: {order id: (old values, new values, time sent)}.
-        self._changed: dict[int, tuple[dict, dict, float]] = {}
+        # Changes sent and not echoed by IB yet: {order id: (old values, new values, time sent, `_held_back` then, its length)}.
+        self._changed: dict[int, tuple[dict, dict, float, list, int]] = {}
+        # Why IB refused a change: {(order id, number of the change): its words}.
+        self._refused: dict[tuple[int, int], str] = {}
+        # Counts the changes of each order, so an answer is never taken for that of an earlier change.
+        self._change_no: dict[int, int] = {}
+        # Stops whose move is being waited for: whoever waits tells the trader, once.
+        self._awaited: Counter = Counter()
+        self._answered = asyncio.Event()
+        # Flatten and Close all on their way. While there is one, nothing waits for a stop to move.
+        self._exits = 0
+        self._exit_first = asyncio.Event()
+        self._looking_up: set[asyncio.Task] = set()
+        # Stops whose change was open when the link went: {order id: (symbol, price)}. Told after the reconnect.
+        self._lost: dict[int, tuple[str, float]] = {}
+        # Counts fills and new share counts per symbol.
+        self._news: dict[str, int] = {}
+        self._fewer: dict[str, int] = {}  # only the news that shares were sold
+        # Fills that IB's share count does not show yet, and changes of the count that came before their fill:
+        # {symbol: [[time, shares, minus for a sell], ...]}.
+        self._late: dict[str, list[list[float]]] = {}
+        self._early: dict[str, list[list[float]]] = {}
+        self._order_filled: dict[tuple[int, int], float] = {}
         # Orders the desk asked IB to cancel.
         self._leaving: set[int] = set()
         # Orders IB complained about, while the desk asks whether they still exist.
@@ -208,6 +243,8 @@ class IbBroker:
         # Set by the desk: called right before a drop clears anything, and after every resync.
         self.on_drop = None
         self.on_resync = None
+        # Set by the desk: called when a stop did move, so an older "did not move" goes away.
+        self.on_moved = None
         # Set by the desk: called when a stop may be larger than the shares, to run the stop check again.
         self.on_unsure = None
         # Set by the desk: called when a chart load lands, so the page gets the new bars.
@@ -354,7 +391,8 @@ class IbBroker:
             self.ready = False
             raise DeskError("That Gateway login is not a paper account. The desk only trades paper.")
 
-    async def sync(self) -> None:
+    async def sync(self, blip: bool = False) -> None:
+        """`blip`: the Gateway lost IB for a moment. Its share count can still miss the last fills."""
         # Checked here too, so a reconnect or a restored link can never come back on a live login.
         self._check_accounts()
         accounts = self.ib.managedAccounts()
@@ -366,8 +404,13 @@ class IbBroker:
             self._drop_pnl_single(symbol)
         self._load_fills()
         self.book.orders = []
+        if not blip:
+            # A new link sends a new count, with everything that filled before now.
+            self._late.clear()
+            self._early.clear()
         for trade in self._open_trades():
             self._take_trade(trade)
+            self._order_filled[(int(getattr(trade.order, "clientId", 0) or 0), int(trade.order.orderId))] = _filled(trade)
         try:
             for item in await self.ib.accountSummaryAsync():
                 self._take_summary(item.tag, item.value)
@@ -384,6 +427,10 @@ class IbBroker:
             except Exception as exc:
                 log.warning("PnL stream failed: %s", exc)
         self.ready = True
+        try:
+            self._tell_lost()
+        except Exception:
+            log.exception("telling where the stops are failed")
 
     async def open_streams(self) -> None:
         if not self._delayed:
@@ -887,12 +934,23 @@ class IbBroker:
             handle = None
         return bars, handle
 
-    async def send(self, plan: Plan) -> None:
+    async def send(self, plan: Plan) -> str:
+        """Returns what the trader should know besides "Sent", or ""."""
         if self.ib is None or not self.ib.isConnected():
             self.ready = False
             raise DeskError("Orders are off until the book syncs")
+        moving = next((intent for intent in plan.intents if intent.move), None) if plan.cancel == "symbol" else None
+        if moving is not None:
+            return await self._unless_exit(self._move_and_place(plan, moving), moving.symbol, any(i.side == "BUY" for i in plan.intents))
+        buy = next((intent for intent in plan.intents if intent.side == "BUY"), None)
+        if plan.cancel == "symbol" and buy is not None:
+            await self._unless_exit(self._clear_and_buy(plan, buy.symbol), buy.symbol, True)
+            return ""
         sells = any(intent.side == "SELL" and intent.order_type != "STP" for intent in plan.intents)
-        waited = False
+        fresh_stops = [i for i in plan.intents if i.side == "SELL" and i.order_type == "STP" and not i.attach and i.qty >= 1]
+        if plan.cancel == "none" and fresh_stops and not sells:
+            await self._unless_exit(self._leave_room(plan, fresh_stops), fresh_stops[0].symbol, any(i.side == "BUY" for i in plan.intents))
+        waited, said = False, ""
         if plan.cancel in {"all", "symbol"}:
             symbol = None
             if plan.cancel == "symbol":
@@ -909,7 +967,9 @@ class IbBroker:
         if waited or sells:
             # The streamed long can trail a fill by a moment; ask IB for its count right before checking.
             await self._fresh_positions()
+            said = await self._late_buys(plan)
             try:
+                said = " ".join(filter(None, (said, self._fit_exit(plan))))
                 self._check_held(plan)
             except DeskError as exc:
                 raise DeskError(exc.message + await self._restore_stops(trades if plan.cancel in {"all", "symbol"} else [], fresh=False)) from exc
@@ -920,10 +980,24 @@ class IbBroker:
                 if is_protective(trade.order.action, trade.order.orderType):
                     continue
                 self._cancel(trade)
+        moved = {}
         for change in plan.modifies:
+            trade = self._trades.get(int(change.order_id)) if str(change.order_id).isdigit() else None
+            old = _stop_text(trade) if trade is not None else ""
             self._modify(change)
+            if change.stop_price is not None and trade is not None and is_protective(trade.order.action, trade.order.orderType):
+                number = int(change.order_id)
+                moved[number] = (trade, old, f"{change.stop_price:g}", self._change_no.get(number, 0))
+        if moved:
+            # A drag or a trail has nothing to send after it, so it does not hold up other orders.
+            self._awaited.update(list(moved))
+            asyncio.get_running_loop().create_task(self._watch_moves(moved)).add_done_callback(_log_task_error)
+        self._place_all(plan.intents)
+        return said
+
+    def _place_all(self, wanted: list[Intent]) -> None:
         parent = 0
-        intents = [intent for intent in plan.intents if intent.qty >= 1]
+        intents = [intent for intent in wanted if intent.qty >= 1]
         for index, intent in enumerate(intents):
             nxt = intents[index + 1] if index + 1 < len(intents) else None
             hold = nxt is not None and nxt.attach
@@ -931,6 +1005,442 @@ class IbBroker:
             intent.order_id = str(placed)
             if not intent.attach:
                 parent = placed
+
+    @contextmanager
+    def exit_first(self):
+        """Held by Flatten and Close all from the key press on. They need the order lock too, so that nothing
+        is sized off shares they are selling, but they do not wait for a stop to move: that work ends here."""
+        self._exits += 1
+        self._exit_first.set()
+        try:
+            yield
+        finally:
+            self._exits -= 1
+            if not self._exits:
+                self._exit_first.clear()
+
+    async def _unless_exit(self, work, symbol: str, buying: bool) -> str:
+        """Do the work, or drop it at the wait it is in once an exit comes. Between two waits it always
+        finishes, so an order is either sent and known, or never sent."""
+        task = asyncio.ensure_future(work)
+        waiting = asyncio.ensure_future(self._exit_first.wait())
+        try:
+            await asyncio.wait({task, waiting}, return_when=asyncio.FIRST_COMPLETED)
+            if not task.done():
+                task.cancel()
+                await asyncio.wait({task})
+        finally:
+            waiting.cancel()
+            task.cancel()
+        if task.cancelled():
+            if self.on_unsure is not None:
+                self.on_unsure()
+            raise DeskError(self._exit_text(symbol, buying))
+        return task.result()
+
+    def _exit_text(self, symbol: str, buying: bool) -> str:
+        return (f"Flatten or Close all went first, so the {symbol} stop key was dropped halfway."
+                f"{' The buy was not sent.' if buying else ''} If you still hold {symbol}, check its stop or press the key again.")
+
+    async def _move_and_place(self, plan: Plan, moving: Intent) -> str:
+        buying = any(intent.side == "BUY" for intent in plan.intents)
+        if self._exits:
+            raise DeskError(self._exit_text(moving.symbol, buying))
+        said = await self._move_long_stop(moving, buying)
+        self._place_all([intent for intent in plan.intents if intent is not moving])
+        return said
+
+    async def _clear_and_buy(self, plan: Plan, symbol: str) -> None:
+        """A buy with no shares held first clears the symbol's old orders. When an old buy filled after all, its
+        stop is all that guards those shares: it stays, and the new buy is not sent."""
+        if self._exits:
+            raise DeskError(self._exit_text(symbol, True))
+        if self._long_stops(symbol):
+            await self._fresh_positions()
+        self._not_just_bought(symbol)
+        await self._clear_others(symbol, [], time.monotonic() + MOVE_SECONDS, "", flat=True)
+        self._not_just_bought(symbol)
+        self._place_all(plan.intents)
+
+    def _bought_late(self, symbol: str) -> float:
+        """Shares a buy brought that IB's count does not show yet."""
+        return sum(row[1] for row in self._late.get(symbol, []) if row[1] > 0 and time.monotonic() - row[0] < SOLD_SECONDS)
+
+    def _not_just_bought(self, symbol: str) -> None:
+        if self._held(symbol) > 0 or self._bought_late(symbol):
+            raise DeskError(f"An earlier {symbol} buy just filled, so the new buy was not sent. "
+                            "Check your shares and their stop, then press the key again.")
+
+    async def _late_buys(self, plan: Plan) -> str:
+        """An exit cancels every stop, so it also has to sell what was bought a moment ago. Wait shortly for
+        IB's count to show it. Returns what to tell when it does not."""
+        whole = {intent.symbol for intent in plan.intents if intent.whole}
+
+        def missing() -> list[str]:
+            return [s for s in (list(self._late) if plan.cancel == "all" else whole) if self._bought_late(s)] if whole else []
+
+        if not missing():
+            return ""
+        end = time.monotonic() + FILL_SETTLE_SECONDS
+        while missing() and time.monotonic() < end:
+            await asyncio.sleep(0.02)
+        await self._fresh_positions()
+        names = missing()
+        for symbol in names:
+            self._emit("reject", symbol, 0, stop=True, status=(
+                f"{self._bought_late(symbol):g} shares were just bought, but IBKR's share count does not show them yet. "
+                "They may be left over without a stop. Check IBKR and press Flatten again."))
+        return f"IBKR's count does not show {', '.join(names)} shares just bought. Check that none are left without a stop." if names else ""
+
+    async def _leave_room(self, plan: Plan, stops: list[Intent]) -> None:
+        """A new stop may only cover shares that no other working sell covers, wherever that one was placed."""
+        buying = any(intent.side == "BUY" for intent in plan.intents)
+        not_bought = " The buy was not sent." if buying else ""
+        if self._exits:
+            raise DeskError(self._exit_text(stops[0].symbol, buying))
+        end = time.monotonic() + MOVE_SECONDS
+        for intent in stops:
+            now = await self._count(intent.symbol, end, low=True)
+            if now is None:
+                raise DeskError(f"IBKR did not send a full and steady list, so no {intent.symbol} stop was placed. Try again.{not_bought}")
+            room, outside = self._shares_to_cover(intent.symbol, now)
+            working = [t for t in self._open_trades() if t.contract.symbol == intent.symbol]
+            asleep = {int(t.order.orderId) for t in working if _filled(t) <= 0}
+            room -= sum(int(float(t.order.totalQuantity)) - int(_filled(t)) for t in working
+                        if t.order.action == "SELL" and int(t.order.parentId or 0) not in asleep)
+            if room < 1 and not buying:
+                raise DeskError(f"Other orders already sell all {intent.symbol} shares{f' ({outside}, placed outside the desk)' if outside else ''}, "
+                                "so no stop was placed.")
+            intent.qty = max(0, min(intent.qty, room))
+
+    async def _count(self, symbol: str, end: float, low: bool = False) -> Reading | None:
+        """IB's shares and orders at a moment when nothing about the symbol changed. None when there was none in time.
+        `low`: a count that misses shares just bought will do, so a buy that keeps filling holds nothing up."""
+        news = self._fewer if low else self._news
+        while self.ib is not None and self.ib.isConnected() and time.monotonic() < end:
+            if self._unsettled(symbol, sells_only=low):
+                await asyncio.sleep(0.02)
+                continue
+            seen = news.get(symbol, 0)
+            now = await self.read_account(end)
+            if now is not None and news.get(symbol, 0) == seen:
+                return now
+            await asyncio.sleep(0.02)
+        return None
+
+    async def _move_long_stop(self, moving: Intent, buying: bool) -> str:
+        """Give every share held a stop at the new price by changing the stops that are there.
+
+        Order of work, so that no share is without a stop at any point, whatever IB answers or when the link
+        goes: move the stops, wait for IB's yes, only then cancel the symbol's other orders, count the shares
+        again, and only then change a size. Raises when anything did not work, before a buy goes out."""
+        symbol, end = moving.symbol, time.monotonic() + MOVE_SECONDS
+        not_bought = " The buy was not sent." if buying else ""
+        stops = self._long_stops(symbol)
+        if any(_filled(t) for t in stops):
+            raise DeskError(f"The {symbol} stop is filling at IBKR, so nothing was sent. Check your shares.{not_bought}")
+        if any(t.orderStatus.status not in RESTING or int(t.order.orderId) in self._looking for t in stops):
+            raise DeskError(f"The {symbol} stop is still changing at IBKR, so nothing was sent. Try again in a moment.")
+        seen = self._news.get(symbol, 0)
+        now = await (self.read_account(end) if stops else self._count(symbol, end, low=True))
+        if now is None:
+            if stops and not buying:
+                await self._change_stops(symbol, {id(t): {"to": moving.stop_price} for t in stops}, stops, end)
+                raise DeskError(f"The {symbol} stop moved to {moving.stop_price:g}, but IBKR did not send its full list. "
+                                "So its size was not checked and other orders were left alone.")
+            # Without the list the desk can not know whether a stop placed elsewhere is there already.
+            raise DeskError(f"IBKR did not send its full list, so nothing was changed or sent for {symbol}. Try again.")
+        want, outside = self._shares_to_cover(symbol, now)
+        if want < 1:
+            if outside and buying and not stops:
+                await self._clear_others(symbol, [], end, not_bought)
+                return f"The {symbol} stop placed outside the desk stays where it is."
+            if outside:
+                raise DeskError(f"Orders placed outside the desk ({outside}) already sell all {symbol} shares, so the desk "
+                                f"did not touch the stop. Move it where it was placed.{not_bought}")
+            raise DeskError(f"IBKR shows no {symbol} shares to protect, so nothing was changed.{not_bought}")
+        # The price first, every size as it is: the count above can be out of date by now.
+        await self._change_stops(symbol, {id(t): {"to": moving.stop_price} for t in stops}, stops, end, not_bought)
+        cleared = await self._clear_others(symbol, stops, end, not_bought)
+        self._still_there(symbol, stops, not_bought)
+        keep = self._long_stops(symbol)
+        have = sum(int(float(t.order.totalQuantity)) for t in keep)
+        news = self._unsettled(symbol) or self._news.get(symbol, 0) != seen
+        if cleared or len(keep) != len(stops) or stops and (have != want or news):
+            # What was cancelled or was open may have filled, and a cancelled buy shrinks its own stop.
+            now = await self._count(symbol, end, low=not stops)
+            if now is None:
+                if stops:
+                    raise DeskError(f"The {symbol} stop moved to {moving.stop_price:g}, but IBKR did not send a steady share count. "
+                                    f"Its size was not changed. Check that the stop covers your shares, or press the key again.{not_bought}")
+                raise DeskError(f"IBKR did not send a steady share count, so no {symbol} stop was placed. Try again.{not_bought}")
+            want, outside = self._shares_to_cover(symbol, now)
+            self._still_there(symbol, stops, not_bought)
+            keep = self._long_stops(symbol)
+            have = sum(int(float(t.order.totalQuantity)) for t in keep)
+        if want < 1 and keep:
+            text = (f"IBKR shows no {symbol} shares left for the desk's stop. If it triggers, you go short. "
+                    f"Check the share count in IBKR, then cancel the stop.{not_bought}")
+            self._emit("reject", symbol, int(keep[0].order.orderId), status=text, stop=True)
+            raise DeskError(text)
+        if want < 1:
+            raise DeskError(f"IBKR shows no {symbol} shares left to protect, so no stop was placed.{not_bought}")
+        if not keep:
+            self._place_all([replace(moving, qty=want)])
+        else:
+            sizes = _share_out(want, keep)
+            surplus = [t for t in keep if sizes[id(t)] < 1]
+            keep = [t for t in keep if sizes[id(t)] > 0]
+            changes = {id(t): {"to": moving.stop_price, "size": sizes[id(t)]} for t in keep}
+            short = f" It covers {min(have, want)} of {want} shares." if have < want else ""
+            await self._change_stops(symbol, changes, keep, end, short + not_bought)
+            self._still_there(symbol, stops, not_bought)
+            for trade in surplus:
+                # The others cover every share by now.
+                self._cancel(trade)
+        return f"The {symbol} order placed outside the desk ({outside}) stays as it is." if outside else ""
+
+    def _still_there(self, symbol: str, stops: list, not_bought: str) -> None:
+        """A stop that began to fill or ended meanwhile has changed what is held. Nothing is built on it."""
+        for trade in stops:
+            status = trade.orderStatus.status
+            if _filled(trade) or status in DONE | {"PendingCancel"}:
+                number = int(trade.order.orderId)
+                what = f"filled {_filled(trade):g} shares" if _filled(trade) else f"became {status}"
+                text = f"Stop #{number} {what} while it was being moved, so the desk stopped there. Check your {symbol} shares and stops in IBKR.{not_bought}"
+                self._emit("reject", symbol, number, status=text, stop=True)
+                raise DeskError(text)
+
+    def _long_stops(self, symbol: str) -> list:
+        """The desk's own sell stops that guard shares held now, oldest first."""
+        trades = [t for t in self._open_trades() if t.contract.symbol == symbol]
+        asleep = {int(t.order.orderId) for t in trades if _filled(t) <= 0}
+        return sorted(
+            (t for t in trades if is_protective(t.order.action, t.order.orderType) and int(t.order.parentId or 0) not in asleep),
+            key=lambda t: int(t.order.orderId),
+        )
+
+    def _other_orders(self, symbol: str, keep: list) -> list:
+        return [t for t in self._open_trades() if t.contract.symbol == symbol and not any(t is item for item in keep)]
+
+    def _shares_to_cover(self, symbol: str, now: Reading) -> tuple[int, str]:
+        """How many shares the desk's stops should cover, and which orders placed elsewhere sell the rest."""
+        holdings, orders = now.of(symbol)
+        if len({h.con_id for h in holdings if h.con_id}) > 1:
+            raise DeskError(f"You hold more than one listing of {symbol}, so nothing was changed. Move the stop in IBKR.")
+        elsewhere = [
+            o for o in orders if o.side == "SELL" and o.left > 0 and (o.client != now.client or o.id <= 0)
+            and not any(p.id == o.parent and p.client == o.client and p.filled <= 0 for p in orders if o.parent)
+        ]
+        names = ", ".join(f"{o.left:g} shares" + (f" at {o.price:g}" if o.price else "") for o in elsewhere)
+        return math.floor(sum(h.qty for h in holdings) - sum(o.left for o in elsewhere)), names
+
+    async def _clear_others(self, symbol: str, keep: list, end: float, not_bought: str, flat: bool = False) -> bool:
+        """Cancel the symbol's other orders and wait until IB says they are gone. True when there were any.
+        `flat`: no shares are held, so a stop that guards nothing goes as well."""
+        # A buy that filled since the key was pressed has a live stop of its own by now. It stays too.
+        others = self._other_orders(symbol, keep if flat else [*keep, *self._long_stops(symbol)])
+        numbers = {int(trade.order.orderId): trade for trade in others}
+        filled = {id(trade): _filled(trade) for trade in others}
+        # IB cancels the stop of a buy together with the buy. Should the buy fill first, its stop must stay.
+        children = [trade for trade in others if int(trade.order.parentId or 0) in numbers]
+        first = [trade for trade in others if not any(trade is child for child in children)]
+        for trade in first:
+            if trade.orderStatus.status not in DONE | {"PendingCancel"}:
+                self._cancel(trade)
+
+        async def gone(trades: list) -> bool:
+            return await self._wait_cancelled(trades, max(0.05, min(CANCEL_WAIT_SECONDS, end - time.monotonic())))
+
+        def maybe_filled(trade) -> bool:
+            # "Too late to cancel" can be the first word about a fill.
+            return _filled(trade) > filled[id(trade)] or _last_code(trade) in TOO_LATE_CODES
+
+        done = await gone(first)
+        if any(maybe_filled(trade) for trade in others):
+            # IB's share count can trail that fill, so no size is worked out from it now.
+            text = (f"An order for {symbol} filled while it was being cancelled. The {symbol} stop is in place, but its size was "
+                    f"not changed. Check that your stops cover your shares, or press the key again.{not_bought}")
+            if flat:
+                text = (f"An order for {symbol} filled while it was being cancelled, so the new buy was not sent. "
+                        "Check your shares and their stop, then press the key again.")
+            self._emit("reject", symbol, int(first[0].order.orderId), status=text, stop=True)
+            raise DeskError(text)
+        if not done or not await gone(children):
+            if flat:
+                raise DeskError(f"IBKR has not confirmed that the old {symbol} orders are cancelled, so the new buy was not sent.")
+            raise DeskError(
+                f"The {symbol} stop is in place, but IBKR has not confirmed that the other {symbol} orders are cancelled. "
+                f"So the size of the stop was not raised.{not_bought}"
+            )
+        return bool(others)
+
+    async def _change_stops(self, symbol: str, changes: dict, stops: list, end: float, then: str = "") -> None:
+        """Send the changes and wait for IB. Any that did not work is told and raised; the old stop stays."""
+        sent = {}
+        before = {id(trade): int(float(trade.order.totalQuantity)) for trade in stops}
+        for trade in stops:
+            change = changes[id(trade)]
+            values = _stop_values(trade.order, change["to"])
+            values["totalQuantity"] = change.get("size", int(float(trade.order.totalQuantity)))
+            values = {name: value for name, value in values.items() if float(getattr(trade.order, name)) != float(value)}
+            if not values:
+                continue
+            old = _stop_text(trade)
+            aim = f"{change['to']:g}"
+            if "totalQuantity" in values:
+                aim = f"{values['totalQuantity']:g} shares at {aim}"
+            order_id = int(trade.order.orderId)
+            self._awaited[order_id] += 1
+            try:
+                self._send_change(trade, **values)
+            except Exception as exc:
+                self._change_no[order_id] = self._change_no.get(order_id, 0) + 1
+                self._refused[(order_id, self._change_no[order_id])] = str(getattr(exc, "message", "") or exc)
+            sent[order_id] = (trade, old, aim, self._change_no[order_id])
+        try:
+            failed = await self._unmoved(sent, end)
+        finally:
+            for trade in stops:
+                size = int(float(trade.order.totalQuantity))
+                if trade.order.parentId and size < before[id(trade)]:
+                    # Already cut to the shares held. The end of its buy must not cut it again.
+                    self._trimmed.add(int(trade.order.parentId))
+        if failed:
+            text = " ".join(failed) + then
+            self._emit("reject", symbol, next(iter(sent)), status=text, stop=True)
+        if failed:
+            raise DeskError(text)
+        self._moved(symbol)
+
+    async def _unmoved(self, sent: dict[int, tuple], end: float) -> list[str]:
+        """Wait for IB's answer to each change. One sentence for every change that did not happen."""
+        def open_ids() -> list[int]:
+            return [number for number, (trade, _, _, count) in sent.items()
+                    if number in self._changed and self._change_no.get(number) == count and trade.orderStatus.status not in DONE]
+
+        followed, listed, asked_after = False, None, False
+        try:
+            until = min(end, time.monotonic() + MOVE_WAIT_SECONDS)
+            while open_ids() and self.ib is not None and self.ib.isConnected() and time.monotonic() < until:
+                self._answered.clear()
+                try:
+                    await asyncio.wait_for(self._answered.wait(), max(0.001, min(0.05, until - time.monotonic())))
+                except asyncio.TimeoutError:
+                    pass
+                for number in open_ids():
+                    # IB's word may be stuck behind an order list that does not end.
+                    rows, change = self._held_back(), self._changed[number]
+                    if any(row is sent[number][0] for row in rows[change[4] if rows is change[3] else 0:]):
+                        self._on_echo(sent[number][0])
+            if open_ids() and self.ib is not None and self.ib.isConnected():
+                # No word. Read what IB has.
+                asked_after = "openOrders" not in self._asked
+                listed = await self._open_orders(max(0.05, min(MOVE_WAIT_SECONDS, end - time.monotonic())))
+            failed = []
+            for number, (trade, old, to, count) in sent.items():
+                status = trade.orderStatus.status
+                # A size the desk changed meanwhile takes a new number. A refusal then answers both.
+                why = self._refused.get((number, count)) or self._refused.get((number, self._change_no.get(number, 0)))
+                if why and status not in DONE:
+                    if _shows(trade, to):
+                        self._look_up(trade, to, told=False)  # IB had shown the new values before it refused
+                    failed.append(f"IBKR did not change stop #{number} to {to} ({why}). The old stop, {old}, is still there.")
+                elif number in self._lost:
+                    failed.append(f"The link to IBKR dropped before it confirmed moving stop #{number} to {to}. "
+                                  "After the reconnect the desk tells you where the stop is.")
+                elif self._change_no.get(number) != count and not why:
+                    continue  # moved again since, and that one is waited for elsewhere
+                elif status in DONE:
+                    failed.append(f"Stop #{number} was not moved: it is {status} at IBKR. Check your shares.")
+                elif number in self._changed:
+                    before, wanted = self._changed.pop(number)[:2]
+                    if all(getattr(trade.order, name) == value for name, value in wanted.items()):
+                        # Only the desk says so. Back to what IB last confirmed, so the next try sends it again.
+                        for name, value in before.items():
+                            setattr(trade.order, name, value)
+                    self._take_trade(trade)
+                    seen = asked_after and any(item is trade for item in listed or [])
+                    self._look_up(trade, to, told=seen)
+                    failed.append(
+                        f"IBKR did not confirm moving stop #{number} to {to} and still lists the old stop, {old}." if seen else
+                        f"IBKR did not confirm moving stop #{number} to {to}. Count on the old stop, {old}. The desk keeps asking IBKR and tells you."
+                    )
+            return failed
+        except asyncio.CancelledError:
+            if self._exits:
+                # Dropped for an exit. The changes are at IB all the same, so someone still follows them.
+                followed = True
+                asyncio.get_running_loop().create_task(self._watch_moves(sent)).add_done_callback(_log_task_error)
+            raise
+        finally:
+            if followed:
+                sent = {}
+            for number in sent:
+                self._awaited[number] -= 1
+                if self._awaited[number] <= 0:
+                    del self._awaited[number]
+                    for key in [key for key in self._refused if key[0] == number]:
+                        del self._refused[key]
+
+    def _look_up(self, trade, to: str, told: bool) -> None:
+        self._looking_up.add(task := asyncio.get_running_loop().create_task(self._real_stop(trade, to, told)))
+        task.add_done_callback(self._looking_up.discard)
+        task.add_done_callback(_log_task_error)
+
+    async def _real_stop(self, trade, to: str, told: bool) -> None:
+        """IB gave no answer to a change. Ask for its order list until it says where the stop really is, and
+        tell the trader. `told`: the list already showed the old stop, so only a late move is news."""
+        link, number, looks = self.ib, int(trade.order.orderId), 0
+        count = self._change_no.get(number, 0)
+        while self.ib is link and link.isConnected() and (not told or looks < 3):
+            await asyncio.sleep(LIVE_LOOK_SECONDS)
+            fresh = "openOrders" not in self._asked
+            trades = await self._open_orders() if self.ready else None
+            if self._change_no.get(number, 0) != count or trade.orderStatus.status in DONE:
+                return  # changed, cancelled or filled since: that has its own message
+            if trades is None or not fresh:
+                continue
+            looks += 1
+            moved = _shows(trade, to)
+            if not any(item is trade for item in trades):
+                return await self._ask_if_live(trade)
+            if moved or not told:
+                self._emit("stop", trade.contract.symbol, number, status=(
+                    f"Stop #{number} is at {float(trade.order.auxPrice):g} at IBKR, for {trade.order.totalQuantity:g} shares. "
+                    f"{'The change did go through.' if moved else f'It did not change to {to}.'}"), ok=moved)
+                self.on_change()
+                return
+        if not told and self.want:
+            self._lost.setdefault(number, (trade.contract.symbol, float(to.split()[-1])))
+
+    def _tell_lost(self) -> None:
+        """After a reconnect: where the stops are whose change was open when the link went."""
+        lost, self._lost = self._lost, {}
+        mine = {int(trade.order.orderId): trade for trade in self._open_trades()} if lost else {}
+        for number, (symbol, to) in lost.items():
+            trade = mine.get(number)
+            if trade is None:
+                text, moved = f"Stop #{number} is not in IBKR's list after the reconnect. Check your {symbol} shares and stops.", False
+            else:
+                moved = float(trade.order.auxPrice) == to
+                text = (f"Stop #{number} is at {float(trade.order.auxPrice):g} at IBKR, for {trade.order.totalQuantity:g} shares. "
+                        f"{'It did move.' if moved else f'It did not move to {to:g}.'}")
+            self._emit("stop", symbol, number, status=text, ok=moved)
+
+    async def _watch_moves(self, sent: dict[int, tuple]) -> None:
+        """After a drag or a trail: say it when IB did not take the move."""
+        failed = await self._unmoved(sent, time.monotonic() + MOVE_SECONDS)
+        symbol = next(iter(sent.values()))[0].contract.symbol
+        if failed:
+            self._emit("reject", symbol, next(iter(sent)), status=" ".join(failed), stop=True)
+        else:
+            self._moved(symbol)
+        self.on_change()
+
+    def _moved(self, symbol: str) -> None:
+        if self.on_moved is not None:
+            self.on_moved(symbol)
 
     def send_cancel(self, order_id: str) -> None:
         if self.ib is None or not self.ib.isConnected():
@@ -1004,6 +1514,7 @@ class IbBroker:
         trade = self.ib.placeOrder(contract, order)
         self._sent_at[int(trade.order.orderId)] = self._placed_at[int(trade.order.orderId)] = time.perf_counter()
         self._trades[trade.order.orderId] = trade
+        self._order_filled[(int(getattr(trade.order, "clientId", 0) or 0), int(trade.order.orderId))] = 0.0
         self._touch(intent.symbol)
         self._take_trade(trade)
         return int(trade.order.orderId)
@@ -1018,15 +1529,19 @@ class IbBroker:
     def _open_trades(self) -> list:
         return [trade for trade in self.ib.openTrades() if self._own(trade)]
 
-    async def read_account(self) -> Reading | None:
+    async def read_account(self, end: float | None = None) -> Reading | None:
         """Every stock position and open stock order at IB, other apps' included. None unless IB
-        answered both in full. Holds no lock: an order never waits behind it."""
+        answered both in full. Holds no lock: an order never waits behind it. `end`: when to stop waiting."""
+        def wait() -> float:
+            return READ_WAIT_SECONDS if end is None else max(0.05, min(MOVE_WAIT_SECONDS, end - time.monotonic()))
+
         link = self.ib
         if link is None or not self.ready or not link.isConnected():
             return None
-        rows = await self._position_rows(READ_WAIT_SECONDS)
-        trades = await self._open_orders() if rows is not None else None
-        if trades is None or self.ib is not link or not self.ready or not link.isConnected():
+        # Orders first: an order that fills between the two is then in both, never in neither.
+        trades = await self._open_orders(wait())
+        rows = await self._position_rows(wait()) if trades is not None else None
+        if rows is None or self.ib is not link or not self.ready or not link.isConnected():
             return None
         account = self.book.account_id
         # A position that moves while the list is on its way is in it twice. The last row counts.
@@ -1051,10 +1566,13 @@ class IbBroker:
             ))
         return Reading(self._endpoint[2], holdings, tuple(orders))
 
-    async def _open_orders(self) -> list | None:
+    async def _open_orders(self, wait: float | None = None) -> list | None:
         """IB's full list of open orders, or None. Also catches up on what the library held back."""
         link, asked = self.ib, time.perf_counter()
-        raw = await self._list("openOrders", link.reqAllOpenOrdersAsync, READ_WAIT_SECONDS)
+        if "openOrders" in self._asked and not self._asked["openOrders"].done():
+            # Joining a request that went out earlier. What changed since then may not be in it.
+            asked -= time.monotonic() - self._asked_at.get("openOrders", 0)
+        raw = await self._list("openOrders", link.reqAllOpenOrdersAsync, READ_WAIT_SECONDS if wait is None else wait)
         if raw is None or self.ib is not link:
             return None
         # An order that changed on the way is in the list more than once, as the same object.
@@ -1122,12 +1640,16 @@ class IbBroker:
                 return None
         return future.result()
 
+    def _held_back(self) -> list:
+        """Order messages the library keeps for the order list that is on its way."""
+        results = getattr(getattr(self.ib, "wrapper", None), "_results", None)
+        return (results.get("openOrders") or []) if isinstance(results, dict) else []
+
     def _catch_up(self) -> None:
         """While the order list is on its way the library keeps every order message to itself. When IB is slow
         with it, take them from there once a second, so the page does not show the old price of a moved stop."""
         if "openOrders" in self._asked:
-            results = getattr(getattr(self.ib, "wrapper", None), "_results", None) or {}
-            for trade in list({id(trade): trade for trade in results.get("openOrders") or []}.values()):
+            for trade in list({id(trade): trade for trade in self._held_back()}.values()):
                 self._on_status(trade)
         for name in list(self._asked):
             self._give_up_late(name)
@@ -1210,6 +1732,10 @@ class IbBroker:
             )
         if not sells:
             return
+        unsure = [t for t in trades if _filled(t) <= before[id(t)] and _last_code(t) in TOO_LATE_CODES]
+        end = time.monotonic() + TOO_LATE_WAIT_SECONDS
+        while any(_filled(t) <= before[id(t)] for t in unsure) and time.monotonic() < end:
+            await asyncio.sleep(0.02)
         sold = [t for t in trades if t.order.action == "SELL" and _filled(t) > before[id(t)]]
         if sold:
             raise DeskError(
@@ -1237,8 +1763,7 @@ class IbBroker:
             placed: list[str] = []
             skipped: list[str] = []
             for symbol in dict.fromkeys(t.contract.symbol for t in stops):
-                position = self.book.positions.get(symbol)
-                room = position.qty if position else 0
+                room = self._held(symbol)
                 for trade in self._open_trades():
                     if trade.contract.symbol != symbol or trade.order.action != "SELL" or trade.orderStatus.status in DONE:
                         continue
@@ -1270,6 +1795,40 @@ class IbBroker:
             log.exception("restoring the old stops failed")
             return " Putting the old stop back failed: check the position is protected."
 
+    def _held(self, symbol: str) -> int:
+        """Shares held: IB's count, less what the desk saw sold and the count does not show yet."""
+        position = self.book.positions.get(symbol)
+        qty = position.qty if position else 0
+        late = sum(row[1] for row in self._late.get(symbol, []) if time.monotonic() - row[0] < SOLD_SECONDS)
+        return max(0, qty + math.floor(min(0, late))) if qty > 0 else qty
+
+    def _unsettled(self, symbol: str, sells_only: bool = False) -> bool:
+        """A fill that IB's share count does not show yet."""
+        return any(time.monotonic() - at < FILL_SETTLE_SECONDS and (qty < 0 or not sells_only) for at, qty in self._late.get(symbol, []))
+
+    def _fit_exit(self, plan: Plan) -> str:
+        """Flatten and Close all sell what is held now: not what a fill sold a moment ago, and also what a buy
+        brought just before it was cancelled, because its stop is cancelled too. Returns what to tell when it
+        sells less than IB's count shows."""
+        whole = [intent for intent in plan.intents if intent.whole]
+        if not whole:
+            return ""
+        if plan.cancel == "all":
+            known = {intent.symbol for intent in whole}
+            for symbol, position in self.book.positions.items():
+                if position.qty > 0 and symbol not in known:
+                    whole.append(replace(whole[0], symbol=symbol))
+        for intent in whole:
+            intent.qty = max(0, self._held(intent.symbol))
+        plan.intents[:] = [intent for intent in whole if intent.qty > 0]
+        if not plan.intents:
+            raise DeskError("The shares were sold a moment ago, so nothing was sent.")
+        less = [
+            f"{intent.qty} of {self.book.positions[intent.symbol].qty} {intent.symbol}" for intent in plan.intents
+            if intent.symbol in self.book.positions and intent.qty < self.book.positions[intent.symbol].qty
+        ]
+        return f"Selling {', '.join(less)}: the rest filled a moment ago. Check that no shares are left." if less else ""
+
     def _check_held(self, plan: Plan) -> None:
         """After the wait, the long may have changed. Sells must still fit inside it."""
         selling: dict[str, int] = {}
@@ -1278,8 +1837,7 @@ class IbBroker:
             if intent.side == "SELL" and not intent.attach and intent.qty >= 1:
                 selling[intent.symbol] = selling.get(intent.symbol, 0) + intent.qty
         for symbol, qty in selling.items():
-            position = self.book.positions.get(symbol)
-            held = position.qty if position else 0
+            held = self._held(symbol)
             if qty > held:
                 raise DeskError(
                     f"{symbol}: the long is now {held} shares, so the {qty}-share sell was not sent."
@@ -1314,7 +1872,8 @@ class IbBroker:
             seen.add(row.contract.symbol)
             self._take_position(row)
         for symbol in [symbol for symbol in self.book.positions if symbol not in seen]:
-            del self.book.positions[symbol]
+            gone = self.book.positions.pop(symbol)
+            self._count_moved(symbol, -gone.qty)
 
     def _trim_children(self, parent) -> None:
         """A buy that stopped part-filled leaves its attached exits sized for the whole order.
@@ -1437,6 +1996,9 @@ class IbBroker:
         self._live.pop(order_id, None)
         self._changed.pop(order_id, None)
         self._leaving.add(order_id)
+        # A change still on its way no longer matters, and nobody has to hear that it failed.
+        self._change_no[order_id] = self._change_no.get(order_id, 0) + 1
+        self._answered.set()
         self._touch(trade.contract.symbol)
         self.ib.cancelOrder(trade.order)
 
@@ -1459,7 +2021,9 @@ class IbBroker:
         before = self._changed.get(order_id)
         if before is not None:
             old, values = {**old, **before[0]}, {**before[1], **values}
-        self._changed[order_id] = (old, values, time.perf_counter())
+        self._change_no[order_id] = self._change_no.get(order_id, 0) + 1
+        rows = self._held_back()
+        self._changed[order_id] = (old, values, time.perf_counter(), rows, len(rows))
         self._sent_at[order_id] = time.perf_counter()
         self._touch(trade.contract.symbol)
 
@@ -1541,6 +2105,7 @@ class IbBroker:
         elif status in DONE or status == "PendingCancel":
             self._live.pop(int(trade.order.orderId), None)
             self._changed.pop(int(trade.order.orderId), None)
+            self._answered.set()
         if status in DONE or status not in WORKING:
             known = next((order for order in self.book.orders if order.id == str(trade.order.orderId)), None)
             self.book.orders = [order for order in self.book.orders if order.id != str(trade.order.orderId)]
@@ -1583,6 +2148,7 @@ class IbBroker:
             ref=trade.order.orderRef or "",
             label=trade.order.orderRef or "",
             parent=str(trade.order.parentId) if getattr(trade.order, "parentId", 0) else "",
+            filled=int(_filled(trade)),
         )
         self.book.orders = [item for item in self.book.orders if item.id != order.id]
         self.book.orders.append(order)
@@ -1634,7 +2200,36 @@ class IbBroker:
         after = self.book.positions.get(symbol)
         if (before.qty if before else 0) != (after.qty if after else 0):
             self._touch(symbol)
+            self._count_moved(symbol, (after.qty if after else 0) - (before.qty if before else 0))
         self.on_change()
+
+    def _filled_now(self, trade, total: float, before: float | None = None) -> None:
+        """An order has filled `total` shares by now. IB says each fill twice, as a status and as an execution."""
+        if getattr(trade.contract, "secType", "STK") not in ("", "STK"):
+            return
+        symbol, number = trade.contract.symbol, int(trade.order.orderId)
+        # Orders placed by hand share the number 0. Their permanent number tells them apart.
+        key = (int(getattr(trade.order, "clientId", 0) or 0), number) if number > 0 else (-1, int(getattr(trade.order, "permId", 0) or 0))
+        known = self._order_filled.get(key, total if before is None else before)
+        self._order_filled[key] = max(known, total)
+        if total <= known:
+            return
+        qty = (total - known) * (1 if trade.order.action == "BUY" else -1)
+        self._news[symbol] = self._news.get(symbol, 0) + 1
+        if qty < 0:
+            self._fewer[symbol] = self._fewer.get(symbol, 0) + 1
+        qty = _use_up(self._early.get(symbol, []), qty, FILL_SETTLE_SECONDS)
+        if qty:
+            self._late.setdefault(symbol, []).append([time.monotonic(), qty])
+
+    def _count_moved(self, symbol: str, qty: float) -> None:
+        """IB's share count changed by `qty`. Match it with the fills it shows."""
+        self._news[symbol] = self._news.get(symbol, 0) + 1
+        if qty < 0:
+            self._fewer[symbol] = self._fewer.get(symbol, 0) + 1
+        rest = _use_up(self._late.get(symbol, []), qty, SOLD_SECONDS)
+        if rest:
+            self._early.setdefault(symbol, []).append([time.monotonic(), rest])
 
     def _on_pnl(self, pnl) -> None:
         if getattr(pnl, "account", self.book.account_id) != self.book.account_id:
@@ -1663,6 +2258,7 @@ class IbBroker:
         if change is not None and self._own(trade) and (asked is None or change[2] < asked):
             if all(getattr(trade.order, name) == value for name, value in change[1].items()):
                 del self._changed[order_id]
+                self._answered.set()
         self._on_status(trade)
 
     def _keep_live(self, trade) -> None:
@@ -1695,6 +2291,10 @@ class IbBroker:
             change = self._changed.pop(order_id, None)
             for name, value in (change[0] if change else {}).items():
                 setattr(trade.order, name, value)
+            if order_id in self._awaited:
+                # Also when IB showed the new values first and refused them after.
+                self._refused[(order_id, self._change_no.get(order_id, 0))] = str(getattr(entries[-1], "message", "") or code)
+            self._answered.set()
         if order_id not in self._looking:
             try:
                 task = asyncio.get_running_loop().create_task(self._ask_if_live(trade))
@@ -1746,6 +2346,7 @@ class IbBroker:
         order_id = int(trade.order.orderId)
         seen = (trade.orderStatus.status, _filled(trade), trade.order.totalQuantity, trade.order.auxPrice, trade.order.lmtPrice)
         if self._order_seen.get(order_id) != seen:
+            self._filled_now(trade, _filled(trade))
             self._order_seen[order_id] = seen
             self._touch(trade.contract.symbol)
         status = trade.orderStatus.status or ""
@@ -1795,6 +2396,8 @@ class IbBroker:
 
     def _on_exec(self, trade, fill) -> None:
         execution = fill.execution
+        total = float(getattr(execution, "cumQty", 0) or 0)
+        self._filled_now(trade, total, before=max(0.0, total - float(execution.shares)))
         self.book.fills.insert(
             0,
             Fill(
@@ -2002,7 +2605,7 @@ class IbBroker:
         elif isinstance(req_id, int) and req_id in self._trades:
             # Order rejects arrive here, not as an exception from placeOrder.
             self.book.note = f"Order {req_id}: {message}"
-            if code not in QUIET_ORDER_CODES:
+            if code not in QUIET_ORDER_CODES and (req_id, self._change_no.get(req_id, 0)) not in self._refused:
                 words = REJECT_TEXT.get(code, "Order error")
                 trade = self._trades[req_id]
                 self._emit("reject", trade.contract.symbol, req_id, status=f"{words} ({code}: {message})", code=code)
@@ -2010,7 +2613,7 @@ class IbBroker:
 
     async def _restore(self, resubscribe: bool) -> None:
         try:
-            await self.sync()
+            await self.sync(blip=True)
             if resubscribe:
                 self._forget_streams()
                 await self.open_streams()
@@ -2029,7 +2632,11 @@ class IbBroker:
         self._asked_at.clear()
         self._doubt.clear()
         self._live.clear()
+        for number, change in self._changed.items():
+            if "auxPrice" in change[1] and number in self._trades:
+                self._lost[number] = (self._trades[number].contract.symbol, float(change[1]["auxPrice"]))
         self._changed.clear()
+        self._answered.set()
         self._absent.clear()
         self.book.note = "Gateway disconnected. Orders are off until it syncs again."
         if self.mode == "live":
@@ -2121,9 +2728,56 @@ def _log_task_error(task: asyncio.Task) -> None:
         log.error("reconnect loop died", exc_info=task.exception())
 
 
+def _stop_text(trade) -> str:
+    return f"{int(float(trade.order.totalQuantity))} shares at {float(trade.order.auxPrice or 0):g}"
+
+
+def _stop_values(order, price: float) -> dict:
+    """The new trigger. A stop-limit keeps the gap between trigger and limit."""
+    if order.orderType != "STP LMT":
+        return {"auxPrice": price}
+    return {"auxPrice": price, "lmtPrice": round_px(float(order.lmtPrice) + price - float(order.auxPrice))}
+
+
+def _share_out(want: int, stops: list) -> dict[int, int]:
+    """Split the shares over the stops: each keeps its size as far as the shares go, the first takes the rest."""
+    out, left = {}, want
+    for trade in stops:
+        out[id(trade)] = min(left, int(float(trade.order.totalQuantity)))
+        left -= out[id(trade)]
+    if stops:
+        out[id(stops[0])] += left
+    return out
+
+
 def is_protective(action: str, order_type: str) -> bool:
     """A sell stop guards a long; the kill switch never pulls one."""
     return action == "SELL" and order_type in STOP_TYPES
+
+
+def _shows(trade, aim: str) -> bool:
+    """Does the stop have the values a change asked for? "16.99" or "40 shares at 16.99"."""
+    words = aim.split()
+    return f"{float(trade.order.auxPrice):g}" == words[-1] and (len(words) == 1 or f"{float(trade.order.totalQuantity):g}" == words[0])
+
+
+def _use_up(rows: list[list[float]], qty: float, seconds: float) -> float:
+    """Take `qty` off the young rows of the same sign, oldest first. Returns what no row explains."""
+    now = time.monotonic()
+    rows[:] = [row for row in rows if now - row[0] < seconds]
+    for row in rows:
+        if row[1] * qty > 0:
+            part = min(abs(row[1]), abs(qty)) * (1 if qty > 0 else -1)
+            row[1] -= part
+            qty -= part
+    rows[:] = [row for row in rows if row[1]]
+    return qty
+
+
+def _last_code(trade) -> int:
+    """The error code of the last word about an order, or 0."""
+    entries = getattr(trade, "log", None)
+    return getattr(entries[-1], "errorCode", 0) if entries else 0
 
 
 def _filled(trade) -> float:

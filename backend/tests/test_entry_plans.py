@@ -19,13 +19,21 @@ def _run(coro):
 class _IB:
     """Enough of ib_async for IbBroker.send: every order gets the next id."""
 
-    def __init__(self):
+    def __init__(self, held=0):
         self.next = 40
+        self.held = held
 
     def isConnected(self):
         return True
 
     def openTrades(self):
+        return []
+
+    async def reqPositionsAsync(self):
+        contract = SimpleNamespace(symbol="RKLB", secType="STK", conId=1, currency="USD")
+        return [SimpleNamespace(account="", contract=contract, position=self.held, avgCost=18.0)]
+
+    async def reqAllOpenOrdersAsync(self):
         return []
 
     def placeOrder(self, contract, order):
@@ -38,7 +46,7 @@ class _IB:
 def _desk(held=0):
     desk = Desk()
     broker = IbBroker(Store(), lambda: None)
-    broker.ib, broker.ready = _IB(), True
+    broker.ib, broker.ready = _IB(held), True
     book = broker.book
     book.symbol = "RKLB"
     book.quotes["RKLB"] = Quote(19.99, 20.0, 20.0, 19.5, 20.5, 19.01, 1000)

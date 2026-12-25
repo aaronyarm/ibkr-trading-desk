@@ -145,9 +145,37 @@ async def socket(ws: WebSocket):
         return
     await ws.accept()
     desk.sockets.add(ws)
+    # One message after the other, in the order they came. They are read while an earlier one is still at work,
+    # because Flatten and Close all have to end the wait of a stop key pressed before them in the same tab.
+    waiting: asyncio.Queue = asyncio.Queue()
+    open_, worker = True, None
+
+    async def work() -> None:
+        nonlocal open_
+        while (item := await waiting.get()) is not None:
+            message, hold = item
+            try:
+                order, answer = message.get("type") in tuple(ORDER_TYPES), None
+                # A closed page has shown its orders as lost, so none may start now. An exit still goes:
+                # the trader wants out, and a dropped link must not keep the shares.
+                if open_ or order and message.get("action") in ("flatten", "panic"):
+                    answer = await _handle(message)
+                if open_:
+                    try:
+                        await ws.send_json(answer)
+                    except Exception:
+                        open_ = False
+                if not open_ and order and (answer is None or not answer["ok"]):
+                    desk.page_gone(message, answer["message"] if answer else "not sent")
+            except Exception:
+                log.exception("a message of the page failed")
+            finally:
+                hold.__exit__(None, None, None)
+
     try:
         await ws.send_json(desk.state())
         await ws.send_text(await desk.news.payload_json(desk.state()["symbol"]))
+        worker = asyncio.create_task(work())
         while True:
             raw = await ws.receive_text()
             try:
@@ -157,11 +185,17 @@ async def socket(ws: WebSocket):
             if not isinstance(message, dict):
                 await ws.send_json({"type": "ack", "id": "", "ok": False, "message": "Message is not JSON"})
                 continue
-            await ws.send_json(await _handle(message))
+            hold = desk.exit_first(message)
+            hold.__enter__()
+            await waiting.put((message, hold))
     except WebSocketDisconnect:
         pass
     finally:
+        open_ = False
         desk.sockets.discard(ws)
+        if worker is not None:
+            await waiting.put(None)
+            await worker
 
 
 async def _handle(message: dict) -> dict:

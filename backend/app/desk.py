@@ -10,6 +10,7 @@ import os
 import re
 import time
 from collections import OrderedDict, deque
+from contextlib import nullcontext
 
 from dataclasses import replace
 from datetime import datetime, timezone
@@ -85,6 +86,7 @@ STOP_CHECK_REPEAT = 3600.0
 ORH_ACTIONS = {"buy_orh_1", "buy_orh_5", "buy_orh_1_50", "buy_orh_5_50"}
 # Actions on every symbol at once: an order for one of these is never held back by the symbol on screen.
 DESK_WIDE_ACTIONS = {"panic", "cancel_entries"}
+EXITS = {"flatten", "panic"}
 # Markets feeds the market strip; Main is where the desk lands. Both can be cleared, not deleted.
 PROTECTED_LISTS = {"Markets", "Main"}
 BENCHMARK = "SPY"
@@ -158,6 +160,8 @@ class Desk:
         self.reconcile: dict | None = None
         # Stops that sell more than is held, found after a reconnect: {symbol: text}, until Got it or fixed.
         self.stop_notices: dict[str, str] = {}
+        # Stops IB did not move, until the next move works or the trader clears them.
+        self.move_notices: dict[str, str] = {}
         self._stop_task: asyncio.Task | None = None
         # What went to Telegram about each symbol, and when. Outlives a short drop, so it is not said twice.
         self._stop_said: dict[str, dict[str, float]] = {}
@@ -251,15 +255,40 @@ class Desk:
         symbol = _plan_symbol(msg) or self._active().book.symbol
         self.audit.log("request", self.mode, symbol, str(msg.get("id", "")), _describe_request(msg), request=_clean(msg))
         try:
-            return await self._submit(msg)
+            with self.exit_first(msg):
+                return await self._submit(msg)
         except DeskError as exc:
             self.audit.log("refused", self.mode, symbol, str(msg.get("id", "")), exc.message)
             raise
+
+    def exit_first(self, msg: dict):
+        """Flatten and Close all never wait behind a stop key. One that would be refused anyway changes nothing.
+        The socket holds this from the moment the message is in, before those ahead of it are done."""
+        ib, action = self.ib, msg.get("action")
+        if msg.get("type") != "order" or self.mode not in BROKER_MODES or ib is None or not ib.ready:
+            return nullcontext()
+        held = [symbol for symbol, position in ib.book.positions.items() if position.qty > 0]
+        wanted = str(msg.get("symbol") or ib.book.symbol).strip().upper()
+        if action == "flatten" and wanted in held or action == "panic" and msg.get("confirmed") is True and held:
+            return ib.exit_first()
+        return nullcontext()
+
+    def page_gone(self, msg: dict, text: str) -> None:
+        """An order message ended badly, or was dropped, after its page had lost the link. Say it on the phone."""
+        try:
+            symbol = _plan_symbol(msg) or self._active().book.symbol
+            text = f"The page lost its link. {_describe_request(msg)}: {text}"
+            if self.mode in BROKER_MODES:
+                self.alerts.notify(f"{symbol}: {text}", category="protection")
+            self.audit.log("refused", self.mode, symbol, str(msg.get("id", "")), text)
+        except Exception:
+            log.exception("telling about an order of a closed page failed")
 
     async def _submit(self, msg: dict) -> dict:
         started = time.perf_counter()
         received_at = time.time() * 1000
         outbound: Plan | tuple | None = None
+        said = ""
         ib = None
         entry_plan: dict | None = None
         await self._ensure_opening_range(msg)
@@ -320,7 +349,7 @@ class Desk:
                     if isinstance(outbound, tuple):
                         ib.send_cancel(outbound[1])
                     else:
-                        await ib.send(outbound)
+                        said = await ib.send(outbound) or ""
                 except DeskError:
                     raise
                 except Exception as exc:
@@ -343,7 +372,7 @@ class Desk:
         log.info("order %s %dus", msg.get("action") or msg.get("type"), elapsed)
         # The ack goes out now; the book follows on the next push.
         self._on_ib()
-        return {"ok": True, "message": "Sent", "latencyUs": elapsed}
+        return {"ok": True, "message": f"Sent. {said}" if said else "Sent", "latencyUs": elapsed}
 
     def _log_plan(self, plan: Plan, data: dict) -> None:
         """Keep an entry's plan for the trade journal. The order is already out, so a failure here is only logged."""
@@ -465,6 +494,7 @@ class Desk:
         if kind == "reconcileAck":
             self.reconcile = None
             self.stop_notices.clear()
+            self.move_notices.clear()
             await self.push_book()
             return
         raise DeskError("Unknown message")
@@ -615,7 +645,14 @@ class Desk:
                     broker.apply(plan, f"trail-{symbol}-{int(time.time())}")
             ib = self.ib if self.mode in BROKER_MODES else None
             for plan in moves:
-                await ib.send(plan)
+                try:
+                    await ib.send(plan)
+                except DeskError as exc:
+                    # One stop that cannot move must not hold up the others.
+                    log.warning("trail not sent: %s", exc.message)
+                    if plan.intents:
+                        symbol = plan.intents[0].symbol
+                        self.alerts.notify(f"{symbol}: {exc.message}", key=f"trail {symbol}", cooldown=3600, category="protection")
         if changed:
             await self.push_book()
 
@@ -634,6 +671,7 @@ class Desk:
         broker.events = self._broker_event
         broker.on_drop = lambda: self._remember_book(broker)
         broker.on_resync = lambda: self._check_after_resync(broker)
+        broker.on_moved = lambda symbol: self.move_notices.pop(symbol, None)
         broker.on_unsure = lambda: self.start_stop_check(broker)
         broker.on_panes = self._on_panes
         broker.timings = self.chart_timing
@@ -1135,10 +1173,10 @@ class Desk:
 
     def _reconcile_view(self) -> dict | None:
         """The reconnect report, with stops that are too large on top."""
-        if not self.stop_notices or self.mode == "demo":
+        if not (self.stop_notices or self.move_notices) or self.mode == "demo":
             return self.reconcile
         base = self.reconcile or {"time": time.time(), "when": "", "account": "", "items": []}
-        notices = [{"kind": "stop-size", "symbol": symbol, "ref": "", "text": text} for symbol, text in self.stop_notices.items()]
+        notices = [{"kind": "stop-size", "symbol": symbol, "ref": "", "text": text} for symbol, text in [*self.move_notices.items(), *self.stop_notices.items()]]
         return {**base, "items": notices + base["items"]}
 
     # Stops larger than the position
@@ -1480,8 +1518,21 @@ class Desk:
                 )
         if kind == "reject":
             message = str(data.get("status", ""))
-            if self.mode in BROKER_MODES:
+            if self.mode in BROKER_MODES and data.pop("stop", False):
+                self.move_notices[symbol] = f"{symbol}: {message}"
+                # A trail tries again every few seconds, each time at a new price.
+                same = re.sub(r" to (\d+ shares at )?[\d.]+\d", "", message)
+                self.alerts.notify(f"{symbol}: {message}", key=f"unmoved {symbol} {same}", cooldown=900, category="protection")
+            elif self.mode in BROKER_MODES:
                 self.alerts.notify(f"Order rejected · {symbol} · {message}", category="rejects")
+        elif kind == "stop":
+            # Where a stop really is, read from IB after it gave no answer to a change.
+            message = str(data.get("status", ""))
+            if set(re.findall(r"#(\d+)", self.move_notices.get(symbol, ""))) <= {ref} and data.get("ok"):
+                self.move_notices.pop(symbol, None)
+            else:
+                self.move_notices[symbol] = f"{symbol}: {message}"
+            self.alerts.notify(f"{symbol}: {message}", category="protection")
         elif kind in {"disconnect", "connect"}:
             message = str(data.get("status", ""))
             if self.mode in BROKER_MODES:
@@ -1490,7 +1541,7 @@ class Desk:
             message = f"Realized {data.get('value')}"
         else:
             message = str(data.get("status", ""))
-        self.audit.log(kind, self.mode, symbol, ref, message, **data)
+        self.audit.log("reconcile" if kind == "stop" else kind, self.mode, symbol, ref, message, **data)
         if kind in {"fill", "trail"}:
             self._forget_marks(symbol)
 
@@ -1657,7 +1708,9 @@ class Desk:
         return False
 
     def _plan(self, book, msg: dict) -> Plan:
-        view = make_view(book)
+        action = str(msg.get("action", ""))
+        buying = msg.get("side") != "SELL" if msg.get("type") == "manual" else _is_buy(action)
+        view = make_view(book, buying=buying, exiting=msg.get("type") == "order" and action in EXITS)
         if msg.get("type") == "manual":
             return build_manual(
                 view,
@@ -1670,7 +1723,7 @@ class Desk:
             raise DeskError("Unknown message")
         return build_plan(
             view,
-            str(msg.get("action", "")),
+            action,
             _optional_float(msg.get("price")),
             _optional_int(msg.get("shares")),
         )
@@ -2225,7 +2278,7 @@ class Desk:
                     if stop is None:
                         await self.submit({"type": "order", "id": message_id, "action": action})
                     else:
-                        plan = build_plan(make_view(book), action, None, None)
+                        plan = build_plan(make_view(book, buying=False), action, None, None)
                         target = next(intent.stop_price for intent in plan.intents if intent.stop_price)
                         await self.submit({"type": "modify", "id": message_id, "orderId": stop.id, "price": target})
                 elif step["do"] == "trail":
@@ -2508,6 +2561,10 @@ def _entry_plan(book, plan: Plan, msg: dict, described: dict) -> dict | None:
         # Over zero: this entry adds to a trade already on.
         "heldBefore": position.qty if position else 0,
     }
+
+
+def _is_buy(action: str) -> bool:
+    return action.startswith(("buy", "moo")) or action in {"pyramid", "freeroll", "test_open"}
 
 
 def _plan_symbol(msg: dict) -> str:

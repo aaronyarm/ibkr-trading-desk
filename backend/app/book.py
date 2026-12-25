@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import random
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 
 from app.bars import NY as NY_TZ, Bar, DailyStats, base_price, daily_stats, generate_bars
@@ -73,6 +73,8 @@ class Order:
     ref: str = ""
     label: str = ""
     parent: str = ""
+    # Shares already sold or bought. `qty` stays the full size.
+    filled: int = 0
 
 
 @dataclass
@@ -260,16 +262,19 @@ def _sell_stop(book: Book, order: Order, symbol: str) -> bool:
     )
 
 
-def make_view(book: Book, symbol: str | None = None) -> View:
+def make_view(book: Book, symbol: str | None = None, buying: bool = True, exiting: bool = False) -> View:
     """What an order for `symbol` is planned from. The desk's symbol unless another is named
-    (an armed entry fires for its own symbol without moving the desk)."""
+    (an armed entry fires for its own symbol without moving the desk).
+    Only a buy needs trading capital (`buying`), and a market exit needs no quote either (`exiting`)."""
     own = symbol is None or symbol == book.symbol
     symbol = symbol or book.symbol
     quote = book.quotes.get(symbol)
     if quote is None or quote.last <= 0:
-        raise DeskError("No quote yet")
+        if not exiting:
+            raise DeskError("No quote yet")
+        quote = quote or Quote(0, 0, 0, 0, 0, 0, 0)
     apply_risk(book)
-    if book.r_dollars <= 0:
+    if buying and book.r_dollars <= 0:
         if book.capital_from_cash:
             raise DeskError("Trading capital follows cash, and there is no free cash")
         raise DeskError("Set a trading capital and risk % in Settings")
@@ -536,11 +541,16 @@ class FakeBroker:
             ]
         elif plan.cancel == "symbol":
             symbol = plan.intents[0].symbol if plan.intents else self.book.symbol
+            moving = next((intent for intent in plan.intents if intent.move), None)
+            kept = sell_stops(self.book, symbol) if moving else []
             self.book.orders = [
                 order
                 for order in self.book.orders
-                if not (order.symbol == symbol and order.status in WORKING)
+                if order in kept or not (order.symbol == symbol and order.status in WORKING)
             ]
+            if kept:
+                self._move_stops(kept, moving)
+                plan = replace(plan, intents=[intent for intent in plan.intents if intent is not moving])
         for change in plan.modifies:
             self._modify(change)
         parent = ""
@@ -551,6 +561,17 @@ class FakeBroker:
             if not intent.attach:
                 # A child waits only while its entry rests. A filled entry leaves it live at once.
                 parent = placed.id if placed.status in WORKING else ""
+        self._drop_empty_stops()
+
+    def _move_stops(self, stops: list[Order], moving: Intent) -> None:
+        """Every stop to the new price, together covering the whole long. The numbers stay."""
+        left = moving.qty
+        for index, order in enumerate(stops):
+            if order.order_type == "STP LMT" and order.limit_price is not None:
+                order.limit_price = round_px(order.limit_price + moving.stop_price - order.stop_price)
+            order.stop_price = moving.stop_price
+            order.qty = left if index == len(stops) - 1 else min(order.qty, left)
+            left -= order.qty
         self._drop_empty_stops()
 
     def modify_price(self, order_id: str, price: float) -> None:
@@ -991,7 +1012,7 @@ def stop_cover(book: Book, symbol: str) -> list[tuple[float, int]]:
     left = max(0, position.qty) if position else 0
     cover = []
     for order in sorted(sell_stops(book, symbol), key=lambda item: -(item.stop_price or 0)):
-        shares = min(order.qty, left)
+        shares = min(order.qty - order.filled, left)
         if shares > 0:
             cover.append((order.stop_price, shares))
             left -= shares
@@ -1190,10 +1211,18 @@ def describe_plan(book: Book, plan: Plan) -> dict:
     """What a plan would do, in words and in risk. Read only."""
     lines: list[str] = []
     symbol = plan.intents[0].symbol if plan.intents else book.symbol
+    hours = " · triggers in extended hours too" if book.stop_ext else " · triggers in regular hours only"
+    moving = next((intent for intent in plan.intents if intent.move), None) if plan.cancel == "symbol" else None
+    moved = sell_stops(book, symbol) if moving else []
     if plan.cancel == "all":
         lines.append("Cancel every working order")
-    elif plan.cancel == "symbol":
+    elif plan.cancel == "symbol" and not moved:
         lines.append(f"Cancel working {symbol} orders")
+    elif plan.cancel == "symbol":
+        names = " and ".join(f"#{order.id}" for order in moved)
+        lines.append(f"Move {symbol} stop {names} to {moving.stop_price}, for {moving.qty} sh in all, {moved[0].tif}{hours}")
+        if any(order.symbol == symbol and order.status in WORKING and order not in moved for order in book.orders):
+            lines.append(f"Cancel the other working {symbol} orders")
     elif plan.cancel == "entries":
         lines.append("Cancel every working order except the sell stops")
     for change in plan.modifies:
@@ -1207,6 +1236,8 @@ def describe_plan(book: Book, plan: Plan) -> dict:
             lines.append(f"Move {change.order_id} limit to {change.limit_price}")
     intents = [intent for intent in plan.intents if intent.qty >= 1]
     for intent in intents:
+        if moved and intent is moving:
+            continue
         price = ""
         if intent.order_type == "STP LMT":
             price = f" trigger {intent.stop_price} limit {intent.limit_price}"
@@ -1216,7 +1247,7 @@ def describe_plan(book: Book, plan: Plan) -> dict:
             price = f" @ {intent.limit_price}"
         when = ""
         if intent.side == "SELL" and intent.order_type in STOP_TYPES:
-            when = " · triggers in extended hours too" if book.stop_ext else " · triggers in regular hours only"
+            when = hours
         lines.append(f"{intent.side} {intent.qty} {intent.symbol} {intent.order_type}{price} {intent.tif}{when}")
 
     net = _account(book)["netLiq"] or 1

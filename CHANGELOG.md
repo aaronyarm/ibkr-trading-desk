@@ -16,6 +16,27 @@ Sections: **Added** (new features), **Changed** (behaviour changes), **Fixed** (
 
 ---
 
+## 2026-12-25 — Stops move in place
+
+### Safety
+
+- **A stop key changes the stop that is there instead of cancelling it and placing a new one.** The shares were without a stop from the cancel until the new one was in. Now the order keeps its number and the old stop works until IB takes the new price. The same goes for a buy that moves the stop of the shares you already hold.
+- **If IB refuses, the old stop stays and you are told**, on the page and on Telegram. A buy after it is not sent. This also covers dragged and trailing stops.
+- **Several stops on one symbol all move**, and together cover exactly the shares held. A stop placed outside the desk is counted but never changed, so a stop key, an opening-range buy, a trail or a manual stop no longer adds a second stop on the same shares. Partial sells still can.
+- **Flatten and Close all go ahead of a stop key.** They ended up behind it for up to 3.5 seconds when IBKR did not answer. Now they end its wait, also from the same browser tab, where the desk used to take one message at a time. A buy that waited for its stop is not sent.
+- **A second Flatten or Close all cannot sell the same shares again** while IBKR's share count is a moment late, and one pressed just after a stop filled cannot either. An exit sells what you hold when it is sent, including shares a buy brought in at the last moment.
+- **The desk asks IBKR where the stop really is** when IBKR gave no answer or the link dropped, and tells you on the page and on Telegram.
+- **Sizes are worked out from a fresh count.** When an order fills or the position changes while a stop moves, the desk counts again before it changes a size. When the stop itself starts to fill, the desk stops there and tells you.
+
+- **Pressing a buy key again never takes the stop of a buy that filled after all.** With no shares held, the desk cancelled the old buy and its stop and sent the new buy. If the old buy filled at that moment, its shares had no stop and the desk said "Sent". Now that stop stays, the new buy is not sent, and you are told.
+- **An exit waits up to a second for shares a buy just brought**, and says so when IBKR's count still misses them. It also waits for the fill behind a "too late to cancel", and a short loss of the link no longer makes it forget a fill. Both could sell more than you held.
+- **Flatten, Close all and stop keys work without free cash.** With "trading capital follows cash" on and no cash left, the desk refused them. Flatten and Close all no longer need a quote either.
+- **Flatten and Close all are sent even when the page closes** while they wait. Other waiting orders are dropped, and Telegram says so.
+
+591 tests.
+
+---
+
 ## 2026-12-25 — Stops larger than the position
 
 ### Safety

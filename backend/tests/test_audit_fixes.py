@@ -1,5 +1,6 @@
 """Fixes from the IBKR API audit: stop lifetime, adds, data checks, rejects, rounding, debounce, timing, kill switch."""
 
+from contextlib import nullcontext
 import pytest
 
 from app.hotkeys import View, build_plan
@@ -81,6 +82,9 @@ def test_trail_raises_every_stop_on_the_symbol(monkeypatch):
         ready = True
         def __init__(self, book):
             self.book = book
+        def exit_first(self):
+            return nullcontext()
+
         async def send(self, plan):
             sent.append(plan)
 
@@ -338,6 +342,9 @@ def test_sent_entry_records_press_receive_and_place_times(monkeypatch):
         mode = "paper"
         def __init__(self, book):
             self.book = book
+        def exit_first(self):
+            return nullcontext()
+
         async def send(self, plan):
             return None
         def snapshot(self, message):
@@ -455,6 +462,9 @@ def _close_all_desk(monkeypatch):
         mode = "live"
         def __init__(self, book):
             self.book = book
+        def exit_first(self):
+            return nullcontext()
+
         async def send(self, plan):
             sent.append(plan)
         def snapshot(self, message):

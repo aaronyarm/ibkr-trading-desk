@@ -226,7 +226,7 @@ Every stop level is one of three, one cent under:
 
 Plus **breakeven** (your average cost), **daily 10 / 20 EMA** (custom buttons and trails), and any price you drag a stop line to.
 
-A stop key cancels the symbol's working orders, waits for IB to confirm, and places one GTC stop for the whole position.
+A stop key moves the stop that is already there: the order keeps its number, and the shares are never without a stop. Several stops all move, and together they cover the whole position. With no stop yet, it places one GTC stop for the whole position. The symbol's other working orders are cancelled, after the stop has moved. If IB refuses, the old stop stays and you are told on the page and on Telegram. A stop placed outside the desk is counted but never touched.
 
 **Stops trigger** (Settings): regular hours only, or extended hours too. Either way the stop stays working (GTC); this only sets when a price can set it off. Changing it also updates the sell stops already working at IB.
 

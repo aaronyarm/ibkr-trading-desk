@@ -55,6 +55,10 @@ class Intent:
     outside_rth: bool = True
     attach: bool = False
     label: str = ""
+    # The stop for the whole long: change the one that is there, place one only when there is none.
+    move: bool = False
+    # Flatten and Close all: sell every share held at the moment it goes out.
+    whole: bool = False
     # The IB order it became, set by the broker once placed.
     order_id: str = field(default="", compare=False)
 
@@ -215,6 +219,11 @@ def _ask_buy(view: View) -> float:
     return round_up(_ask(view) + 0.10)
 
 
+def _long_stop(view: View, stop: float, label: str) -> Intent:
+    """The stop for every share held. A stop that is already there moves in place and keeps its number."""
+    return Intent(view.symbol, "SELL", view.qty, "STP", stop_price=stop, tif="GTC", label=label, move=True)
+
+
 def _with_stops(view: View, buy: Intent, stop: float, label: str) -> list[Intent]:
     """The entry plus its stops. The attached stop covers only the shares this buy adds.
 
@@ -224,7 +233,7 @@ def _with_stops(view: View, buy: Intent, stop: float, label: str) -> list[Intent
     """
     intents = []
     if view.qty > 0:
-        intents.append(Intent(view.symbol, "SELL", view.qty, "STP", stop_price=stop, tif="GTC", label=label))
+        intents.append(_long_stop(view, stop, label))
     intents.append(buy)
     intents.append(Intent(view.symbol, "SELL", buy.qty, "STP", stop_price=stop, tif="GTC", attach=True, label=label))
     return intents
@@ -420,7 +429,7 @@ def build_plan(view: View, action: str, price: float | None, shares: int | None)
         stop = _resting_stop(view.last, low - 0.01)
         return Plan(
             cancel="symbol",
-            intents=[Intent(symbol, "SELL", view.qty, "STP", stop_price=stop, tif="GTC", label="stop at low")],
+            intents=[_long_stop(view, stop, "stop at low")],
         )
 
     if action == "stop_be":
@@ -428,7 +437,7 @@ def build_plan(view: View, action: str, price: float | None, shares: int | None)
         stop = _resting_stop(view.last, view.avg)
         return Plan(
             cancel="symbol",
-            intents=[Intent(symbol, "SELL", view.qty, "STP", stop_price=stop, tif="GTC", label="stop at cost")],
+            intents=[_long_stop(view, stop, "stop at cost")],
         )
 
     if action == "stop_mid":
@@ -437,7 +446,7 @@ def build_plan(view: View, action: str, price: float | None, shares: int | None)
         stop = _resting_stop(view.last, (high + low) / 2 - 0.01)
         return Plan(
             cancel="symbol",
-            intents=[Intent(symbol, "SELL", view.qty, "STP", stop_price=stop, tif="GTC", label="stop at mid")],
+            intents=[_long_stop(view, stop, "stop at mid")],
         )
 
     if action in RISK_BUYS:
@@ -454,7 +463,7 @@ def build_plan(view: View, action: str, price: float | None, shares: int | None)
         stop = _resting_stop(view.last, stop_level(view, "l3"))
         return Plan(
             cancel="symbol",
-            intents=[Intent(symbol, "SELL", view.qty, "STP", stop_price=stop, tif="GTC", label="stop at 3-day low")],
+            intents=[_long_stop(view, stop, "stop at 3-day low")],
         )
 
     if action == "buy_10":
@@ -524,9 +533,7 @@ def build_plan(view: View, action: str, price: float | None, shares: int | None)
         stop = _resting_stop(view.last, average - 0.01)
         return Plan(
             cancel="symbol",
-            intents=[
-                Intent(symbol, "SELL", view.qty, "STP", stop_price=stop, tif="GTC", label=f"stop at {period} ema")
-            ],
+            intents=[_long_stop(view, stop, f"stop at {period} ema")],
         )
 
     if action == "cancel":
@@ -536,7 +543,7 @@ def build_plan(view: View, action: str, price: float | None, shares: int | None)
         _require_long(view.qty, view.qty)
         return Plan(
             cancel="symbol",
-            intents=[Intent(symbol, "SELL", view.qty, "MKT", label="flatten")],
+            intents=[Intent(symbol, "SELL", view.qty, "MKT", label="flatten", whole=True)],
         )
 
     if action == "cancel_entries":
@@ -545,7 +552,7 @@ def build_plan(view: View, action: str, price: float | None, shares: int | None)
 
     if action == "panic":
         intents = [
-            Intent(sym, "SELL", qty, "MKT", label="panic")
+            Intent(sym, "SELL", qty, "MKT", label="panic", whole=True)
             for sym, qty in view.positions
             if qty > 0
         ]
