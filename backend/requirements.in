@@ -1,0 +1,12 @@
+# The packages the desk uses directly. requirements.txt is the full locked list made from this file.
+# To change a version, edit it here and rebuild the lock from backend/ (needs: py -m pip install --user uv):
+#   py -m uv pip compile requirements.in -o requirements.txt --universal --python-version 3.12 --generate-hashes
+# Packages already in requirements.txt keep their versions unless you add --upgrade-package NAME.
+fastapi==0.141.1
+starlette==1.3.1  # FastAPI needs it; pinned here because it answers every request
+uvicorn==0.34.0
+websockets==14.1
+ib_async==2.1.0
+pytest==9.0.3
+httpx==0.28.1
+tzdata==2025.3
