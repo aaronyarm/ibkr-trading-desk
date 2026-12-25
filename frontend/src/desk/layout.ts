@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { DEFAULT_LEVEL_COLORS, DEFAULT_OVERLAYS, OVERLAYS, levelColorsFrom, type LevelColors, type OverlayKey, type Studies } from "./chartExtras";
+import { DEFAULT_OVERLAYS, OVERLAYS, levelColorsFrom, type LevelColors, type OverlayKey, type Studies } from "./chartExtras";
 
 // How the trader arranged the screen. Kept in this browser only.
 export type NewsMode = "all" | "positive" | "negative" | "off";
@@ -21,8 +21,8 @@ export type Layout = {
   newsMode: Record<string, NewsMode>;
   // Levels and studies shown on every chart.
   overlays: OverlayKey[];
-  // Colors for prior-day and premarket lines, and for extended-session candles.
-  levelColors: LevelColors;
+  // Colors picked for prior-day and premarket lines and extended-session candles. Others follow the theme.
+  levelColors: Partial<LevelColors>;
   // Set once ORH 1 and ORH 5 joined the level list, so older layouts keep those lines on.
   levelRev?: number;
   // Moving-average and volume-average labels and lines, for every chart.
@@ -42,7 +42,7 @@ export const DEFAULT_LAYOUT: Layout = {
   watchOpen: true,
   newsMode: {},
   overlays: DEFAULT_OVERLAYS,
-  levelColors: DEFAULT_LEVEL_COLORS,
+  levelColors: {},
   levelRev: 1,
   studies: {},
 };

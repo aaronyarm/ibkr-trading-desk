@@ -219,6 +219,10 @@ export function TradePanel(props: Props) {
             {position ? (
               position.stop == null ? (
                 <span className="pill bad" title="No protective stop is working for this position">No stop</span>
+              ) : position.uncovered && !position.core ? (
+                <span className="pill bad" title={`The working stops cover only part of the position: ${position.uncovered} of ${position.qty} shares have none`}>
+                  {position.uncovered} sh no stop
+                </span>
               ) : (
                 <span className="protected" title={`Protective stop at ${px(position.stop)}`}>
                   <Shield /> {position.breakeven ? ((position.lockedR ?? 0) > 0.004 ? `Locked +${num(position.lockedR, 1)}R` : "Breakeven") : "Protected"}

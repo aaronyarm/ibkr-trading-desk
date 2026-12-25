@@ -2,7 +2,6 @@ import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { applyBook, applyTick } from "./apply";
 import { BookPanel, type DockTab } from "./BookPanel";
 import { ChartPane, SHORT, type Goto } from "./ChartPane";
-import { DEFAULT_LEVEL_COLORS } from "./chartExtras";
 import { ChartGuard } from "./ChartGuard";
 import { DEFAULT_LAYOUT, LIMITS, clamp, loadLayout, normalizeLayout, saveLayout, useNarrow, usePhone, type Layout } from "./layout";
 import { Watchlist } from "./Watchlist";
@@ -19,7 +18,10 @@ import { MacroButtons } from "./Macros";
 import { SessionClock } from "./SessionClock";
 import { PhoneStatus } from "./PhoneStatus";
 import { Frozen } from "./Frozen";
+import { setTheme, useTheme } from "./theme";
 import { usePhoneViewport } from "./viewport";
+import { expectChart, setChartTimingReport } from "./chartTiming";
+import { perfRequested, runPerfCheck } from "./perf";
 import { TradePanel, entryAction, loadEntry, saveEntry, type Entry, type StopBasis, type TrailConfig } from "./TradePanel";
 import { BAR_SIZES, RANGES, type AuditEntry, type ChartMark, type Drawing, type NewsBrief, type PendingAction, type WorkingOrder, type DeskState, type Pane, type Events, type NewsDetail, type Pending, type Preview, type Quote } from "./types";
 
@@ -51,7 +53,7 @@ const PREVIEW_MS = 1000;
 type PhoneTab = "chart" | "trade" | "book" | "watch";
 type Command = { id: number; type: "fit" | "in" | "out" | "hline" };
 type Toast = { id: number; text: string; tone: "ok" | "error" | "warn" | "info" };
-type Order = Record<string, unknown> & { type: "order" | "manual" };
+type Order = Record<string, unknown> & { type: "order" | "manual" | "modify" };
 
 export function Desk(props: { popout?: string }) {
   const [state, setState] = useState<DeskState | null>(null);
@@ -125,6 +127,18 @@ export function Desk(props: { popout?: string }) {
   const asked = useRef(new Set<string>());
   const lastPrice = useRef<number | null>(null);
   const socket = useRef<WebSocket | null>(null);
+  useEffect(() => {
+    const report = (message: Record<string, unknown>) => {
+      const ws = socket.current;
+      if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+      ws.send(JSON.stringify(message));
+      return true;
+    };
+    setChartTimingReport(report);
+    // ?perf=1 measures this page once (main window only) and reports to /api/page-perf.
+    if (perfRequested() && !props.popout) void runPerfCheck(report);
+    return () => setChartTimingReport(null);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const shownSymbol = useRef("");
   const pendingRef = useRef<Pending[]>([]);
   // Called when the desk refuses a send, keyed by message id.
@@ -267,7 +281,22 @@ export function Desk(props: { popout?: string }) {
       return false;
     }
     ws.send(JSON.stringify(payload));
+    expectCharts(payload);
     return true;
+  }
+
+  // Start the click-to-drawn clock on every pane this change reloads.
+  function expectCharts(payload: Record<string, unknown>) {
+    if (!state) return;
+    if (payload.type === "symbol" && typeof payload.symbol === "string") {
+      // Pinned panes keep their own symbol and do not reload.
+      for (const pane of state.panes) if (!pane.link) expectChart(pane.id, payload.symbol, pane.barSize, pane.range);
+    } else if (payload.type === "pane" && typeof payload.barSize === "string" && typeof payload.range === "string") {
+      const pane = state.panes.find((item) => item.id === payload.paneId);
+      if (!pane) return;
+      const link = typeof payload.link === "string" ? payload.link : pane.link;
+      expectChart(pane.id, link || state.symbol, payload.barSize, payload.range);
+    }
   }
 
   function send(payload: Record<string, unknown>, label = "Sending", onRefused?: () => void) {
@@ -311,12 +340,18 @@ export function Desk(props: { popout?: string }) {
     const action = String(order.action ?? "");
     const liveBuy = state?.mode === "live" && isBuy(order);
     if (liveBuy || (state?.settings.confirmOrders && !IMMEDIATE.has(action))) {
-      setConfirm({ order, label });
-      setPreview(null);
-      requestPreview(order, `confirm:${Date.now()}`);
+      askConfirm(order, label);
       return;
     }
     send(order);
+  }
+
+  function askConfirm(order: Order, label: string) {
+    setConfirm({ order, label });
+    setPreview(null);
+    // The card sits in the Trade tab, which the phone hides while the chart is on screen.
+    if (phone) setTab("trade");
+    requestPreview(order, `confirm:${Date.now()}`);
   }
 
   function act(action: string) {
@@ -629,7 +664,7 @@ export function Desk(props: { popout?: string }) {
         benchmark={state.benchmark ?? []}
         overlays={layout.overlays}
         onOverlays={(next) => setLayout((current) => ({ ...current, overlays: next }))}
-        levelColors={layout.levelColors ?? DEFAULT_LEVEL_COLORS}
+        levelColors={layout.levelColors}
         onLevelColors={(next) => setLayout((current) => ({ ...current, levelColors: next }))}
         studies={layout.studies ?? {}}
         onStudies={(next) => setLayout((current) => ({ ...current, studies: next }))}
@@ -655,7 +690,14 @@ export function Desk(props: { popout?: string }) {
         onRange={(barSize, nextRange, ext) => control({ type: "pane", paneId: pane.id, barSize, range: nextRange, ...(ext === undefined ? {} : { ext }) })}
         onModify={(orderId, next, onRefused) => {
           setArmed(null);
-          send({ type: "modify", orderId, price: next }, "Sending", onRefused);
+          const order: Order = { type: "modify", orderId, price: next };
+          const moved = state.orders.find((item) => item.id === orderId);
+          // Live: a buy moved up (or a buy stop moved at all) needs the confirm card, as a new buy does.
+          if (state.mode === "live" && moved?.side === "BUY" && !(moved.type === "LMT" && moved.limitPrice != null && next <= moved.limitPrice)) {
+            askConfirm(order, `Move ${moved.symbol} buy to ${next}`);
+            return;
+          }
+          send(order, "Sending", onRefused);
         }}
         onDisarm={() => setArmed(null)}
         onTrimClick={(next) => {
@@ -689,6 +731,8 @@ export function Desk(props: { popout?: string }) {
           <span className="spacer" />
           <span className="faint">Pop-out · follows the desk&apos;s symbol · chart keys only</span>
         </header>
+        {/* A buy dragged here on live still needs its confirm. */}
+        <div className="popout-confirm">{previewCard}</div>
         <div className="popout-body">{chartView(pane, "popout", true)}</div>
         <Toasts items={toasts} />
       </main>
@@ -838,6 +882,7 @@ export function Desk(props: { popout?: string }) {
                 >
                   Settings
                 </button>
+                <ThemeMenuItem onDone={() => setMenuOpen(false)} />
                 <button
                   role="menuitem"
                   className={stopAsked ? "danger" : ""}
@@ -855,6 +900,7 @@ export function Desk(props: { popout?: string }) {
           </div>
         ) : (
           <div className="app-tools">
+            <ThemeButton />
             <button className="icon-btn" title={`Keyboard (${keys.help || "?"})`} aria-label="Keyboard shortcuts" onClick={() => setKeysOpen(true)}>
               <Icon path="M3 7h18v10H3zM6 10h1M9 10h1M12 10h1M15 10h1M18 10h0M7 14h10" />
             </button>
@@ -1415,6 +1461,40 @@ function Toasts(props: { items: Toast[] }) {
         </div>
       ))}
     </div>
+  );
+}
+
+const SUN = "M12 3v2M12 19v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M3 12h2M19 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z";
+const MOON = "M21 14.5A8.5 8.5 0 1 1 9.5 3a7 7 0 0 0 11.5 11.5z";
+
+function ThemeButton() {
+  const theme = useTheme();
+  const light = theme === "light";
+  return (
+    <button
+      className="icon-btn"
+      title={light ? "Dark theme" : "Light theme"}
+      aria-label={light ? "Switch to dark theme" : "Switch to light theme"}
+      onClick={() => setTheme(light ? "dark" : "light")}
+    >
+      <Icon path={light ? MOON : SUN} />
+    </button>
+  );
+}
+
+function ThemeMenuItem(props: { onDone: () => void }) {
+  const theme = useTheme();
+  const light = theme === "light";
+  return (
+    <button
+      role="menuitem"
+      onClick={() => {
+        setTheme(light ? "dark" : "light");
+        props.onDone();
+      }}
+    >
+      {light ? "Dark theme" : "Light theme"}
+    </button>
   );
 }
 

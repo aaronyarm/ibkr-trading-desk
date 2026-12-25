@@ -3,6 +3,7 @@ import {
   ColorType,
   CrosshairMode,
   LineStyle,
+  MismatchDirection,
   createChart,
   type IChartApi,
   type IPriceLine,
@@ -12,41 +13,24 @@ import {
   type UTCTimestamp,
 } from "lightweight-charts";
 import { anchoredVwap, donchian, ema, keltner, sma, volumeSma, vwap } from "./indicators";
-import { DEFAULT_LEVEL_COLORS, LinkChip, OverlayMenu, RS_COLOR, StudiesMenu, studyShow, type LevelColors, type Studies, rsLeads, rsLine, tradeMarkers, type OverlayKey } from "./chartExtras";
+import { LinkChip, OverlayMenu, RS_COLOR, StudiesMenu, studyShow, levelInk, type LevelColors, type Studies, rsLeads, rsLine, tradeMarkers, type OverlayKey } from "./chartExtras";
 import { SENTIMENT_COLOR, barDays, bucketNews, bucketTone, matchBar, newsTime, type Bucket } from "./news";
 import type { Bar, ChartMark, Drawing, Levels, NewsBrief, NewsDetail, PriceAlert, WorkingOrder } from "./types";
 import { onCross, publishCross } from "./bus";
+import { barCloseAt, formatCountdown } from "./countdown";
+import { chartDrawn, forgetChart } from "./chartTiming";
 import type { NewsMode } from "./layout";
 import { compact, orderPrice, px, roundPx } from "./format";
+import { C, useTheme } from "./theme";
 
 type Command = { id: number; type: "fit" | "in" | "out" | "hline" } | null;
 type Point = { time: number; value: number };
 type Overlay = { key: string; label: string; color: string; calc: (bars: Bar[]) => Point[] };
 export type Goto = { id: number; time: number } | null;
 
-const C = {
-  // Matches the tokens in styles.css.
-  bg: "#141c28",
-  text: "#98a9bf",
-  grid: "rgba(36,49,68,0.6)",
-  border: "#243144",
-  up: "#4fc49d",
-  down: "#ef7f8c",
-  stop: "#e7bb73",
-  ext: "#f5a524",
-  accent: "#8ab4ff",
-  orh: "#b39dff",
-  avg: "#98a9bf",
-  line: "#b4c2d6",
-  volMa: "#f2d24b",
-  alert: "#c792ea",
-  avwap: "#ff9f43",
-  channel: "rgba(152, 169, 191, 0.55)",
-  keltner: "rgba(90, 200, 190, 0.6)",
-  level: "#7f91a8",
-  high52: "#d7e0ec",
-};
 const VOL_MA = 50;
+// Half the height of the live price label, so the countdown sits directly under it.
+const COUNT_GAP = 9;
 const DAILY = ["1 day", "1 week", "1 month"];
 const HOLD_MS = 2500;
 // Daily bars are stamped at midnight UTC of their session date.
@@ -142,8 +126,8 @@ type Props = {
   benchmark: [number, number][];
   overlays: OverlayKey[];
   onOverlays: (next: OverlayKey[]) => void;
-  levelColors: LevelColors;
-  onLevelColors: (next: LevelColors) => void;
+  levelColors: Partial<LevelColors>;
+  onLevelColors: (next: Partial<LevelColors>) => void;
   studies: Studies;
   onStudies: (next: Studies) => void;
   // Avg cost minus stop for the open position, so the measure tool can show R.
@@ -170,8 +154,11 @@ function orderLine(order: WorkingOrder): { color: string; title: string } {
 }
 
 export function ChartPane(props: Props) {
-  const ink = props.levelColors ?? DEFAULT_LEVEL_COLORS;
+  const theme = useTheme();
+  const ink = useMemo(() => levelInk(props.levelColors, theme), [props.levelColors, theme]);
   const plotRef = useRef<HTMLDivElement>(null);
+  // Runs before the bars effect below, so an old wait is gone before this mount's first draw.
+  useEffect(() => forgetChart(props.paneId), [props.paneId]);
   const chartRef = useRef<IChartApi | null>(null);
   const candleRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
   const volumeRef = useRef<ISeriesApi<"Histogram"> | null>(null);
@@ -236,11 +223,12 @@ export function ChartPane(props: Props) {
   const held = useRef(new Map<string, { price: number; until: number }>());
   const [heldTick, setHeldTick] = useState(0);
   const signature = useRef("");
+  const paintedSessions = useRef("");
   const shown = useRef(0);
   const settledRef = useRef<Bar | undefined>(undefined);
   const [hover, setHover] = useState<Hover>(null);
   const [flash, setFlash] = useState<number | null>(null);
-  const overlays = useMemo(() => overlaysFor(props.barSize), [props.barSize]);
+  const overlays = useMemo(() => overlaysFor(props.barSize), [props.barSize, theme]);
   const intraday = !DAILY.includes(props.barSize);
 
   const drawingKey = useMemo(
@@ -298,8 +286,8 @@ export function ChartPane(props: Props) {
       localization: { timeFormatter: (time: Time) => crossLabel(time, DAILY.includes(live.current.barSize)) },
       crosshair: {
         mode: CrosshairMode.Normal,
-        vertLine: { color: "#67788f", labelBackgroundColor: "#324257" },
-        horzLine: { color: "#67788f", labelBackgroundColor: "#324257" },
+        vertLine: { color: C.cross, labelBackgroundColor: C.crossLabel },
+        horzLine: { color: C.cross, labelBackgroundColor: C.crossLabel },
       },
     });
     const candles = chart.addCandlestickSeries({
@@ -475,7 +463,7 @@ export function ChartPane(props: Props) {
   useEffect(() => {
     for (const [key, series] of overlayRef.current) series.applyOptions({ visible: studyShow(props.studies, key).line });
     volMaRef.current?.applyOptions({ visible: studyShow(props.studies, "volma").line });
-  }, [studyKey, props.barSize]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [studyKey, props.barSize, theme]); // eslint-disable-line react-hooks/exhaustive-deps
   // RS of the benchmark against itself is a flat line.
   const showRs = props.barSize === "1 day" && props.overlays.includes("rs") && props.symbol !== "SPY";
   const rsPoints = useMemo(() => (showRs ? rsLine(props.bars, props.benchmark) : []), [showRs, props.bars, props.benchmark]);
@@ -497,7 +485,7 @@ export function ChartPane(props: Props) {
     if (!rs) return;
     rs.setData(rsPoints.map((point) => ({ time: point.time as UTCTimestamp, value: point.value })));
     rs.setMarkers(rsDots.map((time) => ({ time: time as UTCTimestamp, position: "inBar" as const, shape: "circle" as const, color: RS_COLOR, size: 0.5 })));
-  }, [rsPoints, rsDots, props.barSize]);
+  }, [rsPoints, rsDots, props.barSize, theme]);
 
   const showDonchian = props.overlays.includes("donchian");
   const showKeltner = props.overlays.includes("keltner");
@@ -512,7 +500,7 @@ export function ChartPane(props: Props) {
     put("dcL", channels.dc?.lower);
     put("kcU", channels.kc?.upper);
     put("kcL", channels.kc?.lower);
-  }, [channels, props.barSize]);
+  }, [channels, props.barSize, theme]);
 
   // Anchored VWAPs: one line per anchor, on every timeframe.
   const anchors = props.drawings.filter((item) => item.kind === "avwap" && item.t1 != null);
@@ -536,18 +524,19 @@ export function ChartPane(props: Props) {
       // A daily anchor is stamped at midnight UTC, so an intraday chart starts at that day's first bar.
       series.setData(anchoredVwap(props.bars, item.t1 as number).map((point) => ({ time: point.time as UTCTimestamp, value: point.value })));
     }
-  }, [anchorKey, props.bars, props.barSize]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [anchorKey, props.bars, props.barSize, theme]); // eslint-disable-line react-hooks/exhaustive-deps
   const volAvgAt = useMemo(() => new Map(volAvg.map((point) => [point.time, point.value])), [volAvg]);
 
-  // Outside the regular session the wick and border take the session color. The body stays
-  // the up or down color, so a session tint cannot repaint a run of candles.
-  const sessionKey = `${ink.pre}|${ink.post}|${ink.overnight}`;
+  // Outside the regular session the body draws dimmed, so regular hours stand out, and the wick
+  // and border take the session color. Daily and longer bars have no sessions, so no key.
+  const sessionKey = intraday ? `${ink.pre}|${ink.post}|${ink.overnight}` : "";
   const candle = (bar: Bar) => {
     const base = { time: bar.time as UTCTimestamp, open: bar.open, high: bar.high, low: bar.low, close: bar.close };
+    if (!intraday) return base;
     const kind = sessionOf(bar.time);
-    if (!intraday || kind === "rth") return base;
-    const tint = kind === "pre" ? ink.pre : kind === "post" ? ink.post : ink.overnight;
-    return { ...base, borderColor: tint, wickColor: tint };
+    if (kind === "rth") return base;
+    const tint = ink[kind];
+    return { ...base, color: bar.close >= bar.open ? C.sessionUp : C.sessionDown, borderColor: tint, wickColor: tint };
   };
 
   useEffect(() => {
@@ -564,20 +553,26 @@ export function ChartPane(props: Props) {
       settledRef.current = undefined;
       return;
     }
-    const nextSig = `${props.symbol}|${props.barSize}|${props.range}|${props.bars[0]?.time}|${sessionKey}`;
-    const volumeColor = (bar: Bar) => (bar.close >= bar.open ? "rgba(79,196,157,0.35)" : "rgba(239,127,140,0.35)");
+    const nextSig = `${props.symbol}|${props.barSize}|${props.range}|${props.bars[0]?.time}`;
+    const volumeColor = (bar: Bar) => (bar.close >= bar.open ? C.volUp : C.volDown);
+    // A new session color repaints every candle but is the same chart, so the zoom stays.
+    const recolored = paintedSessions.current !== sessionKey;
+    paintedSessions.current = sessionKey;
     const grew = props.bars.length - shown.current;
     // The bar before the newest must be the one already drawn; if not, this is different data.
     const settled = props.bars[props.bars.length - 1 - Math.max(grew, 0) - 1];
     const same = !settled || (settledRef.current?.time === settled.time && settledRef.current?.close === settled.close);
-    if (signature.current !== nextSig || grew < 0 || grew > 1 || !same) {
+    if (signature.current !== nextSig || recolored || grew < 0 || grew > 1 || !same) {
       candles.setData(props.bars.map(candle));
       volumeRef.current?.setData(props.bars.map((bar) => ({ time: bar.time as UTCTimestamp, value: bar.volume, color: volumeColor(bar) })));
       volMaRef.current?.setData(volAvg.map((point) => ({ time: point.time as UTCTimestamp, value: point.value })));
       for (const overlay of computed) {
         overlayRef.current.get(overlay.key)?.setData(overlay.points.map((point) => ({ time: point.time as UTCTimestamp, value: point.value })));
       }
-      if (signature.current !== nextSig) showRecent(chart, props.bars.length);
+      if (signature.current !== nextSig) {
+        showRecent(chart, props.bars.length);
+        chartDrawn(props.paneId, props.symbol, props.barSize, props.range);
+      }
       signature.current = nextSig;
       shown.current = props.bars.length;
       settledRef.current = props.bars[props.bars.length - 2];
@@ -629,7 +624,7 @@ export function ChartPane(props: Props) {
     if (props.overlays.includes("trades")) markers.push(...tradeMarkers(props.bars, props.marks, !intraday));
     markers.sort((a, b) => (a.time as number) - (b.time as number));
     candles.setMarkers(markers);
-  }, [markerKey, props.barSize, tradeKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [markerKey, props.barSize, tradeKey, theme]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!measure) return;
@@ -719,7 +714,7 @@ export function ChartPane(props: Props) {
       if (on("h52")) level("h52", lv.high52w, "52w H", C.high52, LineStyle.LargeDashed);
       if (intraday && on("mid") && lv.dayHigh && lv.dayLow) level("mid", (lv.dayHigh + lv.dayLow) / 2, "Mid", C.line, LineStyle.SparseDotted);
     }
-  }, [orderKey, props.avgCost, props.barSize, orh1, orh5, props.trailLevel, drawingKey, heldTick, levelKey, props.overlays, alertKey, ink]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [orderKey, props.avgCost, props.barSize, orh1, orh5, props.trailLevel, drawingKey, heldTick, levelKey, props.overlays, alertKey, theme, ink]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Daily, weekly and monthly bars end at the regular close. Outside 9:30-16:00 the latest trade
   // shows as its own line, labelled Pre or Post, the way TradingView does.
@@ -736,7 +731,7 @@ export function ChartPane(props: Props) {
     const options = { price: props.extPrice, color: C.ext, title: label, lineStyle: LineStyle.Dotted, lineWidth: 1 as const, axisLabelVisible: true };
     if (extLine.current) extLine.current.line.applyOptions(options);
     else extLine.current = { series: candles, line: candles.createPriceLine(options) };
-  }, [props.extPrice, intraday, props.symbol, props.bars.length]);
+  }, [props.extPrice, intraday, props.symbol, props.bars.length, theme]);
 
   // Trendlines live on the bar size they were drawn on.
   useEffect(() => {
@@ -767,7 +762,7 @@ export function ChartPane(props: Props) {
         { time: item.t2 as UTCTimestamp, value: item.p2 as number },
       ]);
     }
-  }, [drawingKey, props.barSize, props.symbol]);
+  }, [drawingKey, props.barSize, props.symbol, theme]);
 
   // Follow the other chart's crosshair.
   useEffect(
@@ -787,6 +782,46 @@ export function ChartPane(props: Props) {
       }),
     [props.paneId, props.barSize],
   );
+
+  // Time left in the forming bar, in a box under the live price label on the price axis.
+  // A frame loop keeps it on the label while the chart scrolls or rescales, and writes to the
+  // DOM directly so the pane does not re-render every second.
+  const countRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    let frame = 0;
+    let shownText = "";
+    const draw = () => {
+      frame = requestAnimationFrame(draw);
+      const box = countRef.current;
+      const chart = chartRef.current;
+      const candles = candleRef.current;
+      // The series' own last bar is what its price label shows, so follow that, not props.
+      const bar = candles?.dataByIndex(Number.MAX_SAFE_INTEGER, MismatchDirection.NearestLeft) as
+        | { time: number; open: number; close: number }
+        | null
+        | undefined;
+      if (!box) return;
+      const now = Date.now() / 1000;
+      const end = chart && candles && bar ? barCloseAt(props.barSize, bar.time, now, props.ext) : null;
+      const y = end != null && candles && bar ? candles.priceToCoordinate(bar.close) : null;
+      const height = plotRef.current?.clientHeight ?? 0;      const width = chart ? chart.priceScale("right").width() : 0;
+      if (!bar || end == null || y == null || y < 0 || y > height || width <= 0) {
+        if (box.style.display !== "none") box.style.display = "none";
+        return;
+      }
+      const text = formatCountdown(end - now);
+      if (text !== shownText) {
+        box.textContent = text;
+        shownText = text;
+      }
+      box.style.display = "";
+      box.style.width = `${width}px`;
+      box.style.transform = `translateY(${Math.round(y + COUNT_GAP)}px)`;
+      box.style.background = bar.close >= bar.open ? C.up : C.down;
+    };
+    frame = requestAnimationFrame(draw);
+    return () => cancelAnimationFrame(frame);
+  }, [props.barSize, props.ext]);
 
   // Leaving trend mode drops a half-drawn line.
   useEffect(() => {
@@ -1074,7 +1109,7 @@ export function ChartPane(props: Props) {
         <div className="pane-tools">
         <LinkChip link={props.link} symbol={props.symbol} onLink={props.onLink} />
         <StudiesMenu studies={props.studies} daily={!intraday} onChange={props.onStudies} />
-        <OverlayMenu on={props.overlays} onChange={props.onOverlays} colors={ink} onColors={props.onLevelColors} />
+        <OverlayMenu on={props.overlays} onChange={props.onOverlays} picked={props.levelColors} onColors={props.onLevelColors} />
         <NewsMenu mode={props.newsMode} count={newsCount} total={props.news.length} onMode={props.onNewsMode} />
         <button
           className="icon-btn sm"
@@ -1169,6 +1204,7 @@ export function ChartPane(props: Props) {
         {props.bars.length === 0 ? (
           <div className="plot-empty">{props.error ? props.error : `Loading ${props.symbol} · ${props.barSize}…`}</div>
         ) : null}
+        <div className="bar-countdown num" ref={countRef} style={{ display: "none" }} aria-hidden="true" />
         {measure ? <MeasureBox a={measure.a} b={measure.b} riskPerShare={props.riskPerShare} /> : null}
         {autoOff ? (
           <button

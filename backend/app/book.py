@@ -982,8 +982,32 @@ def levels(book: Book, symbol: str) -> dict:
     }
 
 
+def stop_cover(book: Book, symbol: str) -> list[tuple[float, int]]:
+    """(stop price, shares) for the part of a long its working stops cover, highest stop first.
+
+    Shares past the long are left out, so the total is never more than the shares held.
+    """
+    position = book.positions.get(symbol)
+    left = max(0, position.qty) if position else 0
+    cover = []
+    for order in sorted(sell_stops(book, symbol), key=lambda item: -(item.stop_price or 0)):
+        shares = min(order.qty, left)
+        if shares > 0:
+            cover.append((order.stop_price, shares))
+            left -= shares
+    return cover
+
+
+def uncovered(book: Book, symbol: str) -> int:
+    """Shares held (or short) that no working stop protects."""
+    position = book.positions.get(symbol)
+    if position is None:
+        return 0
+    return abs(position.qty) - sum(shares for _price, shares in stop_cover(book, symbol))
+
+
 def _primary_stop(book: Book, symbol: str) -> Order | None:
-    stops = [order for order in book.orders if _sell_stop(book, order, symbol) and order.stop_price is not None]
+    stops = sell_stops(book, symbol)
     if not stops:
         return None
     return max(stops, key=lambda order: (order.qty, -(order.stop_price or 0)))
@@ -1013,7 +1037,13 @@ def _position_dict(book: Book, position: Position, last: float, stop: Order | No
     usd = lambda amount: to_dollars(book, position.currency, amount)
     pnl = (last - position.avg) * position.qty
     stats = book.stats.get(position.symbol)
-    risk = None if stop is None or stop.stop_price is None else usd(max(0, last - stop.stop_price) * position.qty)
+    # Each stop counts for its own shares only. Shares with no stop are not in the risk figures.
+    cover = stop_cover(book, position.symbol)
+    bare = uncovered(book, position.symbol)
+    risk = None if not cover else usd(sum(max(0, last - price) * shares for price, shares in cover))
+    # What the stops lock in against the average cost. Negative = what they would lose.
+    locked = sum((price - position.avg) * shares for price, shares in cover)
+    safe = bare == 0 and all(price >= position.avg for price, _shares in cover)
     day = book.day_pnl.get(position.symbol)
     if day is None:
         day = _day_estimate(book, position, last)
@@ -1036,6 +1066,10 @@ def _position_dict(book: Book, position: Position, last: float, stop: Order | No
         "stopPct": None
         if stop is None or stop.stop_price is None or not position.avg
         else round((position.avg - stop.stop_price) / position.avg * 100, 2),
+        # Shares no working stop covers. The risk figures leave them out.
+        "uncovered": bare,
+        # What the stops would lose against the average cost, in the holding's currency. Negative = profit locked in.
+        "openRisk": None if not cover or not position.avg else round(-locked, 2) + 0.0,
         "riskDollars": None if risk is None else round(risk, 2),
         "riskPct": None if risk is None else round(risk / net * 100, 2),
         "openR": round(usd(pnl) / book.r_dollars, 2) if book.r_dollars else 0,
@@ -1045,11 +1079,9 @@ def _position_dict(book: Book, position: Position, last: float, stop: Order | No
         "unrealizedPnl": round(unrealized, 2),
         "dayR": None if day is None or not book.r_dollars else round(usd(day) / book.r_dollars, 2),
         "riskR": None if risk is None or not book.r_dollars else round(risk / book.r_dollars, 2),
-        # Stop at or over cost: the trade can no longer lose. lockedR is what the stop guarantees.
-        "breakeven": None if stop is None or stop.stop_price is None else stop.stop_price >= position.avg,
-        "lockedR": None
-        if stop is None or stop.stop_price is None or stop.stop_price < position.avg or not book.r_dollars
-        else round(usd((stop.stop_price - position.avg) * position.qty) / book.r_dollars, 2),
+        # Every share stopped at or over cost: the trade can no longer lose. lockedR is what the stops guarantee.
+        "breakeven": None if not cover else safe,
+        "lockedR": None if not cover or not safe or not book.r_dollars else round(usd(locked) / book.r_dollars, 2),
         "belowEma10": _below(last, stats.ema10 if stats else None),
         "belowEma20": _below(last, stats.ema20 if stats else None),
     }

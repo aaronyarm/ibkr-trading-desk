@@ -31,7 +31,7 @@
   <img src="https://img.shields.io/badge/SQLite-WAL-003B57?logo=sqlite&logoColor=white" alt="SQLite">
   <img src="https://img.shields.io/badge/Interactive_Brokers-ib__async-D71920" alt="Interactive Brokers">
   <img src="https://img.shields.io/badge/Tailscale-242424?logo=tailscale&logoColor=white" alt="Tailscale">
-  <img src="https://img.shields.io/badge/tests-336_passing-2ea44f" alt="Tests">
+  <a href="https://github.com/aaronyarm/ibkr-trading-desk/actions/workflows/tests.yml"><img src="https://github.com/aaronyarm/ibkr-trading-desk/actions/workflows/tests.yml/badge.svg?branch=main" alt="Tests"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/licence-AGPL--3.0-blue" alt="Licence: AGPL-3.0"></a>
 </p>
 

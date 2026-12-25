@@ -24,7 +24,7 @@ One Python process (the desk) owns the IB connection, the order path, alerts, tr
 
 | Module | Responsibility |
 |---|---|
-| `main.py` | FastAPI app: `/api/state`, `/api/audit`, `/api/audit.csv`, `/ws`, serves the built page. WebSocket origin check (`DESK_ORIGINS` + Tailscale names). Routes order messages to `Desk.submit`, the rest to `Desk.control` |
+| `main.py` | FastAPI app: `/api/state`, `/api/audit`, `/api/audit.csv`, `/api/plans`, `/api/chart-timing`, `/api/page-perf`, `/ws`, serves the built page. WebSocket origin check (`DESK_ORIGINS` + Tailscale names). Routes order messages to `Desk.submit`, the rest to `Desk.control` |
 | `desk.py` | The desk: mode switching, `submit` (the order path and every guard), previews, settings, trails, custom buttons, alert actions, watchdog loops, Telegram events, reconnect report, state snapshots for the page |
 | `hotkeys.py` | Pure order planning, no network: every action → a `Plan` of `Intent`s (orders) and `Modify`s. Sizing (`size_for_risk`), stop levels, tick rounding (`round_up`, `round_down`) |
 | `book.py` | The in-memory book (quotes, positions, orders, fills, panes, settings), `make_view` (what a hotkey sees), `fit_sells`, `plan_moves`, `describe_plan` (preview), per-mode settings, `FakeBroker` (demo mode) |
@@ -102,6 +102,7 @@ SQLite in WAL mode with `synchronous=normal`, at `backend/data/desk.sqlite`.
 | held | Open date per position |
 | audit | The audit log |
 | news | Massive stories (own connection, worker thread) |
+| chart_timings | Chart load times, newest 5,000 (own connection, worker thread) |
 
 ## Concurrency
 
@@ -122,11 +123,12 @@ SQLite in WAL mode with `synchronous=normal`, at `backend/data/desk.sqlite`.
 | Watch | 5 s | Positions without a stop, feed health, reconnect backstop |
 | Trail | 10 s | Raises trailed stops |
 | Snapshot | 5 s | Saves positions and orders for the reconnect report |
+| Chart timings | 5 s | Stores new chart load times |
 | News | 2 min | New stories for the active symbol |
 
 ## Tests
 
-`backend/tests`, run with `pytest` (335 tests). The suite runs on every push (GitHub Actions, `tests.yml`) and on every deploy, in a staging folder on the server before anything is swapped in; a failure stops the deploy with the running desk untouched. `tests/conftest.py` points `DESK_DB` at a fresh temporary database, so no test touches the live data.
+`backend/tests`, run with `pytest`. The suite runs on every push (GitHub Actions, `tests.yml`) and on every deploy, in a staging folder on the server before anything is swapped in; a failure stops the deploy with the running desk untouched. `tests/conftest.py` points `DESK_DB` at a fresh temporary database, so no test touches the live data.
 
 | File | Covers |
 |---|---|
