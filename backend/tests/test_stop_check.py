@@ -962,9 +962,9 @@ def test_a_list_nobody_collected_does_not_spoil_the_next(monkeypatch):
         desk, broker = await restart(server)
         desk._stop_task.cancel()
         await asyncio.sleep(0.03)
-        server.ib.client.reqPositions = lambda: asyncio.get_running_loop().call_later(0.06, server._positions)
+        server.ib.client.reqPositions = lambda: asyncio.get_running_loop().call_later(0.25, server._positions)
         assert await broker.read_account() is None
-        await asyncio.sleep(0.2)  # the answer lands, and nobody waits for it
+        await asyncio.sleep(0.4)  # the answer lands, and nobody waits for it
         broker._catch_up()
         server.ib.client.reqPositions = lambda: server._soon(server._positions)
         assert await broker.read_account() is not None
