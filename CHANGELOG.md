@@ -6,6 +6,16 @@ Sections: **Added** (new features), **Changed** (behaviour changes), **Fixed** (
 
 ---
 
+## 2026-12-25 — Stale chart loads are cancelled
+
+### Changed
+
+- **A chart load you have moved past is cancelled**, at IB too. Before, switching symbols or timeframes while a chart was still loading left the old request running until IB answered, then threw it away. Fast clicking through a list queued those requests behind IB's history pacing and slowed the chart you actually wanted. Now a newer load for the same pane cancels the older one: the IB request (`cancelHistoricalData`), its live-update stream, and the task. IB refuses a cancel in the first moments of a request, so a refused one is repeated until IB confirms it. Other panes are not touched. `/api/chart-timing` counts these as `cancelledLoads`.
+
+383 tests.
+
+---
+
 ## 2026-12-25 — Entry plans for the trade journal
 
 ### Added

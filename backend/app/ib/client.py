@@ -9,6 +9,7 @@ import statistics
 import time
 from collections import deque
 from datetime import date, datetime, timezone
+from types import SimpleNamespace
 
 from app.chart_timing import ChartTimings
 from app.bars import NY, Bar, daily_stats, ib_history_params, ny_today, opening_range, premarket_range, to_12h
@@ -60,6 +61,9 @@ POSITIONS_WAIT_SECONDS = 1.5
 # A chart request IB has not answered in this long is cancelled and asked again (ib_async waits 60 s
 # by default, then returns no bars, which left the chart on "Loading" for good).
 HISTORY_TIMEOUT = 15.0
+# IB refuses a history cancel (366) in the first moments of a request, then sends the chart and keeps its
+# stream open. So a refused cancel is sent again after each of these waits, until IB confirms it (162).
+CANCEL_RETRY_SECONDS = (0.2, 0.3, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0)
 HISTORY_TRIES = 2
 # Chart loads slower than this are logged as warnings.
 SLOW_HISTORY_SECONDS = 3.0
@@ -129,6 +133,11 @@ class IbBroker:
         self._pane_gen: dict[str, int] = {}
         # Chart loads run as tasks, so a symbol switch never waits on IB's history farm.
         self._pane_tasks: dict[str, asyncio.Task] = {}
+        # IB request id of the history request each chart load is waiting on, so a superseded load
+        # can be cancelled at IB instead of finishing and using up the pacing allowance.
+        self._history_reqs: dict[asyncio.Task, int] = {}
+        # History requests cancelled at IB but not confirmed yet, with how often the cancel was repeated.
+        self._cancelling: dict[int, int] = {}
         self._bar_cache: dict[tuple, tuple[float, list[Bar]]] = {}
         # Panes whose last load timed out; the heartbeat asks for them again.
         self._pane_failed: set[str] = set()
@@ -666,8 +675,11 @@ class IbBroker:
             pane.symbol = symbol
             pane.error = ""
             self._panes_changed()
-        # The older load is not cancelled: its IB request is already out. It lands, sees a newer
-        # generation and drops itself (and its stream), without holding up this one.
+        # A load still in flight for this pane is for a chart nobody will see. Cancel it, at IB too,
+        # so a fast run through symbols does not queue requests behind IB's pacing.
+        older = self._pane_tasks.get(pane_id)
+        if older is not None and not older.done():
+            self._cancel_load(older)
         task = asyncio.get_running_loop().create_task(self._load_pane(pane, gen, symbol, bar_size, range_key))
         self._pane_tasks[pane_id] = task
         return task
@@ -724,6 +736,43 @@ class IbBroker:
             handle.updateEvent += lambda bars, has_new, pane_id=pane_id, handle=handle: self._on_hist(pane_id, bars, handle)
         self._panes_changed()
 
+    def _cancel_load(self, task: asyncio.Task) -> None:
+        req_id = self._history_reqs.pop(task, None)
+        if req_id is not None and self.ib is not None:
+            self._cancelling[req_id] = 0
+            self._cancel_at_ib(req_id)
+            try:
+                # A keepUpToDate request is already registered as a stream; drop it so no updates arrive.
+                self.ib.wrapper.endSubscription(SimpleNamespace(reqId=req_id))
+            except Exception:
+                pass
+        task.cancel()
+        self.timings.cancelled += 1
+
+    def _cancel_at_ib(self, req_id: int) -> None:
+        if req_id not in self._cancelling:
+            return
+        try:
+            self.ib.client.cancelHistoricalData(req_id)
+        except Exception:
+            # No link: the request died with it.
+            self._cancelling.pop(req_id, None)
+
+    def _cancel_answered(self, req_id: int, code: int) -> None:
+        tries = self._cancelling[req_id]
+        if code == 162 or tries >= len(CANCEL_RETRY_SECONDS):
+            del self._cancelling[req_id]
+            return
+        self._cancelling[req_id] = tries + 1
+        asyncio.get_running_loop().call_later(CANCEL_RETRY_SECONDS[tries], self._cancel_at_ib, req_id)
+
+    def _next_req_id(self) -> int | None:
+        """The id ib_async will give the next request. reqHistoricalDataAsync takes it from
+        client.getReqId() before its first await, so read right before the call it is that request's.
+        Pinned to ib_async 2.1.0; tests/test_cancel_loads.py checks it against the real library."""
+        seq = getattr(getattr(self.ib, "client", None), "_reqIdSeq", None)
+        return seq if isinstance(seq, int) and not isinstance(seq, bool) else None
+
     def _panes_changed(self) -> None:
         """Whole charts changed (not one bar): the page needs full state, not a book push."""
         if self.on_panes is not None:
@@ -754,18 +803,26 @@ class IbBroker:
         looked_up = time.perf_counter()
         contract = await self._contract(symbol)
         started = time.perf_counter()
-        handle = await self.ib.reqHistoricalDataAsync(
-            contract,
-            endDateTime="",
-            durationStr=duration,
-            barSizeSetting=size,
-            whatToShow="TRADES",
-            # Extended hours only mean something on intraday bars.
-            useRTH=not (ext and bar_size not in {"1 day", "1 week", "1 month"}),
-            formatDate=2,
-            keepUpToDate=not aggregate,
-            timeout=HISTORY_TIMEOUT,
-        )
+        task = asyncio.current_task()
+        req_id = self._next_req_id()
+        if task is not None and req_id is not None:
+            self._history_reqs[task] = req_id
+        try:
+            handle = await self.ib.reqHistoricalDataAsync(
+                contract,
+                endDateTime="",
+                durationStr=duration,
+                barSizeSetting=size,
+                whatToShow="TRADES",
+                # Extended hours only mean something on intraday bars.
+                useRTH=not (ext and bar_size not in {"1 day", "1 week", "1 month"}),
+                formatDate=2,
+                keepUpToDate=not aggregate,
+                timeout=HISTORY_TIMEOUT,
+            )
+        finally:
+            if task is not None:
+                self._history_reqs.pop(task, None)
         elapsed = time.perf_counter() - started
         self.history_ms.append(round(elapsed * 1000))
         self._stage_ms[(symbol, bar_size, range_key, ext)] = (round((started - looked_up) * 1000), round(elapsed * 1000))
@@ -1510,6 +1567,9 @@ class IbBroker:
         text = f"{code}: {message}"
         if code in INFO_CODES:
             return
+        if code in {162, 366} and req_id in self._cancelling:
+            self._cancel_answered(req_id, code)
+            return
         if code in NO_DATA_CODES:
             log.warning("market data refused: %s", text)
         if code in DELAYED_CODES and not self._delayed:
@@ -1595,6 +1655,8 @@ class IbBroker:
         return True
 
     async def _resume(self, host: str, port: int, client_id: int) -> None:
+        # Request ids start over on a new link, so an old cancel must not hit a new request.
+        self._cancelling.clear()
         await self.ib.connectAsync(host, port, clientId=client_id, timeout=8)
         await self.sync()
         await self.open_streams()
