@@ -352,7 +352,7 @@ Messages go to one chat (`DESK_TELEGRAM_TOKEN`, `DESK_TELEGRAM_CHAT`), queued of
 | Stop hits | A protective stop filled |
 | Order rejections | IB rejected an order, in plain words plus IB's text |
 | Price alerts | Alert fired, and the ask-first prompt for alert actions |
-| Position without a stop | A position held 30 s with no working stop, or with stops that cover only part of it |
+| Stop missing or too large | A position held 30 s with no working stop, or with stops that cover only part of it. After a reconnect: stops that would sell more shares than are held, and what the desk did about it |
 | Gateway drops and connects | A drop that outlasts a normal reconnect (150 s), once per outage with a reminder every 3 h, naming a logged-out Gateway and its fix; the recovery, refused reconnects, failed connects, the live 2FA prompt |
 | Stale feed / IB not answering | Entries blocked for 30 s by the watchdog, and the recovery |
 | Kill switch | Entries locked for the day |
@@ -407,6 +407,8 @@ When `DESK_EP_URL` points at the EP Desk scanner on the same server, names the s
 ## Reconnect report
 
 The desk saves a snapshot of positions and open orders every 5 seconds. After a Gateway drop or a desk restart, it compares the snapshot with what IB reports and lists every difference: positions that changed, orders filled or cancelled while away, orders placed outside the desk. The list stays until dismissed, and each line is in the Log.
+
+**Stops larger than the position.** After every connect, reconnect and restored link, the desk also asks IB for the full list of positions and open orders and compares each symbol's stops with the shares held. A stop that would sell more than you hold is shown at the top of the report and sent to Telegram. When it is safe the desk cuts the stop to fit; otherwise it only tells you. The rules are in `ORDER_SAFETY.md`.
 
 ---
 

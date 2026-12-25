@@ -23,7 +23,7 @@ CATEGORIES = {
     "stops": "Stop hits",
     "rejects": "Order rejections",
     "prices": "Price alerts",
-    "protection": "Position without a stop",
+    "protection": "Stop missing or too large",
     "gateway": "Gateway drops and connects",
     "feed": "Stale feed / IB not answering",
     "killswitch": "Kill switch",
