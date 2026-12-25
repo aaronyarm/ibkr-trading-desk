@@ -40,6 +40,7 @@ export type Levels = {
   open: number | null;
   pmHigh: number | null;
   pmLow: number | null;
+  pmClose?: number | null;
   high52w: number | null;
   dayHigh?: number | null;
   dayLow?: number | null;
