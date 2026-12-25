@@ -137,32 +137,26 @@ class Audit:
 
     def recent(self, limit: int = 300, kind: str | None = None, symbol: str | None = None) -> list[dict]:
         self.flush()
-        sql = f"select {COLUMNS} from audit"
-        where, args = [], []
-        if kind:
-            where.append("kind = ?")
-            args.append(kind)
-        if symbol:
-            where.append("symbol = ?")
-            args.append(symbol)
-        if where:
-            sql += " where " + " and ".join(where)
-        sql += " order by id desc limit ?"
-        args.append(max(1, min(int(limit), 5000)))
-        return [_row(row) for row in self.conn.execute(sql, args)]
+        rows = self.conn.execute(
+            "select id, ts, day, mode, kind, symbol, ref, message, data from audit "
+            "where (:kind is null or kind = :kind) and (:symbol is null or symbol = :symbol) "
+            "order by id desc limit :limit",
+            {"kind": kind or None, "symbol": symbol or None, "limit": max(1, min(int(limit), 5000))},
+        )
+        return [_row(row) for row in rows]
 
     def csv(self, day: str | None = None) -> str:
         self.flush()
-        sql = f"select {COLUMNS} from audit"
-        args: list = []
         if day:
-            sql += " where day = ?"
-            args.append(day)
-        sql += " order by id"
+            rows = self.conn.execute(
+                "select id, ts, day, mode, kind, symbol, ref, message, data from audit where day = ? order by id", (day,)
+            )
+        else:
+            rows = self.conn.execute("select id, ts, day, mode, kind, symbol, ref, message, data from audit order by id")
         out = io.StringIO()
         writer = csv.writer(out)
         writer.writerow(["id", "time_et", "mode", "kind", "symbol", "ref", "message", "data"])
-        for row in self.conn.execute(sql, args):
+        for row in rows:
             stamp = datetime.fromtimestamp(row[1], NY).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
             writer.writerow([row[0], stamp, *row[3:]])
         return out.getvalue()

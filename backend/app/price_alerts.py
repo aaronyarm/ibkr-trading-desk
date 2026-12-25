@@ -97,11 +97,14 @@ class PriceAlerts:
             )"""
         )
         columns = {row[1] for row in conn.execute("pragma table_info(price_alerts)")}
-        for column, kind in (
-            ("repeat", "integer default 0"), ("action", "text default ''"), ("confirm", "integer default 1"), ("account", "text default ''"),
-        ):
-            if column not in columns:
-                conn.execute(f"alter table price_alerts add column {column} {kind}")
+        if "repeat" not in columns:
+            conn.execute("alter table price_alerts add column repeat integer default 0")
+        if "action" not in columns:
+            conn.execute("alter table price_alerts add column action text default ''")
+        if "confirm" not in columns:
+            conn.execute("alter table price_alerts add column confirm integer default 1")
+        if "account" not in columns:
+            conn.execute("alter table price_alerts add column account text default ''")
         conn.commit()
         self.items: dict[int, Alert] = {}
         for row in conn.execute(
