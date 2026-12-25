@@ -1415,3 +1415,22 @@ def test_a_holding_missing_from_ibs_list_settles_its_sale():
         assert broker._held("RKLB") == 0 and not broker._late.get("RKLB")
 
     _run(go())
+
+
+def test_an_exit_that_sells_less_than_ibs_count_says_so():
+    async def go():
+        server, desk, _ = await start(100, [order(11, "SELL", 50, stop=16), order(13, "SELL", 50, "LMT")])
+        row = server.orders.pop((1, 13))
+        server.ib.wrapper.orderStatus(13, "Filled", 50, 0, 18, row["order"].permId, 0, 18, 1, "")
+        ack = await press(desk, "flatten")
+        assert _sold(server) == [50] and "50 of 100 RKLB" in ack["message"] and "no shares are left" in ack["message"]
+
+    _run(go())
+
+
+def test_every_key_that_buys_needs_free_cash():
+    from app import desk as desk_module
+    from app.hotkeys import MOO_ACTIONS, ORH_BUYS, RISK_BUYS
+
+    for key in {"buy", "buy_10", "pyramid", "freeroll", "test_open"} | set(RISK_BUYS) | set(ORH_BUYS) | set(MOO_ACTIONS):
+        assert desk_module._is_buy(key), key

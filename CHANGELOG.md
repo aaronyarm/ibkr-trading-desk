@@ -33,7 +33,7 @@ Sections: **Added** (new features), **Changed** (behaviour changes), **Fixed** (
 - **Flatten, Close all and stop keys work without free cash.** With "trading capital follows cash" on and no cash left, the desk refused them. Flatten and Close all no longer need a quote either.
 - **Flatten and Close all are sent even when the page closes** while they wait. Other waiting orders are dropped, and Telegram says so.
 
-589 tests.
+591 tests.
 
 ---
 

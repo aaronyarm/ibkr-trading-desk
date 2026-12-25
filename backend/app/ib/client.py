@@ -969,7 +969,7 @@ class IbBroker:
             await self._fresh_positions()
             said = await self._late_buys(plan)
             try:
-                self._fit_exit(plan)
+                said = " ".join(filter(None, (said, self._fit_exit(plan))))
                 self._check_held(plan)
             except DeskError as exc:
                 raise DeskError(exc.message + await self._restore_stops(trades if plan.cancel in {"all", "symbol"} else [], fresh=False)) from exc
@@ -1806,12 +1806,13 @@ class IbBroker:
         """A fill that IB's share count does not show yet."""
         return any(time.monotonic() - at < FILL_SETTLE_SECONDS and (qty < 0 or not sells_only) for at, qty in self._late.get(symbol, []))
 
-    def _fit_exit(self, plan: Plan) -> None:
+    def _fit_exit(self, plan: Plan) -> str:
         """Flatten and Close all sell what is held now: not what a fill sold a moment ago, and also what a buy
-        brought just before it was cancelled, because its stop is cancelled too."""
+        brought just before it was cancelled, because its stop is cancelled too. Returns what to tell when it
+        sells less than IB's count shows."""
         whole = [intent for intent in plan.intents if intent.whole]
         if not whole:
-            return
+            return ""
         if plan.cancel == "all":
             known = {intent.symbol for intent in whole}
             for symbol, position in self.book.positions.items():
@@ -1822,6 +1823,11 @@ class IbBroker:
         plan.intents[:] = [intent for intent in whole if intent.qty > 0]
         if not plan.intents:
             raise DeskError("The shares were sold a moment ago, so nothing was sent.")
+        less = [
+            f"{intent.qty} of {self.book.positions[intent.symbol].qty} {intent.symbol}" for intent in plan.intents
+            if intent.symbol in self.book.positions and intent.qty < self.book.positions[intent.symbol].qty
+        ]
+        return f"Selling {', '.join(less)}: the rest filled a moment ago. Check that no shares are left." if less else ""
 
     def _check_held(self, plan: Plan) -> None:
         """After the wait, the long may have changed. Sells must still fit inside it."""

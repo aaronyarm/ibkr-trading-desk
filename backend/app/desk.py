@@ -2564,7 +2564,7 @@ def _entry_plan(book, plan: Plan, msg: dict, described: dict) -> dict | None:
 
 
 def _is_buy(action: str) -> bool:
-    return action.startswith(("buy", "moo")) or action in {"pyramid", "test_open"}
+    return action.startswith(("buy", "moo")) or action in {"pyramid", "freeroll", "test_open"}
 
 
 def _plan_symbol(msg: dict) -> str:
