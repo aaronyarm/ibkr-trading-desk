@@ -48,6 +48,7 @@ def test_stale_quotes_block_entries_but_not_exits(monkeypatch):
     async def go():
         desk, broker = _paper_desk()
         monkeypatch.setattr("app.desk.in_regular_session", lambda: True)
+        monkeypatch.setattr("app.desk.extended_hours", lambda: True)
         broker.quote_ts["RKLB"] = time.monotonic() - (STALE_SECONDS + 10)
         health = desk.health()
         assert health["ok"] is False and "quotes" in health["reason"]
