@@ -634,6 +634,7 @@ class Desk:
         broker.events = self._broker_event
         broker.on_drop = lambda: self._remember_book(broker)
         broker.on_resync = lambda: self._check_after_resync(broker)
+        broker.on_unsure = lambda: self.start_stop_check(broker)
         broker.on_panes = self._on_panes
         broker.timings = self.chart_timing
         try:

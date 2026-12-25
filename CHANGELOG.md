@@ -22,10 +22,12 @@ Sections: **Added** (new features), **Changed** (behaviour changes), **Fixed** (
 
 - **After every reconnect the desk checks that no stop sells more shares than you hold.** A buy that ended part-filled while the desk was off left its stop at the full size, with no fix and no warning; triggered, it would have sold you short. The desk now asks IB for every position and open order, always tells you on the page and on Telegram, and cuts the stop to fit when the data is complete, has not changed for 30 seconds, and nothing else on the symbol is open. It never enlarges or cancels a stop. Orders never wait behind the check.
 - **A stop IB complains about stays on the desk.** When IB refused a change to a stop, the desk took the stop for cancelled, although the old one still worked. A trailing stop could then put a second one next to it. The desk now keeps it and asks IB whether it still exists.
-- **A part-filled buy is taken off its stop once.** Hearing twice that the buy ended could cut the stop twice.
+- **A part-filled buy is taken off its stop once.** Hearing twice that the buy ended could cut the stop twice. If IBKR does not take the cut, you are told and the check runs again.
+- **A refused change is no longer taken for a confirmed cancel.** Drag a stop, press Flatten, and IBKR refuses the drag: the desk took the stop for gone and sold, while the stop still worked. It now waits for the cancel itself.
+- **A position list that misses a holding is asked for again** before a sell or a check believes it.
 - **The Telegram switch "Position without a stop" is now "Stop missing or too large"** and covers both. Your on/off choice is kept.
 
-446 tests.
+455 tests.
 
 ---
 
