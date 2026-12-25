@@ -24,7 +24,7 @@ One Python process (the desk) owns the IB connection, the order path, alerts, tr
 
 | Module | Responsibility |
 |---|---|
-| `main.py` | FastAPI app: `/api/state`, `/api/audit`, `/api/audit.csv`, `/api/chart-timing`, `/api/page-perf`, `/ws`, serves the built page. WebSocket origin check (`DESK_ORIGINS` + Tailscale names). Routes order messages to `Desk.submit`, the rest to `Desk.control` |
+| `main.py` | FastAPI app: `/api/state`, `/api/audit`, `/api/audit.csv`, `/api/plans`, `/api/chart-timing`, `/api/page-perf`, `/ws`, serves the built page. WebSocket origin check (`DESK_ORIGINS` + Tailscale names). Routes order messages to `Desk.submit`, the rest to `Desk.control` |
 | `desk.py` | The desk: mode switching, `submit` (the order path and every guard), previews, settings, trails, custom buttons, alert actions, watchdog loops, Telegram events, reconnect report, state snapshots for the page |
 | `hotkeys.py` | Pure order planning, no network: every action → a `Plan` of `Intent`s (orders) and `Modify`s. Sizing (`size_for_risk`), stop levels, tick rounding (`round_up`, `round_down`) |
 | `book.py` | The in-memory book (quotes, positions, orders, fills, panes, settings), `make_view` (what a hotkey sees), `fit_sells`, `plan_moves`, `describe_plan` (preview), per-mode settings, `FakeBroker` (demo mode) |

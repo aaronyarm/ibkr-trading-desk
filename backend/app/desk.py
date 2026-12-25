@@ -241,6 +241,7 @@ class Desk:
         received_at = time.time() * 1000
         outbound: Plan | tuple | None = None
         ib = None
+        entry_plan: dict | None = None
         await self._ensure_opening_range(msg)
         async with self.lock:
             if self._remember(str(msg.get("id", ""))):
@@ -280,7 +281,10 @@ class Desk:
                 self._enforce_health(plan)
                 self._enforce_live(broker.book, plan, msg)
                 buy_key = self._enforce_repeat(plan)
-                lines = describe_plan(broker.book, plan)["lines"]
+                described = describe_plan(broker.book, plan)
+                lines = described["lines"]
+                # Worked out before the send: a fill changes the position it is judged against.
+                entry_plan = _entry_plan(broker.book, plan, msg, described)
                 if paper:
                     outbound = plan
                 else:
@@ -309,6 +313,8 @@ class Desk:
                     "sent", self.mode, sent_symbol, str(msg.get("id", "")), "; ".join(sent),
                     lines=sent, latency_us=elapsed, **_timing(msg, received_at),
                 )
+                if entry_plan is not None:
+                    self._log_plan(outbound, entry_plan)
                 self._forget_marks(sent_symbol)
             else:
                 elapsed = int((time.perf_counter() - started) * 1_000_000)
@@ -318,6 +324,17 @@ class Desk:
         # The ack goes out now; the book follows on the next push.
         self._on_ib()
         return {"ok": True, "message": "Sent", "latencyUs": elapsed}
+
+    def _log_plan(self, plan: Plan, data: dict) -> None:
+        """Keep an entry's plan for the trade journal. The order is already out, so a failure here is only logged."""
+        try:
+            buy = next(intent for intent in plan.intents if intent.side == "BUY" and intent.qty >= 1)
+            stop = "no stop" if data["stop"] is None else f"stop {data['stop']:g}, risk ${data['risk'] or 0:,.2f}"
+            self.audit.log(
+                "plan", self.mode, buy.symbol, buy.order_id, f"Plan {data['action']}: {buy.qty} {buy.symbol}, {stop}", **data
+            )
+        except Exception:
+            log.exception("entry plan not logged")
 
     async def preview(self, msg: dict) -> dict:
         """Plan an order without sending it. No id is used up and nothing changes."""
@@ -2303,6 +2320,33 @@ def _moved_buy(book, order, price: float) -> Plan:
         if item.parent == order.id and item.side == "SELL" and item.stop_price is not None
     ]
     return Plan(intents=[buy, *stops])
+
+
+def _entry_plan(book, plan: Plan, msg: dict, described: dict) -> dict | None:
+    """What the trader meant with an entry: how, how many, at what price, with which stop and 1R.
+
+    The desk is the only place that knows these; IB's reports carry the fills alone. None when nothing is bought.
+    """
+    buy = next((intent for intent in plan.intents if intent.side == "BUY" and intent.qty >= 1), None)
+    if buy is None:
+        return None
+    action = str(msg.get("action") or "ticket")
+    position = book.positions.get(buy.symbol)
+    return {
+        "action": action,
+        "setup": buy.label,
+        "orderType": buy.order_type,
+        "shares": buy.qty,
+        "entry": described["entry"],
+        "limit": buy.limit_price,
+        "stop": described["stop"],
+        "stopBasis": book.orh_stop if "orh" in action else None,
+        "risk": described["risk"],
+        "riskR": described["riskR"],
+        "rDollars": book.r_dollars,
+        # Over zero: this entry adds to a trade already on.
+        "heldBefore": position.qty if position else 0,
+    }
 
 
 def _plan_symbol(msg: dict) -> str:
