@@ -102,10 +102,9 @@ class Store:
 
     def _seed(self) -> None:
         # Older desks had a third pane. Keep the saved choices of the panes that remain.
-        ids = [pane_id for pane_id, _size, _range in DEFAULT_PANES]
-        self.conn.execute(
-            f"delete from panes where id not in ({','.join('?' * len(ids))})", ids
-        )
+        keep = {pane_id for pane_id, _size, _range in DEFAULT_PANES}
+        saved = [row[0] for row in self.conn.execute("select id from panes")]
+        self.conn.executemany("delete from panes where id = ?", [(pane_id,) for pane_id in saved if pane_id not in keep])
         self.conn.executemany(
             "insert or ignore into panes (id, bar_size, range_key, link) values (?, ?, ?, ?)",
             [(pane_id, size, span, DEFAULT_LINKS.get(pane_id, "")) for pane_id, size, span in DEFAULT_PANES],

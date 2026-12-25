@@ -221,3 +221,17 @@ def test_an_alert_that_trades_needs_a_connected_mode():
         asyncio.run(desk.control({"type": "alert", "op": "add", "symbol": "SOUN", "kind": "above", "value": 1, "action": "buy_100_lod"}))
     # A plain alert, with no action, can still be set.
     asyncio.run(desk.control({"type": "alert", "op": "add", "symbol": "SOUN", "kind": "above", "value": 1}))
+
+
+def test_an_old_alerts_table_gains_the_new_columns():
+    conn = sqlite3.connect(":memory:")
+    conn.execute(
+        "create table price_alerts (id integer primary key autoincrement, symbol text, kind text, value real, "
+        "note text, created real, fired real, fired_price real)"
+    )
+    conn.execute("insert into price_alerts (symbol, kind, value, note, created) values ('X', 'above', 5, '', 1)")
+    alerts = PriceAlerts(conn)
+    row = conn.execute("select repeat, action, confirm, account from price_alerts").fetchone()
+    assert row == (0, "", 1, "")
+    assert alerts.symbols() == ["X"]
+    PriceAlerts(conn)

@@ -9,7 +9,7 @@ export class ChartGuard extends Component<{ children: ReactNode; name: string },
   }
 
   componentDidCatch(error: unknown) {
-    console.error(`Chart ${this.props.name} failed`, error);
+    console.error("Chart %s failed", this.props.name, error);
   }
 
   render() {

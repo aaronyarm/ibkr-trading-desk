@@ -208,3 +208,21 @@ def test_cancel_entries_is_never_held_back_by_the_symbol():
         await desk.submit({"type": "order", "id": "c1", "action": "cancel_entries", "symbol": "RKLB"})
 
     _run(go())
+
+
+def test_the_log_filters_by_kind_symbol_and_day():
+    audit = Audit(sqlite3.connect(":memory:"))
+    audit.log("fill", "paper", "X", "1")
+    audit.log("sent", "paper", "X", "2")
+    audit.log("fill", "paper", "Y", "3")
+    refs = lambda **filters: [entry["ref"] for entry in audit.recent(**filters)]
+    assert refs() == ["3", "2", "1"]
+    assert refs(kind="fill") == ["3", "1"]
+    assert refs(symbol="X") == ["2", "1"]
+    assert refs(kind="fill", symbol="X") == ["1"]
+    assert refs(kind="", symbol="") == ["3", "2", "1"]
+    assert refs(limit=1) == ["3"]
+    assert refs(kind="' or 1=1 --") == []
+    audit.conn.execute("update audit set day = '2026-01-02' where ref = '1'")
+    assert len(audit.csv("2026-01-02").splitlines()) == 2
+    assert len(audit.csv().splitlines()) == 4

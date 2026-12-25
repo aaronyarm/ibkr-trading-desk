@@ -13,7 +13,7 @@ const SYMBOLS: Record<string, string> = { USD: "$", GBP: "£", EUR: "€", CHF: 
 export function moneyIn(value: number | null | undefined, currency?: string): string {
   const text = money(value);
   if (!currency || currency === "USD" || text === "—") return text;
-  return text.replace("$", SYMBOLS[currency] ?? `${currency} `);
+  return text.split("$").join(SYMBOLS[currency] ?? `${currency} `);
 }
 
 export function px(value: number | null | undefined): string {
