@@ -16,6 +16,17 @@ Sections: **Added** (new features), **Changed** (behaviour changes), **Fixed** (
 
 ---
 
+## 2026-12-25 — Stops larger than the position
+
+### Safety
+
+- **After every reconnect the desk checks that no stop sells more shares than you hold.** A buy that ended part-filled while the desk was off left its stop at the full size, with no fix and no warning; triggered, it would have sold you short. The desk now asks IB for every position and open order, always tells you on the page and on Telegram, and cuts the stop to fit when the data is complete and nothing else on the symbol is open. It never enlarges or cancels a stop.
+- **The Telegram switch "Position without a stop" is now "Stop missing or too large"** and covers both. Your on/off choice is kept.
+
+422 tests.
+
+---
+
 ## 2026-12-25 — Entry plans for the trade journal
 
 ### Added

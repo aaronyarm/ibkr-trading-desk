@@ -198,6 +198,7 @@ tr.done td { opacity: 0.75; }
 .reconcile li { padding: 6px 10px; border-radius: var(--radius-sm); background: var(--bg); border: 1px solid var(--line); font-size: 12px; cursor: pointer; }
 .reconcile li:hover { border-color: var(--line-strong); }
 .reconcile li.position { border-left: 3px solid var(--stop); }
+.reconcile li.stop-size { border-left: 3px solid var(--down); }
 .reconcile li.order-gone { border-left: 3px solid var(--faint); }
 .reconcile li.order-new { border-left: 3px solid var(--orh); }
 .reconcile-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }
