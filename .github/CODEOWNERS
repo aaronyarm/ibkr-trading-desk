@@ -1,0 +1,29 @@
+# Files that can change what runs in CI, on the PC or on the trading server.
+# A pull request that touches them needs a review from the owner.
+
+/.github/                    @aaronyarm
+/.pre-commit-config.yaml     @aaronyarm
+.gitleaksignore              @aaronyarm
+.trivyignore                 @aaronyarm
+.semgrepignore               @aaronyarm
+
+# Deployment: these run on the server, partly as root.
+/deploy/                     @aaronyarm
+/tools/                      @aaronyarm
+
+# Dependencies and build configuration.
+/backend/requirements*       @aaronyarm
+/backend/pytest.ini          @aaronyarm
+/backend/tests/conftest.py   @aaronyarm
+package.json                 @aaronyarm
+package-lock.json            @aaronyarm
+.npmrc                       @aaronyarm
+/frontend/vite.config.*      @aaronyarm
+/frontend/tsconfig*.json     @aaronyarm
+
+# Instructions that coding assistants read and follow.
+CLAUDE.md                    @aaronyarm
+AGENTS.md                    @aaronyarm
+.claude/                     @aaronyarm
+.cursor/                     @aaronyarm
+.mcp.json                    @aaronyarm

@@ -11,7 +11,7 @@ permissions: {}
 
 jobs:
   security:
-    uses: aaronyarm/security-baseline/.github/workflows/security.yml@main
+    uses: aaronyarm/security-baseline/.github/workflows/security.yml@52422ef267aa7b6f73d7e45349e558f15035335d # main, 2026-11-20
     permissions:
       contents: read
       security-events: write
