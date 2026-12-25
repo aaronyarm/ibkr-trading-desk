@@ -23,11 +23,12 @@ Sections: **Added** (new features), **Changed** (behaviour changes), **Fixed** (
 - **A stop key changes the stop that is there instead of cancelling it and placing a new one.** The shares were without a stop from the cancel until the new one was in. Now the order keeps its number and the old stop works until IB takes the new price. The same goes for a buy that moves the stop of the shares you already hold.
 - **If IB refuses, the old stop stays and you are told**, on the page and on Telegram. A buy after it is not sent. This also covers dragged and trailing stops.
 - **Several stops on one symbol all move**, and together cover exactly the shares held. A stop placed outside the desk is counted but never changed, so a stop key, an opening-range buy, a trail or a manual stop no longer adds a second stop on the same shares. Partial sells still can.
-- **Flatten and Close all go ahead of a stop key.** They ended up behind it for up to 3.5 seconds when IBKR did not answer. Now they end its wait. A buy that waited for its stop is not sent.
+- **Flatten and Close all go ahead of a stop key.** They ended up behind it for up to 3.5 seconds when IBKR did not answer. Now they end its wait, also from the same browser tab, where the desk used to take one message at a time. A buy that waited for its stop is not sent.
+- **A second Flatten or Close all cannot sell the same shares again** while IBKR's share count is a moment late, and one pressed just after a stop filled cannot either. An exit sells what you hold when it is sent, including shares a buy brought in at the last moment.
 - **The desk asks IBKR where the stop really is** when IBKR gave no answer or the link dropped, and tells you on the page and on Telegram.
 - **Sizes are worked out from a fresh count.** When an order fills or the position changes while a stop moves, the desk counts again before it changes a size. When the stop itself starts to fill, the desk stops there and tells you.
 
-544 tests.
+568 tests.
 
 ---
 
@@ -42,7 +43,7 @@ Sections: **Added** (new features), **Changed** (behaviour changes), **Fixed** (
 - **A position list that misses a holding is asked for again** before a sell or a check believes it.
 - **The Telegram switch "Position without a stop" is now "Stop missing or too large"** and covers both. Your on/off choice is kept.
 
-455 tests.
+462 tests.
 
 ---
 

@@ -145,9 +145,27 @@ async def socket(ws: WebSocket):
         return
     await ws.accept()
     desk.sockets.add(ws)
+    # One message after the other, in the order they came. They are read while an earlier one is still at work,
+    # because Flatten and Close all have to end the wait of a stop key pressed before them in the same tab.
+    waiting: asyncio.Queue = asyncio.Queue()
+    open_, worker = True, None
+
+    async def work() -> None:
+        nonlocal open_
+        while (item := await waiting.get()) is not None:
+            message, hold = item
+            try:
+                if open_:  # a closed page has shown its orders as lost, so none may start now
+                    await ws.send_json(await _handle(message))
+            except Exception:
+                open_ = False
+            finally:
+                hold.__exit__(None, None, None)
+
     try:
         await ws.send_json(desk.state())
         await ws.send_text(await desk.news.payload_json(desk.state()["symbol"]))
+        worker = asyncio.create_task(work())
         while True:
             raw = await ws.receive_text()
             try:
@@ -157,11 +175,17 @@ async def socket(ws: WebSocket):
             if not isinstance(message, dict):
                 await ws.send_json({"type": "ack", "id": "", "ok": False, "message": "Message is not JSON"})
                 continue
-            await ws.send_json(await _handle(message))
+            hold = desk.exit_first(message)
+            hold.__enter__()
+            await waiting.put((message, hold))
     except WebSocketDisconnect:
         pass
     finally:
+        open_ = False
         desk.sockets.discard(ws)
+        if worker is not None:
+            await waiting.put(None)
+            await worker
 
 
 async def _handle(message: dict) -> dict:

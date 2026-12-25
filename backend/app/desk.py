@@ -254,20 +254,21 @@ class Desk:
         symbol = _plan_symbol(msg) or self._active().book.symbol
         self.audit.log("request", self.mode, symbol, str(msg.get("id", "")), _describe_request(msg), request=_clean(msg))
         try:
-            with self._exit_first(msg):
+            with self.exit_first(msg):
                 return await self._submit(msg)
         except DeskError as exc:
             self.audit.log("refused", self.mode, symbol, str(msg.get("id", "")), exc.message)
             raise
 
-    def _exit_first(self, msg: dict):
-        """Flatten and Close all never wait behind a stop key. One that would be refused anyway changes nothing."""
+    def exit_first(self, msg: dict):
+        """Flatten and Close all never wait behind a stop key. One that would be refused anyway changes nothing.
+        The socket holds this from the moment the message is in, before those ahead of it are done."""
         ib, action = self.ib, msg.get("action")
         if msg.get("type") != "order" or self.mode not in BROKER_MODES or ib is None or not ib.ready:
             return nullcontext()
         held = [symbol for symbol, position in ib.book.positions.items() if position.qty > 0]
         wanted = str(msg.get("symbol") or ib.book.symbol).strip().upper()
-        if action == "flatten" and wanted == ib.book.symbol and wanted in held or action == "panic" and msg.get("confirmed") is True and held:
+        if action == "flatten" and wanted in held or action == "panic" and msg.get("confirmed") is True and held:
             return ib.exit_first()
         return nullcontext()
 
@@ -637,6 +638,9 @@ class Desk:
                 except DeskError as exc:
                     # One stop that cannot move must not hold up the others.
                     log.warning("trail not sent: %s", exc.message)
+                    if plan.intents:
+                        symbol = plan.intents[0].symbol
+                        self.alerts.notify(f"{symbol}: {exc.message}", key=f"trail {symbol}", cooldown=3600, category="protection")
         if changed:
             await self.push_book()
 
@@ -1504,8 +1508,9 @@ class Desk:
             message = str(data.get("status", ""))
             if self.mode in BROKER_MODES and data.pop("stop", False):
                 self.move_notices[symbol] = f"{symbol}: {message}"
-                # A trail tries again every few seconds.
-                self.alerts.notify(f"{symbol}: {message}", key=f"unmoved {message}", cooldown=900, category="protection")
+                # A trail tries again every few seconds, each time at a new price.
+                same = re.sub(r" to (\d+ shares at )?[\d.]+\d", "", message)
+                self.alerts.notify(f"{symbol}: {message}", key=f"unmoved {symbol} {same}", cooldown=900, category="protection")
             elif self.mode in BROKER_MODES:
                 self.alerts.notify(f"Order rejected · {symbol} · {message}", category="rejects")
         elif kind == "stop":

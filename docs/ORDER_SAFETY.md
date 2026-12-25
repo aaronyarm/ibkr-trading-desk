@@ -28,7 +28,7 @@ key press / button / alert / custom button
   → audit "sent" with timing → ack to the page
 ```
 
-**One order at a time**: sends run under one lock. A second order (from the phone, a second tab or an alert) waits until the first one, including its cancel wait, is done. Two devices can never size off the same position at once.
+**One order at a time**: sends run under one lock, in the order the messages arrive. A second order (from the phone, a second tab or an alert) waits until the first one, including its cancel wait, is done. Two devices can never size off the same position at once.
 
 **Never replayed**: if the socket or the Gateway drops, nothing is retried. The page shows the refusal and you decide.
 
@@ -78,7 +78,7 @@ An armed entry is sent by the desk, not by a key press, so these rules are its o
   - **A stop that fills while it is moved**: the desk stops there and tells the trader. It never places another one.
   - **No full list from IB**: a stop key moves the price only. A buy is refused, and so is a new stop, because a stop placed elsewhere may be there.
   - **After silence or a lost link** the desk asks IB for its order list until it knows where the stop is, and tells the trader (`client._real_stop`, `client._tell_lost`).
-  - **Flatten and Close all go first** (`client.exit_first`): they end the wait of a stop key, and of any waiting in the queue. A buy that waited for its stop is not sent. The exit then cancels, waits for IB's word and counts as always, so nothing is sold twice.
+  - **Flatten and Close all go first** (`client.exit_first`): they end the wait of a stop key, and of any waiting in the queue. A buy that waited for its stop is not sent. This holds from the moment the message arrives, also in the same browser tab. The exit then cancels, waits for IB's word and counts as always. It sells the fresh count, and fills of the last 3 seconds that IB's count does not show yet are taken off, so a second press cannot sell the same shares again.
   - **Time**: at most about 3.5 s when IB does not answer.
   - **A new stop outside these keys** (opening-range buy, trail, manual stop) covers only the shares that no other working sell covers, outside orders included (`client._leave_room`).
   - A drag and a trail do not hold up other orders. If IB refuses, the page and Telegram say so a moment later.

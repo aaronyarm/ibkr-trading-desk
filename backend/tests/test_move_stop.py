@@ -979,3 +979,230 @@ def test_a_stop_that_is_gone_is_never_called_still_there():
         assert "still there" not in told.value.message
 
     _run(go())
+
+
+# Found by the third review.
+
+
+class _Tab:
+    """A browser tab on the desk's real socket handler."""
+
+    headers = {}
+
+    def __init__(self):
+        self.inbox, self.acks = asyncio.Queue(), {}
+
+    async def accept(self):
+        pass
+
+    async def send_json(self, data):
+        if data.get("type") == "ack":
+            self.acks[data["id"]] = data
+
+    async def send_text(self, _text):
+        pass
+
+    async def receive_text(self):
+        item = await self.inbox.get()
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+    def press(self, number, action, **more):
+        import json
+        self.inbox.put_nowait(json.dumps({"type": "order", "id": number, "action": action, "symbol": "RKLB", **more}))
+
+
+async def _tab(desk, monkeypatch):
+    from app import main
+
+    async def payload(*_):
+        return "{}"
+
+    monkeypatch.setattr(main, "desk", desk)
+    monkeypatch.setattr(desk.news, "payload_json", payload)
+    tab = _Tab()
+    task = asyncio.create_task(main.socket(tab))
+    await asyncio.sleep(0.03)
+    return tab, task
+
+
+@pytest.mark.parametrize("first", ["stop_lod", "buy_10"])
+@pytest.mark.parametrize("action,more", EXITS, ids=["flatten", "close all"])
+def test_an_exit_from_the_same_tab_does_not_wait_either(first, action, more, monkeypatch):
+    monkeypatch.setattr(ib_client, "MOVE_WAIT_SECONDS", 1.0)
+    monkeypatch.setattr(ib_client, "MOVE_SECONDS", 3.5)
+
+    async def go():
+        server, desk, broker = await start(100, [order(11, "SELL", 100, stop=16)])
+        server.silent.add(11)
+        server.answer["orders"] = False
+        tab, task = await _tab(desk, monkeypatch)
+        broker.quote_ts["RKLB"] = ib_client.time.monotonic()
+        tab.press("a", first)
+        await asyncio.sleep(0.05)
+        tab.press("b", first)
+        tab.press("c", action, **more)
+        assert await until(lambda: "c" in tab.acks, 0.4), tab.acks
+        assert tab.acks["c"]["ok"] and not tab.acks["a"]["ok"] and not tab.acks["b"]["ok"]
+        assert _sold(server) == [100] and not [r for r in server.orders.values() if r["order"].action == "BUY"]
+        assert broker._exits == 0 and not desk.lock.locked()
+        task.cancel()
+
+    _run(go())
+
+
+def test_messages_of_a_tab_keep_their_order_and_a_closed_tab_starts_nothing_new(monkeypatch):
+    from fastapi import WebSocketDisconnect
+
+    async def go():
+        server, desk, broker = await start(100, [order(11, "SELL", 100, stop=16)])
+        seen = []
+
+        async def submit(msg):
+            seen.append(msg["id"])
+            await asyncio.sleep(0.03)
+            return {"ok": True, "message": "Sent"}
+
+        monkeypatch.setattr(desk, "submit", submit)
+        tab, task = await _tab(desk, monkeypatch)
+        for number in ("a", "b", "c"):
+            tab.press(number, "stop_lod")
+        assert await until(lambda: len(tab.acks) == 3) and seen == ["a", "b", "c"]
+        tab.press("d", "stop_lod")
+        tab.press("e", "flatten")
+        await asyncio.sleep(0)
+        tab.inbox.put_nowait(WebSocketDisconnect(1006))
+        await asyncio.wait_for(task, 1)
+        assert "d" in seen and "e" not in seen and broker._exits == 0
+
+    _run(go())
+
+
+@pytest.mark.parametrize("second,more", EXITS, ids=["flatten", "close all"])
+@pytest.mark.parametrize("told", ["status", "status and execution"])
+def test_a_second_exit_never_sells_twice_when_the_share_count_is_late(second, more, told):
+    async def go():
+        server, desk, broker = await start(100, [order(11, "SELL", 100, stop=16)])
+        await press(desk, "flatten")
+        number = next(i for (_, i), row in server.orders.items() if row["order"].orderType == "MKT")
+        row = server.orders.pop((1, number))
+        if told != "status":
+            from ib_async import Execution
+            server.ib.wrapper.execDetails(-1, row["contract"], Execution(
+                execId="e1", orderId=number, clientId=1, permId=row["order"].permId, shares=100, cumQty=100, price=18, side="SLD", acctNumber="DU1"))
+        server.ib.wrapper.orderStatus(number, "Filled", 100, 0, 18, row["order"].permId, 0, 18, 1, "")
+        with pytest.raises(DeskError):  # the list still says 100
+            await press(desk, second, **more)
+        assert len([line for line in server.log if line[0] == "new"]) == 1
+
+    _run(go())
+
+
+def test_flatten_right_after_the_count_arrived_still_sells_the_rest():
+    async def go():
+        server, desk, broker = await start(100, [order(11, "SELL", 40, stop=16)])
+        _fills(server, 11, 40)
+        await press(desk, "flatten")
+        assert _sold(server) == [60]
+
+    _run(go())
+
+
+def test_flatten_sells_shares_a_buy_brought_at_the_last_moment():
+    async def go():
+        server, desk, _ = await start(100, [order(11, "SELL", 100, stop=16), order(20, "BUY", 10, "LMT"), order(21, "SELL", 10, parent=20, stop=16)])
+        real, done = server.ib.client.cancelOrder, []
+
+        def cancel(number, *rest):
+            if not done:
+                done.append(1)
+                _fills(server, 20, 10)
+            real(number, *rest)
+
+        server.ib.client.cancelOrder = cancel
+        await press(desk, "flatten")
+        assert _sold(server) == [110]
+
+    _run(go())
+
+
+@pytest.mark.parametrize("how", ["manual", "trail"])
+def test_a_new_stop_is_not_held_up_by_a_buy_that_keeps_filling(how, monkeypatch):
+    from app.trail import make_trail
+    monkeypatch.setattr(ib_client, "FILL_SETTLE_SECONDS", 1.0)
+
+    async def go():
+        server, desk, broker = await start(100, [order(20, "BUY", 500, "LMT")])
+
+        async def print_fills():
+            while (1, 20) in server.orders:
+                _fills(server, 20, 10)
+                await asyncio.sleep(0.04)
+
+        fills = asyncio.create_task(print_fills())
+        await asyncio.sleep(0.05)
+        if how == "manual":
+            await desk.submit({"type": "manual", "id": "m1", "side": "SELL", "qty": 100, "orderType": "STP", "price": 17, "symbol": "RKLB"})
+        else:
+            desk.trails["RKLB"] = make_trail("RKLB", "vwap", 22, 0)
+            desk._vwap_live = lambda: True
+            broker.book.quotes["RKLB"].vwap = 17.5
+            await desk.trail_once()
+        fills.cancel()
+        assert server.covered() >= 100
+
+    _run(go())
+
+
+def test_a_trail_that_could_not_place_its_stop_is_told():
+    from app.trail import make_trail
+
+    async def go():
+        server, desk, broker = await start(100, [])
+        server.answer["orders"] = False
+        desk.trails["RKLB"] = make_trail("RKLB", "vwap", 22, 0)
+        desk._vwap_live = lambda: True
+        broker.book.quotes["RKLB"].vwap = 17.5
+        await desk.trail_once()
+        await desk.trail_once()
+        assert phone(desk).count("no RKLB stop was placed") == 1
+
+    _run(go())
+
+
+def test_a_trail_ib_keeps_refusing_is_told_once():
+    async def go():
+        server, desk, broker = await start(100, [order(11, "SELL", 100, stop=16)])
+        server.refuse[11] = 201
+        for step in range(4):
+            await broker.send(Plan(modifies=[Modify("11", stop_price=16.5 + step / 10)]))
+            await asyncio.sleep(0.12)
+        assert phone(desk).count("did not change") == 1
+
+    _run(go())
+
+
+def test_a_refused_drag_is_told_even_if_the_size_changed_meanwhile():
+    async def go():
+        server, desk, broker = await start(100, [order(11, "SELL", 100, stop=16)])
+        server.silent.add(11)
+        await desk.submit({"type": "modify", "id": "z1", "orderId": "11", "price": 17})
+        broker._send_change(broker._trades[11], totalQuantity=60)
+        server.ib.wrapper.error(11, 201, "IB says no", "")
+        assert await until(lambda: "did not change stop #11 to 17" in phone(desk)), phone(desk)
+        assert not broker._awaited
+
+    _run(go())
+
+
+def test_a_refused_size_is_told_as_a_size():
+    async def go():
+        server, desk, _ = await start(40, [order(11, "SELL", 100, stop=16.99)])
+        server.refuse[11] = 201
+        with pytest.raises(DeskError, match="to 40 shares at 16.99.*100 shares at 16.99, is still there"):
+            await press(desk, "stop_lod")
+        await asyncio.sleep(0.1)
+        assert "It did" not in phone(desk) or "did not" in phone(desk)
+
+    _run(go())

@@ -57,6 +57,8 @@ class Intent:
     label: str = ""
     # The stop for the whole long: change the one that is there, place one only when there is none.
     move: bool = False
+    # Flatten and Close all: sell every share held at the moment it goes out.
+    whole: bool = False
     # The IB order it became, set by the broker once placed.
     order_id: str = field(default="", compare=False)
 
@@ -541,7 +543,7 @@ def build_plan(view: View, action: str, price: float | None, shares: int | None)
         _require_long(view.qty, view.qty)
         return Plan(
             cancel="symbol",
-            intents=[Intent(symbol, "SELL", view.qty, "MKT", label="flatten")],
+            intents=[Intent(symbol, "SELL", view.qty, "MKT", label="flatten", whole=True)],
         )
 
     if action == "cancel_entries":
@@ -550,7 +552,7 @@ def build_plan(view: View, action: str, price: float | None, shares: int | None)
 
     if action == "panic":
         intents = [
-            Intent(sym, "SELL", qty, "MKT", label="panic")
+            Intent(sym, "SELL", qty, "MKT", label="panic", whole=True)
             for sym, qty in view.positions
             if qty > 0
         ]
