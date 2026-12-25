@@ -86,6 +86,7 @@ STOP_CHECK_REPEAT = 3600.0
 ORH_ACTIONS = {"buy_orh_1", "buy_orh_5", "buy_orh_1_50", "buy_orh_5_50"}
 # Actions on every symbol at once: an order for one of these is never held back by the symbol on screen.
 DESK_WIDE_ACTIONS = {"panic", "cancel_entries"}
+EXITS = {"flatten", "panic"}
 # Markets feeds the market strip; Main is where the desk lands. Both can be cleared, not deleted.
 PROTECTED_LISTS = {"Markets", "Main"}
 BENCHMARK = "SPY"
@@ -271,6 +272,17 @@ class Desk:
         if action == "flatten" and wanted in held or action == "panic" and msg.get("confirmed") is True and held:
             return ib.exit_first()
         return nullcontext()
+
+    def page_gone(self, msg: dict, text: str) -> None:
+        """An order message ended badly, or was dropped, after its page had lost the link. Say it on the phone."""
+        try:
+            symbol = _plan_symbol(msg) or self._active().book.symbol
+            text = f"The page lost its link. {_describe_request(msg)}: {text}"
+            if self.mode in BROKER_MODES:
+                self.alerts.notify(f"{symbol}: {text}", category="protection")
+            self.audit.log("refused", self.mode, symbol, str(msg.get("id", "")), text)
+        except Exception:
+            log.exception("telling about an order of a closed page failed")
 
     async def _submit(self, msg: dict) -> dict:
         started = time.perf_counter()
@@ -1696,7 +1708,9 @@ class Desk:
         return False
 
     def _plan(self, book, msg: dict) -> Plan:
-        view = make_view(book)
+        action = str(msg.get("action", ""))
+        buying = msg.get("side") != "SELL" if msg.get("type") == "manual" else _is_buy(action)
+        view = make_view(book, buying=buying, exiting=msg.get("type") == "order" and action in EXITS)
         if msg.get("type") == "manual":
             return build_manual(
                 view,
@@ -1709,7 +1723,7 @@ class Desk:
             raise DeskError("Unknown message")
         return build_plan(
             view,
-            str(msg.get("action", "")),
+            action,
             _optional_float(msg.get("price")),
             _optional_int(msg.get("shares")),
         )
@@ -2264,7 +2278,7 @@ class Desk:
                     if stop is None:
                         await self.submit({"type": "order", "id": message_id, "action": action})
                     else:
-                        plan = build_plan(make_view(book), action, None, None)
+                        plan = build_plan(make_view(book, buying=False), action, None, None)
                         target = next(intent.stop_price for intent in plan.intents if intent.stop_price)
                         await self.submit({"type": "modify", "id": message_id, "orderId": stop.id, "price": target})
                 elif step["do"] == "trail":
@@ -2547,6 +2561,10 @@ def _entry_plan(book, plan: Plan, msg: dict, described: dict) -> dict | None:
         # Over zero: this entry adds to a trade already on.
         "heldBefore": position.qty if position else 0,
     }
+
+
+def _is_buy(action: str) -> bool:
+    return action.startswith(("buy", "moo")) or action in {"pyramid", "test_open"}
 
 
 def _plan_symbol(msg: dict) -> str:

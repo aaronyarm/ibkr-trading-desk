@@ -262,16 +262,19 @@ def _sell_stop(book: Book, order: Order, symbol: str) -> bool:
     )
 
 
-def make_view(book: Book, symbol: str | None = None) -> View:
+def make_view(book: Book, symbol: str | None = None, buying: bool = True, exiting: bool = False) -> View:
     """What an order for `symbol` is planned from. The desk's symbol unless another is named
-    (an armed entry fires for its own symbol without moving the desk)."""
+    (an armed entry fires for its own symbol without moving the desk).
+    Only a buy needs trading capital (`buying`), and a market exit needs no quote either (`exiting`)."""
     own = symbol is None or symbol == book.symbol
     symbol = symbol or book.symbol
     quote = book.quotes.get(symbol)
     if quote is None or quote.last <= 0:
-        raise DeskError("No quote yet")
+        if not exiting:
+            raise DeskError("No quote yet")
+        quote = quote or Quote(0, 0, 0, 0, 0, 0, 0)
     apply_risk(book)
-    if book.r_dollars <= 0:
+    if buying and book.r_dollars <= 0:
         if book.capital_from_cash:
             raise DeskError("Trading capital follows cash, and there is no free cash")
         raise DeskError("Set a trading capital and risk % in Settings")

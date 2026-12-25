@@ -76,6 +76,8 @@ MOVE_WAIT_SECONDS = 1.0
 # shares that a fill sold are not sold again by an exit, whatever the count says.
 FILL_SETTLE_SECONDS = 1.0
 SOLD_SECONDS = 3.0
+# "Too late to cancel" can come before the word about the fill. An exit waits this long for it.
+TOO_LATE_WAIT_SECONDS = 0.5
 MOVE_SECONDS = 3.5
 # With these the order really is over. After any other error the desk asks IB before it believes that.
 GONE_CODES = {104, 135, 136, 161, 202, 10147, 10148}
@@ -389,7 +391,8 @@ class IbBroker:
             self.ready = False
             raise DeskError("That Gateway login is not a paper account. The desk only trades paper.")
 
-    async def sync(self) -> None:
+    async def sync(self, blip: bool = False) -> None:
+        """`blip`: the Gateway lost IB for a moment. Its share count can still miss the last fills."""
         # Checked here too, so a reconnect or a restored link can never come back on a live login.
         self._check_accounts()
         accounts = self.ib.managedAccounts()
@@ -401,9 +404,10 @@ class IbBroker:
             self._drop_pnl_single(symbol)
         self._load_fills()
         self.book.orders = []
-        # Everything filled before now is in the positions above.
-        self._late.clear()
-        self._early.clear()
+        if not blip:
+            # A new link sends a new count, with everything that filled before now.
+            self._late.clear()
+            self._early.clear()
         for trade in self._open_trades():
             self._take_trade(trade)
             self._order_filled[(int(getattr(trade.order, "clientId", 0) or 0), int(trade.order.orderId))] = _filled(trade)
@@ -938,11 +942,15 @@ class IbBroker:
         moving = next((intent for intent in plan.intents if intent.move), None) if plan.cancel == "symbol" else None
         if moving is not None:
             return await self._unless_exit(self._move_and_place(plan, moving), moving.symbol, any(i.side == "BUY" for i in plan.intents))
+        buy = next((intent for intent in plan.intents if intent.side == "BUY"), None)
+        if plan.cancel == "symbol" and buy is not None:
+            await self._unless_exit(self._clear_and_buy(plan, buy.symbol), buy.symbol, True)
+            return ""
         sells = any(intent.side == "SELL" and intent.order_type != "STP" for intent in plan.intents)
         fresh_stops = [i for i in plan.intents if i.side == "SELL" and i.order_type == "STP" and not i.attach and i.qty >= 1]
         if plan.cancel == "none" and fresh_stops and not sells:
             await self._unless_exit(self._leave_room(plan, fresh_stops), fresh_stops[0].symbol, any(i.side == "BUY" for i in plan.intents))
-        waited = False
+        waited, said = False, ""
         if plan.cancel in {"all", "symbol"}:
             symbol = None
             if plan.cancel == "symbol":
@@ -959,6 +967,7 @@ class IbBroker:
         if waited or sells:
             # The streamed long can trail a fill by a moment; ask IB for its count right before checking.
             await self._fresh_positions()
+            said = await self._late_buys(plan)
             try:
                 self._fit_exit(plan)
                 self._check_held(plan)
@@ -984,7 +993,7 @@ class IbBroker:
             self._awaited.update(list(moved))
             asyncio.get_running_loop().create_task(self._watch_moves(moved)).add_done_callback(_log_task_error)
         self._place_all(plan.intents)
-        return ""
+        return said
 
     def _place_all(self, wanted: list[Intent]) -> None:
         parent = 0
@@ -1040,6 +1049,48 @@ class IbBroker:
         said = await self._move_long_stop(moving, buying)
         self._place_all([intent for intent in plan.intents if intent is not moving])
         return said
+
+    async def _clear_and_buy(self, plan: Plan, symbol: str) -> None:
+        """A buy with no shares held first clears the symbol's old orders. When an old buy filled after all, its
+        stop is all that guards those shares: it stays, and the new buy is not sent."""
+        if self._exits:
+            raise DeskError(self._exit_text(symbol, True))
+        if self._long_stops(symbol):
+            await self._fresh_positions()
+        self._not_just_bought(symbol)
+        await self._clear_others(symbol, [], time.monotonic() + MOVE_SECONDS, "", flat=True)
+        self._not_just_bought(symbol)
+        self._place_all(plan.intents)
+
+    def _bought_late(self, symbol: str) -> float:
+        """Shares a buy brought that IB's count does not show yet."""
+        return sum(row[1] for row in self._late.get(symbol, []) if row[1] > 0 and time.monotonic() - row[0] < SOLD_SECONDS)
+
+    def _not_just_bought(self, symbol: str) -> None:
+        if self._held(symbol) > 0 or self._bought_late(symbol):
+            raise DeskError(f"An earlier {symbol} buy just filled, so the new buy was not sent. "
+                            "Check your shares and their stop, then press the key again.")
+
+    async def _late_buys(self, plan: Plan) -> str:
+        """An exit cancels every stop, so it also has to sell what was bought a moment ago. Wait shortly for
+        IB's count to show it. Returns what to tell when it does not."""
+        whole = {intent.symbol for intent in plan.intents if intent.whole}
+
+        def missing() -> list[str]:
+            return [s for s in (list(self._late) if plan.cancel == "all" else whole) if self._bought_late(s)] if whole else []
+
+        if not missing():
+            return ""
+        end = time.monotonic() + FILL_SETTLE_SECONDS
+        while missing() and time.monotonic() < end:
+            await asyncio.sleep(0.02)
+        await self._fresh_positions()
+        names = missing()
+        for symbol in names:
+            self._emit("reject", symbol, 0, stop=True, status=(
+                f"{self._bought_late(symbol):g} shares were just bought, but IBKR's share count does not show them yet. "
+                "They may be left over without a stop. Check IBKR and press Flatten again."))
+        return f"IBKR's count does not show {', '.join(names)} shares just bought. Check that none are left without a stop." if names else ""
 
     async def _leave_room(self, plan: Plan, stops: list[Intent]) -> None:
         """A new stop may only cover shares that no other working sell covers, wherever that one was placed."""
@@ -1184,10 +1235,11 @@ class IbBroker:
         names = ", ".join(f"{o.left:g} shares" + (f" at {o.price:g}" if o.price else "") for o in elsewhere)
         return math.floor(sum(h.qty for h in holdings) - sum(o.left for o in elsewhere)), names
 
-    async def _clear_others(self, symbol: str, keep: list, end: float, not_bought: str) -> bool:
-        """Cancel the symbol's other orders and wait until IB says they are gone. True when there were any."""
+    async def _clear_others(self, symbol: str, keep: list, end: float, not_bought: str, flat: bool = False) -> bool:
+        """Cancel the symbol's other orders and wait until IB says they are gone. True when there were any.
+        `flat`: no shares are held, so a stop that guards nothing goes as well."""
         # A buy that filled since the key was pressed has a live stop of its own by now. It stays too.
-        others = self._other_orders(symbol, [*keep, *self._long_stops(symbol)])
+        others = self._other_orders(symbol, keep if flat else [*keep, *self._long_stops(symbol)])
         numbers = {int(trade.order.orderId): trade for trade in others}
         filled = {id(trade): _filled(trade) for trade in others}
         # IB cancels the stop of a buy together with the buy. Should the buy fill first, its stop must stay.
@@ -1202,17 +1254,21 @@ class IbBroker:
 
         def maybe_filled(trade) -> bool:
             # "Too late to cancel" can be the first word about a fill.
-            last = trade.log[-1] if getattr(trade, "log", None) else None
-            return _filled(trade) > filled[id(trade)] or getattr(last, "errorCode", 0) in TOO_LATE_CODES
+            return _filled(trade) > filled[id(trade)] or _last_code(trade) in TOO_LATE_CODES
 
         done = await gone(first)
         if any(maybe_filled(trade) for trade in others):
             # IB's share count can trail that fill, so no size is worked out from it now.
             text = (f"An order for {symbol} filled while it was being cancelled. The {symbol} stop is in place, but its size was "
                     f"not changed. Check that your stops cover your shares, or press the key again.{not_bought}")
+            if flat:
+                text = (f"An order for {symbol} filled while it was being cancelled, so the new buy was not sent. "
+                        "Check your shares and their stop, then press the key again.")
             self._emit("reject", symbol, int(first[0].order.orderId), status=text, stop=True)
             raise DeskError(text)
         if not done or not await gone(children):
+            if flat:
+                raise DeskError(f"IBKR has not confirmed that the old {symbol} orders are cancelled, so the new buy was not sent.")
             raise DeskError(
                 f"The {symbol} stop is in place, but IBKR has not confirmed that the other {symbol} orders are cancelled. "
                 f"So the size of the stop was not raised.{not_bought}"
@@ -1676,6 +1732,10 @@ class IbBroker:
             )
         if not sells:
             return
+        unsure = [t for t in trades if _filled(t) <= before[id(t)] and _last_code(t) in TOO_LATE_CODES]
+        end = time.monotonic() + TOO_LATE_WAIT_SECONDS
+        while any(_filled(t) <= before[id(t)] for t in unsure) and time.monotonic() < end:
+            await asyncio.sleep(0.02)
         sold = [t for t in trades if t.order.action == "SELL" and _filled(t) > before[id(t)]]
         if sold:
             raise DeskError(
@@ -1806,7 +1866,8 @@ class IbBroker:
             seen.add(row.contract.symbol)
             self._take_position(row)
         for symbol in [symbol for symbol in self.book.positions if symbol not in seen]:
-            del self.book.positions[symbol]
+            gone = self.book.positions.pop(symbol)
+            self._count_moved(symbol, -gone.qty)
 
     def _trim_children(self, parent) -> None:
         """A buy that stopped part-filled leaves its attached exits sized for the whole order.
@@ -2138,7 +2199,11 @@ class IbBroker:
 
     def _filled_now(self, trade, total: float, before: float | None = None) -> None:
         """An order has filled `total` shares by now. IB says each fill twice, as a status and as an execution."""
-        symbol, key = trade.contract.symbol, (int(getattr(trade.order, "clientId", 0) or 0), int(trade.order.orderId))
+        if getattr(trade.contract, "secType", "STK") not in ("", "STK"):
+            return
+        symbol, number = trade.contract.symbol, int(trade.order.orderId)
+        # Orders placed by hand share the number 0. Their permanent number tells them apart.
+        key = (int(getattr(trade.order, "clientId", 0) or 0), number) if number > 0 else (-1, int(getattr(trade.order, "permId", 0) or 0))
         known = self._order_filled.get(key, total if before is None else before)
         self._order_filled[key] = max(known, total)
         if total <= known:
@@ -2542,7 +2607,7 @@ class IbBroker:
 
     async def _restore(self, resubscribe: bool) -> None:
         try:
-            await self.sync()
+            await self.sync(blip=True)
             if resubscribe:
                 self._forget_streams()
                 await self.open_streams()
@@ -2701,6 +2766,12 @@ def _use_up(rows: list[list[float]], qty: float, seconds: float) -> float:
             qty -= part
     rows[:] = [row for row in rows if row[1]]
     return qty
+
+
+def _last_code(trade) -> int:
+    """The error code of the last word about an order, or 0."""
+    entries = getattr(trade, "log", None)
+    return getattr(entries[-1], "errorCode", 0) if entries else 0
 
 
 def _filled(trade) -> float:

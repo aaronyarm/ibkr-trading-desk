@@ -155,10 +155,20 @@ async def socket(ws: WebSocket):
         while (item := await waiting.get()) is not None:
             message, hold = item
             try:
-                if open_:  # a closed page has shown its orders as lost, so none may start now
-                    await ws.send_json(await _handle(message))
+                order, answer = message.get("type") in tuple(ORDER_TYPES), None
+                # A closed page has shown its orders as lost, so none may start now. An exit still goes:
+                # the trader wants out, and a dropped link must not keep the shares.
+                if open_ or order and message.get("action") in ("flatten", "panic"):
+                    answer = await _handle(message)
+                if open_:
+                    try:
+                        await ws.send_json(answer)
+                    except Exception:
+                        open_ = False
+                if not open_ and order and (answer is None or not answer["ok"]):
+                    desk.page_gone(message, answer["message"] if answer else "not sent")
             except Exception:
-                open_ = False
+                log.exception("a message of the page failed")
             finally:
                 hold.__exit__(None, None, None)
 
