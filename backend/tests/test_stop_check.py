@@ -13,7 +13,7 @@ from ib_async import IB, Contract, Order, OrderState
 from app import desk as desk_module
 from app.book import Quote
 from app.desk import Desk
-from app.hotkeys import Intent, Plan
+from app.hotkeys import Intent, Modify, Plan
 from app.ib import client as ib_client
 from app.ib.client import IbBroker
 from app.store import Store
@@ -832,5 +832,94 @@ def test_another_apps_huge_order_number_does_not_break_ours():
         await until(lambda: server.reads >= 3)
         await asyncio.sleep(0.05)
         assert server.ib.client._reqIdSeq < 2_000_000_000
+
+    _run(go())
+
+
+# Found by the second review.
+
+
+@pytest.mark.parametrize("size,want", [(60, 60), (100, 60), (200, 160)], ids=["already cut", "not cut yet", "covers older shares too"])
+def test_the_end_of_a_buy_never_cuts_its_stop_below_what_it_bought(size, want):
+    """After a restart the desk does not know that the stop was cut before."""
+    async def go():
+        server = Server({"RKLB": size - 100 + 60 if size > 60 else 60},
+                        [order(20, "BUY", 100, "LMT", filled=60), order(21, "SELL", size, parent=20)])
+        desk, broker = await restart(server)
+        desk._stop_task.cancel()
+        server.ib.wrapper.orderStatus(20, "Cancelled", 60, 40, 0, 9120, 0, 0, 1, "")
+        await asyncio.sleep(0.05)
+        assert server.size(21) == want
+
+    _run(go())
+
+
+@pytest.mark.parametrize("answer", ["silent", "reject"])
+def test_a_stop_that_could_not_be_cut_after_a_buy_is_told(answer, monkeypatch):
+    monkeypatch.setattr(ib_client, "LIVE_LOOK_SECONDS", 0.02)
+
+    async def go():
+        server = Server({"RKLB": 60}, [order(20, "BUY", 100, "LMT", filled=60), order(21, "SELL", 100, parent=20)])
+        desk, broker = await restart(server)
+        desk._stop_task.cancel()
+        await asyncio.sleep(0.03)
+        server.on_place = answer
+        del server.orders[(1, 20)]
+        server.ib.wrapper.orderStatus(20, "Cancelled", 60, 40, 0, 9120, 0, 0, 1, "")
+        assert await until(lambda: "#21" in phone(desk) and "100" in phone(desk) and "60" in phone(desk)), phone(desk)
+
+    _run(go())
+
+
+def test_a_refused_change_is_not_a_confirmed_cancel():
+    """Drag the stop, then Flatten. IB refuses the drag first and still works the stop until it takes the cancel."""
+    async def go():
+        server = Server({"RKLB": 100}, [order(11, "SELL", 100)])
+        desk, broker = await restart(server)
+        desk._stop_task.cancel()
+        await asyncio.sleep(0.03)
+        server.on_place = "silent"
+        await broker.send(Plan(modifies=[Modify("11", stop_price=17.5)]))
+        out = asyncio.ensure_future(broker.send(Plan(cancel="symbol", intents=[Intent("RKLB", "SELL", 100, "MKT")])))
+        await asyncio.sleep(0.02)
+        assert server.cancelled == [11]
+        server.ib.wrapper.error(11, 201, "Order rejected", "")
+        await asyncio.sleep(0.05)
+        assert len(server.sent) == 1, "nothing is sold while the old stop may still fill"
+        server.ib.wrapper.orderStatus(11, "Cancelled", 0, 100, 0, 9111, 0, 0, 1, "")
+        await out
+        assert len(server.sent) == 2
+
+    _run(go())
+
+
+def test_an_order_placed_by_hand_under_the_desks_client_id_is_not_the_desks():
+    async def go():
+        server = Server({"RKLB": 100}, [order(11, "SELL", 60), order(-5, "SELL", 40)])
+        _, broker = await restart(server)
+        await broker.read_account()
+        assert [int(trade.order.orderId) for trade in broker._open_trades()] == [11]
+
+    _run(go())
+
+
+@pytest.mark.parametrize("gone", [False, True])
+def test_a_list_that_misses_a_holding_is_asked_again(gone):
+    async def go():
+        server = Server({"RKLB": 100}, [])
+        desk, broker = await restart(server)
+        desk._stop_task.cancel()
+        await asyncio.sleep(0.03)
+        asked = []
+
+        def short():
+            asked.append(1)
+            if len(asked) > 1 and not gone:
+                server.row("RKLB", 100)
+            server.ib.wrapper.positionEnd()
+
+        server.ib.client.reqPositions = lambda: server._soon(short)
+        await broker._fresh_positions()
+        assert len(asked) == 2 and ("RKLB" in broker.book.positions) is not gone
 
     _run(go())

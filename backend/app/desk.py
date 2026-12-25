@@ -656,6 +656,7 @@ class Desk:
         broker.on_drop = lambda: self._remember_book(broker)
         broker.on_resync = lambda: self._check_after_resync(broker)
         broker.on_moved = lambda symbol: self.move_notices.pop(symbol, None)
+        broker.on_unsure = lambda: self.start_stop_check(broker)
         broker.on_panes = self._on_panes
         broker.timings = self.chart_timing
         try:
@@ -1523,7 +1524,7 @@ class Desk:
             message = f"Realized {data.get('value')}"
         else:
             message = str(data.get("status", ""))
-        self.audit.log(kind, self.mode, symbol, ref, message, **data)
+        self.audit.log("reconcile" if kind == "stop" else kind, self.mode, symbol, ref, message, **data)
         if kind in {"fill", "trail"}:
             self._forget_marks(symbol)
 

@@ -73,6 +73,8 @@ class Order:
     ref: str = ""
     label: str = ""
     parent: str = ""
+    # Shares already sold or bought. `qty` stays the full size.
+    filled: int = 0
 
 
 @dataclass
@@ -1007,7 +1009,7 @@ def stop_cover(book: Book, symbol: str) -> list[tuple[float, int]]:
     left = max(0, position.qty) if position else 0
     cover = []
     for order in sorted(sell_stops(book, symbol), key=lambda item: -(item.stop_price or 0)):
-        shares = min(order.qty, left)
+        shares = min(order.qty - order.filled, left)
         if shares > 0:
             cover.append((order.stop_price, shares))
             left -= shares
