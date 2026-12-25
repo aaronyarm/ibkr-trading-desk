@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import random
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 
 from app.bars import NY as NY_TZ, Bar, DailyStats, base_price, daily_stats, generate_bars
@@ -536,11 +536,16 @@ class FakeBroker:
             ]
         elif plan.cancel == "symbol":
             symbol = plan.intents[0].symbol if plan.intents else self.book.symbol
+            moving = next((intent for intent in plan.intents if intent.move), None)
+            kept = sell_stops(self.book, symbol) if moving else []
             self.book.orders = [
                 order
                 for order in self.book.orders
-                if not (order.symbol == symbol and order.status in WORKING)
+                if order in kept or not (order.symbol == symbol and order.status in WORKING)
             ]
+            if kept:
+                self._move_stops(kept, moving)
+                plan = replace(plan, intents=[intent for intent in plan.intents if intent is not moving])
         for change in plan.modifies:
             self._modify(change)
         parent = ""
@@ -551,6 +556,17 @@ class FakeBroker:
             if not intent.attach:
                 # A child waits only while its entry rests. A filled entry leaves it live at once.
                 parent = placed.id if placed.status in WORKING else ""
+        self._drop_empty_stops()
+
+    def _move_stops(self, stops: list[Order], moving: Intent) -> None:
+        """Every stop to the new price, together covering the whole long. The numbers stay."""
+        left = moving.qty
+        for index, order in enumerate(stops):
+            if order.order_type == "STP LMT" and order.limit_price is not None:
+                order.limit_price = round_px(order.limit_price + moving.stop_price - order.stop_price)
+            order.stop_price = moving.stop_price
+            order.qty = left if index == len(stops) - 1 else min(order.qty, left)
+            left -= order.qty
         self._drop_empty_stops()
 
     def modify_price(self, order_id: str, price: float) -> None:
@@ -1190,10 +1206,18 @@ def describe_plan(book: Book, plan: Plan) -> dict:
     """What a plan would do, in words and in risk. Read only."""
     lines: list[str] = []
     symbol = plan.intents[0].symbol if plan.intents else book.symbol
+    hours = " · triggers in extended hours too" if book.stop_ext else " · triggers in regular hours only"
+    moving = next((intent for intent in plan.intents if intent.move), None) if plan.cancel == "symbol" else None
+    moved = sell_stops(book, symbol) if moving else []
     if plan.cancel == "all":
         lines.append("Cancel every working order")
-    elif plan.cancel == "symbol":
+    elif plan.cancel == "symbol" and not moved:
         lines.append(f"Cancel working {symbol} orders")
+    elif plan.cancel == "symbol":
+        names = " and ".join(f"#{order.id}" for order in moved)
+        lines.append(f"Move {symbol} stop {names} to {moving.stop_price}, for {moving.qty} sh in all, {moved[0].tif}{hours}")
+        if any(order.symbol == symbol and order.status in WORKING and order not in moved for order in book.orders):
+            lines.append(f"Cancel the other working {symbol} orders")
     elif plan.cancel == "entries":
         lines.append("Cancel every working order except the sell stops")
     for change in plan.modifies:
@@ -1207,6 +1231,8 @@ def describe_plan(book: Book, plan: Plan) -> dict:
             lines.append(f"Move {change.order_id} limit to {change.limit_price}")
     intents = [intent for intent in plan.intents if intent.qty >= 1]
     for intent in intents:
+        if moved and intent is moving:
+            continue
         price = ""
         if intent.order_type == "STP LMT":
             price = f" trigger {intent.stop_price} limit {intent.limit_price}"
@@ -1216,7 +1242,7 @@ def describe_plan(book: Book, plan: Plan) -> dict:
             price = f" @ {intent.limit_price}"
         when = ""
         if intent.side == "SELL" and intent.order_type in STOP_TYPES:
-            when = " · triggers in extended hours too" if book.stop_ext else " · triggers in regular hours only"
+            when = hours
         lines.append(f"{intent.side} {intent.qty} {intent.symbol} {intent.order_type}{price} {intent.tif}{when}")
 
     net = _account(book)["netLiq"] or 1

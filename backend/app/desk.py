@@ -158,6 +158,8 @@ class Desk:
         self.reconcile: dict | None = None
         # Stops that sell more than is held, found after a reconnect: {symbol: text}, until Got it or fixed.
         self.stop_notices: dict[str, str] = {}
+        # Stops IB did not move, until the next move works or the trader clears them.
+        self.move_notices: dict[str, str] = {}
         self._stop_task: asyncio.Task | None = None
         # What went to Telegram about each symbol, and when. Outlives a short drop, so it is not said twice.
         self._stop_said: dict[str, dict[str, float]] = {}
@@ -260,6 +262,7 @@ class Desk:
         started = time.perf_counter()
         received_at = time.time() * 1000
         outbound: Plan | tuple | None = None
+        said = ""
         ib = None
         entry_plan: dict | None = None
         await self._ensure_opening_range(msg)
@@ -320,7 +323,7 @@ class Desk:
                     if isinstance(outbound, tuple):
                         ib.send_cancel(outbound[1])
                     else:
-                        await ib.send(outbound)
+                        said = await ib.send(outbound) or ""
                 except DeskError:
                     raise
                 except Exception as exc:
@@ -343,7 +346,7 @@ class Desk:
         log.info("order %s %dus", msg.get("action") or msg.get("type"), elapsed)
         # The ack goes out now; the book follows on the next push.
         self._on_ib()
-        return {"ok": True, "message": "Sent", "latencyUs": elapsed}
+        return {"ok": True, "message": f"Sent. {said}" if said else "Sent", "latencyUs": elapsed}
 
     def _log_plan(self, plan: Plan, data: dict) -> None:
         """Keep an entry's plan for the trade journal. The order is already out, so a failure here is only logged."""
@@ -465,6 +468,7 @@ class Desk:
         if kind == "reconcileAck":
             self.reconcile = None
             self.stop_notices.clear()
+            self.move_notices.clear()
             await self.push_book()
             return
         raise DeskError("Unknown message")
@@ -615,7 +619,11 @@ class Desk:
                     broker.apply(plan, f"trail-{symbol}-{int(time.time())}")
             ib = self.ib if self.mode in BROKER_MODES else None
             for plan in moves:
-                await ib.send(plan)
+                try:
+                    await ib.send(plan)
+                except DeskError as exc:
+                    # One stop that cannot move must not hold up the others.
+                    log.warning("trail not sent: %s", exc.message)
         if changed:
             await self.push_book()
 
@@ -634,6 +642,7 @@ class Desk:
         broker.events = self._broker_event
         broker.on_drop = lambda: self._remember_book(broker)
         broker.on_resync = lambda: self._check_after_resync(broker)
+        broker.on_moved = lambda symbol: self.move_notices.pop(symbol, None)
         broker.on_panes = self._on_panes
         broker.timings = self.chart_timing
         try:
@@ -1134,10 +1143,10 @@ class Desk:
 
     def _reconcile_view(self) -> dict | None:
         """The reconnect report, with stops that are too large on top."""
-        if not self.stop_notices or self.mode == "demo":
+        if not (self.stop_notices or self.move_notices) or self.mode == "demo":
             return self.reconcile
         base = self.reconcile or {"time": time.time(), "when": "", "account": "", "items": []}
-        notices = [{"kind": "stop-size", "symbol": symbol, "ref": "", "text": text} for symbol, text in self.stop_notices.items()]
+        notices = [{"kind": "stop-size", "symbol": symbol, "ref": "", "text": text} for symbol, text in [*self.move_notices.items(), *self.stop_notices.items()]]
         return {**base, "items": notices + base["items"]}
 
     # Stops larger than the position
@@ -1479,7 +1488,11 @@ class Desk:
                 )
         if kind == "reject":
             message = str(data.get("status", ""))
-            if self.mode in BROKER_MODES:
+            if self.mode in BROKER_MODES and data.pop("stop", False):
+                self.move_notices[symbol] = f"{symbol}: {message}"
+                # A trail tries again every few seconds.
+                self.alerts.notify(f"{symbol}: {message}", key=f"unmoved {message}", cooldown=900, category="protection")
+            elif self.mode in BROKER_MODES:
                 self.alerts.notify(f"Order rejected · {symbol} · {message}", category="rejects")
         elif kind in {"disconnect", "connect"}:
             message = str(data.get("status", ""))

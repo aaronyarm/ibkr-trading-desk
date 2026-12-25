@@ -145,6 +145,7 @@ SQLite in WAL mode with `synchronous=normal`, at `backend/data/desk.sqlite`.
 | `test_drag_stop.py`, `test_stop_session.py` | Stop drags, stop trigger hours |
 | `test_price_alerts.py`, `test_macros.py` | Alerts and custom buttons |
 | `test_armed.py` | Armed opening-range entries: arming, sending, skips, cancels, restarts |
+| `test_move_stop.py` | Stops move in place: refusals, late answers, part fills, drops, several stops, stops from other apps |
 | `test_stop_check.py` | After every reconnect: stops larger than the position, with rejections, late answers, drops and other apps' orders |
 | `test_calendar.py`, `test_context.py`, `test_news.py`, `test_ops.py` | Calendar, daily context, news, server ops |
 

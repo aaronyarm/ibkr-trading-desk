@@ -16,6 +16,18 @@ Sections: **Added** (new features), **Changed** (behaviour changes), **Fixed** (
 
 ---
 
+## 2026-12-25 — Stops move in place
+
+### Safety
+
+- **A stop key changes the stop that is there instead of cancelling it and placing a new one.** The shares were without a stop from the cancel until the new one was in. Now the order keeps its number and the old stop works until IB takes the new price. The same goes for a buy that moves the stop of the shares you already hold.
+- **If IB refuses, the old stop stays and you are told**, on the page and on Telegram. A buy after it is not sent. This also covers dragged and trailing stops.
+- **Several stops on one symbol all move**, and together cover exactly the shares held. A stop placed outside the desk is counted but never changed, so the desk no longer adds a second stop on the same shares.
+
+495 tests.
+
+---
+
 ## 2026-12-25 — Stops larger than the position
 
 ### Safety
