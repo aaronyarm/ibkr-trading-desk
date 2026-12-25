@@ -62,8 +62,12 @@ export type Position = {
   unrealizedPnl?: number;
   stop: number | null;
   stopOrderId: string | null;
+  // Shares no working stop covers. The risk figures leave them out.
+  uncovered?: number;
   // Stop distance from the average cost, in %. Negative = stop over cost.
   stopPct?: number | null;
+  // Loss against the average cost if the stop fills, in the holding's currency. Negative = profit locked in.
+  openRisk?: number | null;
   riskDollars: number | null;
   riskPct: number | null;
   openR: number;

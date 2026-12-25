@@ -6,11 +6,79 @@ Sections: **Added** (new features), **Changed** (behaviour changes), **Fixed** (
 
 ---
 
-## 2026-12-16 — Stale chart loads are cancelled
+## 2026-12-25 — Stale chart loads are cancelled
 
 ### Changed
 
-- **A chart load you have moved past is cancelled**, at IB too. Before, switching symbols or timeframes while a chart was still loading left the old request running until IB answered, then threw it away. Fast clicking through a list queued those requests behind IB's history pacing and slowed the chart you actually wanted. Now a newer load for the same pane cancels the older one: the IB request (`cancelHistoricalData`), its live-update stream, and the task. Other panes are not touched. `/api/chart-timing` counts these as `cancelledLoads`.
+- **A chart load you have moved past is cancelled**, at IB too. Before, switching symbols or timeframes while a chart was still loading left the old request running until IB answered, then threw it away. Fast clicking through a list queued those requests behind IB's history pacing and slowed the chart you actually wanted. Now a newer load for the same pane cancels the older one: the IB request (`cancelHistoricalData`), its live-update stream, and the task. IB refuses a cancel in the first moments of a request, so a refused one is repeated until IB confirms it. Other panes are not touched. `/api/chart-timing` counts these as `cancelledLoads`.
+
+383 tests.
+
+---
+
+## 2026-12-25 — Entry plans for the trade journal
+
+### Added
+
+- **Every buy sent on paper or live records its plan**: action, shares, planned entry, stop, dollar risk, 1R and shares already held. IB's reports carry only the fills. `GET /api/plans` returns each plan with its fills and IB's execution ids, for the trade journal to read.
+
+377 tests.
+
+---
+
+## 2026-12-25 — Chart timings survive a restart
+
+### Changed
+
+- **Chart load times are stored in the desk database** (newest 5,000) and read back at start. A deploy used to wipe them, so a sample needed one unbroken session. Now they add up during normal use. `GET /api/chart-timing?since=2026-12-28` counts only newer loads, to compare before and after a change.
+
+373 tests.
+
+---
+
+## 2026-12-25 — Deploys leave the running packages alone
+
+### Ops
+
+- **One Python environment per `requirements.txt`.** A deploy with new requirements installed them into the running desk's environment before the tests, so a failed deploy left new packages behind and a rollback kept them. Each set now gets its own environment in `/opt/desk/venvs`, `backend/.venv` links to the one in use, and the rollback copy carries the link.
+- **The deploy itself is tested** on every push (`tools/test_deploy.sh`): new packages, a failing suite, a failed install and a rollback, on a scratch tree.
+
+---
+
+## 2026-12-25 — Order-safety gaps
+
+### Safety
+
+- **A stop that covers only part of a position no longer counts as full protection.** Holding 100 shares with a stop for 20 showed as protected and sent no alert. The watchdog now alerts on the uncovered shares, the Positions table, the Trade panel and the position check show them, and breakeven needs every share stopped at or over cost. Risk and open risk add up each stop for its own shares.
+- **The kill switch cancels working buys.** It refused new buys but left resting ones working, so they could still fill. Sell orders stay.
+- **Moving a buy passes the entry checks.** Dragging a buy limit up, or moving a buy stop, skipped the kill switch, size caps, quote checks, live confirm and live cap. On live it now shows the confirm card. Dragging a buy limit down is always free.
+
+### Fixed
+
+- **The no-stop alert works again after a reconnect.** A position that got its stop while the Gateway was down was remembered as already reported, so losing that stop later sent nothing.
+- **The confirm card shows wherever a buy can be dragged.** The phone switches to the Trade tab for it, and pop-out charts show it over the chart.
+
+370 tests.
+
+---
+
+## 2026-12-24 — Open risk column
+
+### Added
+
+- **Open risk on positions.** The Positions table shows the money each trade still loses against its average cost if the stop fills: 10 shares at $100 with the stop raised from $90 to $97 goes from $100 to $30. Once the stop is over cost it shows the locked-in profit with a `+` in green. The total adds only trades still at risk. The Risk column is unchanged: it measures from the last price, so it includes open profit.
+
+### Changed
+
+- **Book tables scroll sideways on desktop.** When the Positions, Orders or Fills columns do not fit the panel, the table scrolls horizontally instead of cutting off the right-hand columns. The symbol column stays pinned on the left, as on phone.
+
+---
+
+## 2026-12-16 — Page perf check
+
+### Added
+
+- **`?perf=1` page check.** Open the desk with `?perf=1` and it measures itself for 30 s after a 5 s settle. It records how busy the page keeps the main thread (a MessageChannel ping loop) and how smooth its frames are (requestAnimationFrame), so it works on an iPhone with no console. The result shows in a box at the bottom left (tap to close) and goes to the desk: `GET /api/page-perf` lists this session's runs, newest first, and each one is logged. A run is thrown away if the page was hidden, or if frames stopped (window covered). Without the flag nothing changes.
 
 ---
 

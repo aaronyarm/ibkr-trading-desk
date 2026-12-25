@@ -22,6 +22,7 @@ KINDS = {
     "request",
     "refused",
     "sent",
+    "plan",
     "status",
     "fill",
     "reject",
@@ -165,6 +166,39 @@ class Audit:
             stamp = datetime.fromtimestamp(row[1], NY).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
             writer.writerow([row[0], stamp, *row[3:]])
         return out.getvalue()
+
+    def plans(self, since: str = "", mode: str = "") -> list[dict]:
+        """Every entry's plan from `since` (a New York day) on, oldest first, each with its own fills.
+
+        A fill belongs to the last plan before it with its mode and order id, since IB can start its
+        order ids over. A fill IB sends twice counts once.
+        """
+        self.flush()
+        rows = self.conn.execute(
+            "select id, ts, day, mode, kind, symbol, ref, message, data from audit "
+            "where day >= ? and kind in ('plan', 'fill') order by id",
+            (since,),
+        )
+        out: list[dict] = []
+        latest: dict[tuple[str, str], dict] = {}
+        seen: set[str] = set()
+        for entry in map(_row, rows):
+            if mode and entry["mode"] != mode:
+                continue
+            key, data = (entry["mode"], entry["ref"]), entry["data"]
+            at = datetime.fromtimestamp(entry["ts"], NY).isoformat(timespec="seconds")
+            if entry["kind"] == "plan":
+                latest[key] = {"id": entry["id"], "at": at, "mode": entry["mode"], "symbol": entry["symbol"],
+                               "orderId": entry["ref"], **data, "fills": []}
+                out.append(latest[key])
+                continue
+            exec_id = str(data.get("exec_id") or "")
+            plan = latest.get(key)
+            if plan is None or plan["symbol"] != entry["symbol"] or data.get("side") != "BUY" or (exec_id and exec_id in seen):
+                continue
+            seen.add(exec_id)
+            plan["fills"].append({"execId": exec_id, "at": at, "qty": data.get("qty"), "price": data.get("price")})
+        return out
 
     def _run_writer(self) -> None:
         conn = sqlite3.connect(self._path, timeout=5)

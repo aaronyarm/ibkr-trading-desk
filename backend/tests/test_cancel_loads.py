@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 from ib_async import IB, Stock
 
+from app.ib import client as ib_client
 from tests.test_chart_load import _broker
 from tests.test_review_fixes import _Event
 
@@ -133,6 +134,45 @@ def test_other_panes_are_left_alone():
         for gate in gates.values():
             gate.set()
         await asyncio.wait(list(broker._pane_tasks.values()))
+
+    _run(go())
+
+
+def test_a_refused_cancel_is_repeated_until_ib_confirms(monkeypatch):
+    """IB answers 366 to a cancel that comes too early, then sends the chart and leaves its stream open."""
+    monkeypatch.setattr(ib_client, "CANCEL_RETRY_SECONDS", (0.0, 0.0, 0.0))
+
+    async def go():
+        broker = _broker()
+        client, _, _, _ = _wire(broker)
+        pane = broker.book.panes[0]
+        broker.start_pane(pane.id, pane.bar_size, pane.range_key)
+        await _settle()
+        broker.book.symbol = "NVDL"
+        broker.start_pane(pane.id, pane.bar_size, pane.range_key)
+        for _ in range(2):
+            broker._on_error(500, 366, "No historical data query found")
+            await asyncio.sleep(0.01)
+        assert client.cancelled == [500, 500, 500]
+        broker._on_error(500, 162, "API historical data query cancelled")
+        await asyncio.sleep(0.01)
+        assert client.cancelled == [500, 500, 500] and not broker._cancelling
+
+        # IB may never confirm: the repeats end.
+        broker._cancelling[600] = 0
+        for _ in range(10):
+            broker._on_error(600, 366, "No historical data query found")
+            await asyncio.sleep(0.01)
+        assert client.cancelled.count(600) == 3 and not broker._cancelling
+
+        # A new link starts its ids over; a repeat still waiting must not cancel a new request.
+        broker._cancelling[700] = 0
+        broker._on_error(700, 366, "No historical data query found")
+        broker._cancelling.clear()
+        await asyncio.sleep(0.01)
+        assert 700 not in client.cancelled
+        for task in broker._pane_tasks.values():
+            task.cancel()
 
     _run(go())
 

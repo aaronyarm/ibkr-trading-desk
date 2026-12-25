@@ -5,13 +5,14 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import os
 import re
 import time
-from collections import OrderedDict
+from collections import OrderedDict, deque
 
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timezone
 
 from app.bars import NY, RANGE_DAYS, STEP_SECONDS
 from app.book import (
@@ -27,11 +28,13 @@ from app.book import (
     load_settings,
     setting_key,
     make_view,
+    plan_modify,
     plan_moves,
     sell_stops,
+    uncovered,
 )
 from app.alerts import CATEGORIES, Alerts
-from app.chart_timing import ChartTimings
+from app.chart_timing import KEEP as TIMINGS_KEEP, ChartTimings
 from app.audit import Audit, ny_day
 from app.health import STALE_SECONDS as HEALTH_STALE_SECONDS, assess, before_open, entry_check, extended_hours, in_regular_session, minutes_into_session
 from app.errors import DeskError, GatewayUnreachable
@@ -60,6 +63,9 @@ DROP_REMIND = 3 * 3600
 # Reconnects in a row that time out with the port open: the Gateway is logged out, not restarting.
 LOGGED_OUT_TIMEOUTS = 2
 UNPROTECTED_GRACE = 30
+# Working buys the kill switch cancels: ask IB again this often (seconds), this many times, then tell the trader.
+PULL_RETRY = 10
+PULL_TRIES = 3
 FEED_GRACE = 30
 ORH_ACTIONS = {"buy_orh_1", "buy_orh_5", "buy_orh_1_50", "buy_orh_5_50"}
 # Actions on every symbol at once: an order for one of these is never held back by the symbol on screen.
@@ -118,9 +124,10 @@ class Desk:
         self._premarket_key: tuple[str, str] | None = None
         self._drop_alerted = False
         self._drop_task: asyncio.Task | None = None
-        # Symbol -> when it was first seen held with no stop; feed problem -> when it started.
+        # Symbol -> when it was first seen held with shares no stop covers, and how many of them the
+        # trader was told about; feed problem -> when it started.
         self._unprotected_since: dict[str, float] = {}
-        self._unprotected_alerted: set[str] = set()
+        self._unprotected_alerted: dict[str, int] = {}
         self._short_alerted: set[str] = set()
         self._feed_bad_since: float | None = None
         self._feed_alerted = False
@@ -128,6 +135,8 @@ class Desk:
         self._locked_day = ""
         # Kill switch latch per mode: {mode: (New York day, reason)}, read once from the store.
         self._locks: dict[str, tuple[str, str]] = {}
+        # Buys the kill switch asked to cancel: (mode, order id) -> (times asked, when last).
+        self._pulled: dict[tuple[str, str], tuple[int, float]] = {}
         # Reconnect check: what the desk last saw, and what changed while it was away.
         self._last_snapshot: dict | None = None
         self._saved_snapshot = ""
@@ -152,7 +161,9 @@ class Desk:
         # Alert actions waiting for the trader's OK: alert id -> {symbol, action, text, expires}.
         self.pending_actions: dict[int, dict] = {}
         self.ib = None
-        self.chart_timing = ChartTimings()
+        self.chart_timing = ChartTimings(saved=self.store.chart_timings(TIMINGS_KEEP))
+        # ?perf=1 page checks (busy share, frame times), newest last. Memory only.
+        self.page_perf: deque = deque(maxlen=50)
         self.mode = "demo"
         self.message = ""
         # True while Connect waits for Gateway to start and log in.
@@ -230,6 +241,7 @@ class Desk:
         received_at = time.time() * 1000
         outbound: Plan | tuple | None = None
         ib = None
+        entry_plan: dict | None = None
         await self._ensure_opening_range(msg)
         async with self.lock:
             if self._remember(str(msg.get("id", ""))):
@@ -249,8 +261,10 @@ class Desk:
             elif kind == "modify":
                 order_id = _required(msg, "orderId")
                 price = round_px(_number(msg.get("price"), "Type a price"))
+                moves = plan_moves(broker.book, order_id, price)
+                self._enforce_move(broker.book, order_id, price, msg)
                 if paper:
-                    outbound = Plan(modifies=plan_moves(broker.book, order_id, price))
+                    outbound = Plan(modifies=moves)
                 else:
                     broker.modify_price(order_id, price)
             else:
@@ -267,7 +281,10 @@ class Desk:
                 self._enforce_health(plan)
                 self._enforce_live(broker.book, plan, msg)
                 buy_key = self._enforce_repeat(plan)
-                lines = describe_plan(broker.book, plan)["lines"]
+                described = describe_plan(broker.book, plan)
+                lines = described["lines"]
+                # Worked out before the send: a fill changes the position it is judged against.
+                entry_plan = _entry_plan(broker.book, plan, msg, described)
                 if paper:
                     outbound = plan
                 else:
@@ -296,6 +313,8 @@ class Desk:
                     "sent", self.mode, sent_symbol, str(msg.get("id", "")), "; ".join(sent),
                     lines=sent, latency_us=elapsed, **_timing(msg, received_at),
                 )
+                if entry_plan is not None:
+                    self._log_plan(outbound, entry_plan)
                 self._forget_marks(sent_symbol)
             else:
                 elapsed = int((time.perf_counter() - started) * 1_000_000)
@@ -306,6 +325,17 @@ class Desk:
         self._on_ib()
         return {"ok": True, "message": "Sent", "latencyUs": elapsed}
 
+    def _log_plan(self, plan: Plan, data: dict) -> None:
+        """Keep an entry's plan for the trade journal. The order is already out, so a failure here is only logged."""
+        try:
+            buy = next(intent for intent in plan.intents if intent.side == "BUY" and intent.qty >= 1)
+            stop = "no stop" if data["stop"] is None else f"stop {data['stop']:g}, risk ${data['risk'] or 0:,.2f}"
+            self.audit.log(
+                "plan", self.mode, buy.symbol, buy.order_id, f"Plan {data['action']}: {buy.qty} {buy.symbol}, {stop}", **data
+            )
+        except Exception:
+            log.exception("entry plan not logged")
+
     async def preview(self, msg: dict) -> dict:
         """Plan an order without sending it. No id is used up and nothing changes."""
         reply = {"type": "preview", "key": msg.get("key", ""), "action": msg.get("action", "")}
@@ -314,6 +344,8 @@ class Desk:
             await self._ensure_opening_range(order)
             async with self.lock:
                 book = self._active().book
+                if order["type"] == "modify":
+                    return {**reply, "ok": True, "message": "", **self._preview_move(book, order)}
                 _check_symbol(book, order)
                 plan = self._plan(book, order)
                 fit_sells(book, plan)
@@ -340,6 +372,9 @@ class Desk:
             return
         if kind == "chartTiming":
             self._chart_timing(msg)
+            return
+        if kind == "pagePerf":
+            self._page_perf(msg)
             return
         if kind == "pane":
             self.chart_timing.received()
@@ -766,6 +801,12 @@ class Desk:
             self.ib.close()
             self.ib = None
         self.audit.close()
+        rows = self.chart_timing.take_unsaved()
+        if rows:
+            try:
+                self.store.add_chart_timings(rows, TIMINGS_KEEP)
+            except Exception:
+                log.exception("chart timing save failed")
 
     async def run_ticks(self) -> None:
         # DESK_DEMO_TICK speeds the demo book up to live-like rates for page benchmarks.
@@ -787,6 +828,7 @@ class Desk:
 
     async def push_book(self) -> None:
         async with self.lock:
+            self._pull_buys()
             message = self._book_message()
         await self._send(message)
 
@@ -888,6 +930,57 @@ class Desk:
     def _save_lock(self, mode: str, day: str, reason: str) -> None:
         self._locks[mode] = (day, reason)
         self.store.set_setting(f"{LOCK_DAY_KEY}.{mode}", json.dumps({"day": day, "reason": reason}))
+
+    def _pull_buys(self) -> bool:
+        """Kill switch: cancel every buy still working once entries are locked. Sell orders stay.
+
+        Runs under the order lock, on every book push and every watch pass, so a buy that was on its
+        way out when the switch tripped goes too. True when it asked for at least one cancel.
+        """
+        if self.mode in BROKER_MODES:
+            if self.ib is None or not self.ib.ready:
+                return False
+        elif self.mode != "demo":
+            return False
+        broker = self._active()
+        book = broker.book
+        buys = [
+            order for order in book.orders
+            if order.side == "BUY" and order.status in WORKING and order.status != "PendingCancel"
+            # A buy on a short closes it: that is an exit.
+            and not (order.symbol in book.positions and book.positions[order.symbol].qty < 0)
+        ]
+        if not buys or not self.guard()["locked"]:
+            return False
+        now = time.monotonic()
+        asked = []
+        for order in buys:
+            key = (self.mode, order.id)
+            tries, last = self._pulled.get(key, (0, 0.0))
+            if tries > PULL_TRIES or (tries and now - last < PULL_RETRY):
+                continue
+            self._pulled[key] = (tries + 1, now)
+            text = f"BUY {order.qty} {order.symbol}"
+            if tries == PULL_TRIES:
+                self.audit.log("lock", self.mode, order.symbol, order.id, f"{text} is still working after {PULL_TRIES} cancels")
+                self.alerts.notify(
+                    f"Kill switch: {text} is STILL WORKING after {PULL_TRIES} cancels. Cancel it by hand.", category="killswitch"
+                )
+                continue
+            try:
+                if self.mode in BROKER_MODES:
+                    self.ib.send_cancel(order.id)
+                else:
+                    broker.cancel_id(order.id)
+            except Exception as exc:
+                log.warning("kill switch could not cancel %s: %s", order.id, exc)
+                continue
+            self.audit.log("lock", self.mode, order.symbol, order.id, f"Cancelling {text}: entries are locked")
+            asked.append((tries, text))
+        first = [text for tries, text in asked if tries == 0]
+        if first and self.mode in BROKER_MODES:
+            self.alerts.notify(f"Kill switch: cancelling working buys: {', '.join(first)}.", category="killswitch")
+        return bool(asked)
 
     def change_drawing(self, msg: dict) -> None:
         op = msg.get("op")
@@ -1032,6 +1125,22 @@ class Desk:
             except Exception:
                 log.exception("snapshot save failed")
 
+    async def run_chart_timings(self) -> None:
+        while True:
+            await asyncio.sleep(5)
+            await self.save_chart_timings()
+
+    async def save_chart_timings(self) -> None:
+        """Store new chart load times in a worker thread. A failed save is tried again on the next pass."""
+        rows = self.chart_timing.take_unsaved()
+        if not rows:
+            return
+        try:
+            await asyncio.to_thread(self.store.add_chart_timings, rows, TIMINGS_KEEP)
+        except Exception:
+            self.chart_timing.put_back(rows)
+            log.exception("chart timing save failed")
+
     def _enforce_live(self, book, plan: Plan, msg: dict) -> None:
         """Real money: every buy needs the trader's confirm and stays under the live size cap.
 
@@ -1056,6 +1165,34 @@ class Desk:
                 raise DeskError(f"{intent.qty} shares is over the live cap of {book.max_shares}")
             if dollars > book.max_notional:
                 raise DeskError(f"${dollars:,.0f} is over the live cap of ${book.max_notional:,.0f} per order")
+
+    def _enforce_move(self, book, order_id: str, price: float, msg: dict) -> None:
+        """A moved buy passes the checks a new one does. Moving a sell, or a buy limit down, is always free.
+
+        A buy stop is checked both ways: moving its trigger down brings the entry closer.
+        """
+        order = next(item for item in book.orders if item.id == order_id)
+        if order.side != "BUY" or (order.order_type == "LMT" and order.limit_price is not None and price <= order.limit_price):
+            return
+        plan = _moved_buy(book, order, price)
+        self._enforce_guard(plan)
+        buy = plan.intents[0]
+        dollars = buy.qty * float(buy.limit_price or buy.stop_price or price)
+        if buy.qty > book.max_shares or dollars > book.max_notional:
+            raise DeskError(f"Order is over the size cap ({book.max_shares:,} shares or ${book.max_notional:,.0f})")
+        self._enforce_health(plan)
+        self._enforce_live(book, plan, msg)
+
+    def _preview_move(self, book, msg: dict) -> dict:
+        """What a drag would do: the move, and for a buy its size and its risk to the attached stop."""
+        order_id = _required(msg, "orderId")
+        price = round_px(_number(msg.get("price"), "Type a price"))
+        moves = plan_moves(book, order_id, price)
+        # The confirm is what the preview is for, so it is not asked for here.
+        self._enforce_move(book, order_id, price, {**msg, "confirmed": True})
+        order = next(item for item in book.orders if item.id == order_id)
+        summary = describe_plan(book, _moved_buy(book, order, price)) if order.side == "BUY" else {}
+        return {**summary, "lines": describe_plan(book, Plan(modifies=moves))["lines"]}
 
     def _setting_number(self, key: str) -> float:
         """A desk-wide number setting (not per mode), read fresh so a change applies at once."""
@@ -1250,6 +1387,13 @@ class Desk:
                 self.watch_once()
             except Exception:
                 log.exception("watch pass failed")
+            try:
+                async with self.lock:
+                    pulled = self._pull_buys()
+                if pulled:
+                    self._on_ib()
+            except Exception:
+                log.exception("kill switch pass failed")
 
     def watch_once(self, now: float | None = None) -> None:
         now = time.monotonic() if now is None else now
@@ -1281,25 +1425,35 @@ class Desk:
                     category="protection",
                 )
                 self.audit.log("short", self.mode, symbol, message=f"Short {abs(qty)} shares found")
-        bare = {
-            symbol
-            for symbol, position in book.positions.items()
-            if position.qty != 0 and symbol not in self.core and _primary_stop(book, symbol) is None
-        }
+        # Shares with no stop. A stop smaller than the position leaves the rest bare.
+        bare = {symbol: shares for symbol in book.positions if symbol not in self.core and (shares := uncovered(book, symbol)) > 0}
+        for symbol in list(self._unprotected_alerted):
+            # Covered or closed while the link was down: forget it, so the next gap is told.
+            if symbol not in bare and symbol not in self._unprotected_since:
+                del self._unprotected_alerted[symbol]
         for symbol in list(self._unprotected_since):
             if symbol not in bare:
                 del self._unprotected_since[symbol]
                 if symbol in self._unprotected_alerted:
-                    self._unprotected_alerted.discard(symbol)
+                    del self._unprotected_alerted[symbol]
                     held = book.positions.get(symbol)
                     self.alerts.notify(f"{symbol} is protected again." if held and held.qty != 0 else f"{symbol} closed.", category="protection")
-        for symbol in bare:
+        for symbol, shares in bare.items():
+            if shares <= self._unprotected_alerted.get(symbol, 0):
+                # Already told about this many. If more go bare later, the grace starts from here.
+                self._unprotected_alerted[symbol] = shares
+                self._unprotected_since[symbol] = now
+                continue
             since = self._unprotected_since.setdefault(symbol, now)
-            if now - since >= UNPROTECTED_GRACE and symbol not in self._unprotected_alerted:
-                self._unprotected_alerted.add(symbol)
+            if now - since >= UNPROTECTED_GRACE:
+                self._unprotected_alerted[symbol] = shares
                 qty = book.positions[symbol].qty
-                held_text = f"short {abs(qty)}" if qty < 0 else str(qty)
-                self.alerts.notify(f"{symbol}: {held_text} shares held with NO protective stop.", category="protection")
+                if shares < abs(qty):
+                    text = f"{symbol}: {shares} of {qty} shares held have NO protective stop."
+                else:
+                    held_text = f"short {abs(qty)}" if qty < 0 else str(qty)
+                    text = f"{symbol}: {held_text} shares held with NO protective stop."
+                self.alerts.notify(text, category="protection")
         health = self.health()
         if health["ok"]:
             if self._feed_alerted:
@@ -1825,6 +1979,8 @@ class Desk:
             flags = []
             if row["stop"] is None:
                 flags.append("NO STOP")
+            elif row["uncovered"]:
+                flags.append(f"{row['uncovered']} SHARES WITH NO STOP")
             if row.get("belowEma20"):
                 flags.append("under 20 EMA")
             elif row.get("belowEma10"):
@@ -2013,6 +2169,46 @@ class Desk:
             return
         self.chart_timing.rendered(pane_id, symbol, bar_size, range_key, msg.get("ms"))
 
+    def _page_perf(self, msg: dict) -> None:
+        """Keep one ?perf=1 result. Numbers out of range are dropped as null; it is a measurement, not a command."""
+
+        def number(key: str, low: float, high: float) -> float | None:
+            value = msg.get(key)
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+                return None
+            return value if low <= value <= high else None
+
+        record = {
+            "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "mode": self.mode,
+            "seconds": number("seconds", 0, 600),
+            "busyPct": number("busyPct", 0, 100),
+            "gapP95": number("gapP95", 0, 60_000),
+            "gapMax": number("gapMax", 0, 60_000),
+            "fps": number("fps", 0, 1000),
+            "frameP50": number("frameP50", 0, 60_000),
+            "frameP95": number("frameP95", 0, 60_000),
+            "frameP99": number("frameP99", 0, 60_000),
+            "frameMax": number("frameMax", 0, 60_000),
+            "framesOver50": number("framesOver50", 0, 1_000_000),
+            "charts": number("charts", 0, 16),
+            "layoutCharts": number("layoutCharts", 0, 16),
+            "overlays": number("overlays", 0, 64),
+            "width": number("width", 0, 20_000),
+            "height": number("height", 0, 20_000),
+            "dpr": number("dpr", 0, 10),
+            "userAgent": str(msg.get("userAgent", ""))[:200],
+        }
+        if record["busyPct"] is None:
+            return
+        self.page_perf.append(record)
+        # The desk log shows WARNING and up; this is not a fault, but it must be readable there.
+        log.warning(
+            "page perf (%s, %s charts): busy %s%%, %s fps, frame p95 %s ms, %s over 50 ms",
+            "phone" if "iPhone" in record["userAgent"] else "desktop", record["charts"], record["busyPct"],
+            record["fps"], record["frameP95"], record["framesOver50"],
+        )
+
     async def _set_pane(self, pane_id: str, bar_size: str, range_key: str, ext: bool | None = None) -> None:
         if bar_size not in STEP_SECONDS or range_key not in RANGE_DAYS:
             raise DeskError("Unknown chart range")
@@ -2111,6 +2307,46 @@ def _check_symbol(book, msg: dict) -> None:
     wanted = str(wanted).strip().upper()
     if wanted != book.symbol:
         raise DeskError(f"The desk moved to {book.symbol} before this {wanted} order was handled, so nothing was sent. Check the symbol and press again.")
+
+
+def _moved_buy(book, order, price: float) -> Plan:
+    """A working buy as it would stand at its new price, with its attached stops, so it can be
+    checked and described like a new one. Never sent: the move itself goes out as a Modify."""
+    change = plan_modify(book, order.id, price)
+    buy = Intent(order.symbol, "BUY", order.qty, order.order_type, limit_price=change.limit_price, stop_price=change.stop_price)
+    stops = [
+        Intent(item.symbol, "SELL", item.qty, item.order_type, stop_price=item.stop_price, attach=True)
+        for item in book.orders
+        if item.parent == order.id and item.side == "SELL" and item.stop_price is not None
+    ]
+    return Plan(intents=[buy, *stops])
+
+
+def _entry_plan(book, plan: Plan, msg: dict, described: dict) -> dict | None:
+    """What the trader meant with an entry: how, how many, at what price, with which stop and 1R.
+
+    The desk is the only place that knows these; IB's reports carry the fills alone. None when nothing is bought.
+    """
+    buy = next((intent for intent in plan.intents if intent.side == "BUY" and intent.qty >= 1), None)
+    if buy is None:
+        return None
+    action = str(msg.get("action") or "ticket")
+    position = book.positions.get(buy.symbol)
+    return {
+        "action": action,
+        "setup": buy.label,
+        "orderType": buy.order_type,
+        "shares": buy.qty,
+        "entry": described["entry"],
+        "limit": buy.limit_price,
+        "stop": described["stop"],
+        "stopBasis": book.orh_stop if "orh" in action else None,
+        "risk": described["risk"],
+        "riskR": described["riskR"],
+        "rDollars": book.r_dollars,
+        # Over zero: this entry adds to a trade already on.
+        "heldBefore": position.qty if position else 0,
+    }
 
 
 def _plan_symbol(msg: dict) -> str:
@@ -2363,10 +2599,10 @@ def portfolio(rows: list[dict], account: dict, core: set[str], fundamentals: dic
             continue
         trades += 1
         exposure += share
-        if row.get("stop") is None:
+        # A part-covered trade is in both: its stops' risk counts, and it is named as unprotected.
+        if row.get("stop") is None or row.get("uncovered"):
             unprotected.append(row["symbol"])
-        else:
-            risk += row.get("riskDollars") or 0.0
+        risk += row.get("riskDollars") or 0.0
         sector = (fundamentals.get(row["symbol"]) or {}).get("sector") or "Other"
         sectors[sector] = sectors.get(sector, 0.0) + share
     return {

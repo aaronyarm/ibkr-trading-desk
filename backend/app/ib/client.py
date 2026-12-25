@@ -61,6 +61,9 @@ POSITIONS_WAIT_SECONDS = 1.5
 # A chart request IB has not answered in this long is cancelled and asked again (ib_async waits 60 s
 # by default, then returns no bars, which left the chart on "Loading" for good).
 HISTORY_TIMEOUT = 15.0
+# IB refuses a history cancel (366) in the first moments of a request, then sends the chart and keeps its
+# stream open. So a refused cancel is sent again after each of these waits, until IB confirms it (162).
+CANCEL_RETRY_SECONDS = (0.2, 0.3, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0)
 HISTORY_TRIES = 2
 # Chart loads slower than this are logged as warnings.
 SLOW_HISTORY_SECONDS = 3.0
@@ -133,6 +136,8 @@ class IbBroker:
         # IB request id of the history request each chart load is waiting on, so a superseded load
         # can be cancelled at IB instead of finishing and using up the pacing allowance.
         self._history_reqs: dict[asyncio.Task, int] = {}
+        # History requests cancelled at IB but not confirmed yet, with how often the cancel was repeated.
+        self._cancelling: dict[int, int] = {}
         self._bar_cache: dict[tuple, tuple[float, list[Bar]]] = {}
         # Panes whose last load timed out; the heartbeat asks for them again.
         self._pane_failed: set[str] = set()
@@ -734,10 +739,8 @@ class IbBroker:
     def _cancel_load(self, task: asyncio.Task) -> None:
         req_id = self._history_reqs.pop(task, None)
         if req_id is not None and self.ib is not None:
-            try:
-                self.ib.client.cancelHistoricalData(req_id)
-            except Exception:
-                pass
+            self._cancelling[req_id] = 0
+            self._cancel_at_ib(req_id)
             try:
                 # A keepUpToDate request is already registered as a stream; drop it so no updates arrive.
                 self.ib.wrapper.endSubscription(SimpleNamespace(reqId=req_id))
@@ -745,6 +748,23 @@ class IbBroker:
                 pass
         task.cancel()
         self.timings.cancelled += 1
+
+    def _cancel_at_ib(self, req_id: int) -> None:
+        if req_id not in self._cancelling:
+            return
+        try:
+            self.ib.client.cancelHistoricalData(req_id)
+        except Exception:
+            # No link: the request died with it.
+            self._cancelling.pop(req_id, None)
+
+    def _cancel_answered(self, req_id: int, code: int) -> None:
+        tries = self._cancelling[req_id]
+        if code == 162 or tries >= len(CANCEL_RETRY_SECONDS):
+            del self._cancelling[req_id]
+            return
+        self._cancelling[req_id] = tries + 1
+        asyncio.get_running_loop().call_later(CANCEL_RETRY_SECONDS[tries], self._cancel_at_ib, req_id)
 
     def _next_req_id(self) -> int | None:
         """The id ib_async will give the next request. reqHistoricalDataAsync takes it from
@@ -865,6 +885,7 @@ class IbBroker:
             nxt = intents[index + 1] if index + 1 < len(intents) else None
             hold = nxt is not None and nxt.attach
             placed = self._place(intent, parent if intent.attach else 0, transmit=not hold)
+            intent.order_id = str(placed)
             if not intent.attach:
                 parent = placed
 
@@ -1546,6 +1567,9 @@ class IbBroker:
         text = f"{code}: {message}"
         if code in INFO_CODES:
             return
+        if code in {162, 366} and req_id in self._cancelling:
+            self._cancel_answered(req_id, code)
+            return
         if code in NO_DATA_CODES:
             log.warning("market data refused: %s", text)
         if code in DELAYED_CODES and not self._delayed:
@@ -1631,6 +1655,8 @@ class IbBroker:
         return True
 
     async def _resume(self, host: str, port: int, client_id: int) -> None:
+        # Request ids start over on a new link, so an old cancel must not hit a new request.
+        self._cancelling.clear()
         await self.ib.connectAsync(host, port, clientId=client_id, timeout=8)
         await self.sync()
         await self.open_streams()

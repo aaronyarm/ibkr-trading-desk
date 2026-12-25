@@ -57,7 +57,7 @@ export function BookPanel(props: Props) {
   const positions = props.state.positions;
   // Core holdings have no stop by design; only trades without one are a problem.
   const trades = positions.filter((row) => !row.core);
-  const naked = trades.filter((row) => row.stop == null);
+  const naked = trades.filter((row) => row.stop == null || (row.uncovered ?? 0) > 0);
   const book = props.state.portfolio;
   // IB's account figure is in dollars; adding the rows would mix pounds and euros into it.
   const unrealized = props.state.account.unrealized;
@@ -79,7 +79,7 @@ export function BookPanel(props: Props) {
               <span
                 title={[
                   `Risk to your working stops across ${book.trades} ${book.trades === 1 ? "trade" : "trades"}, core holdings left out. An estimate: a gap through a stop loses more.`,
-                  book.unprotected.length ? `No stop: ${book.unprotected.join(", ")} (not in the risk figure).` : "",
+                  book.unprotected.length ? `Shares with no stop: ${naked.map((row) => `${row.symbol} ${row.uncovered ?? Math.abs(row.qty)}`).join(", ")} (not in the risk figure).` : "",
                   book.sectors.length ? `Exposure by sector: ${book.sectors.map((item) => `${item.name} ${item.pct}%`).join(", ")}.` : "",
                   book.core ? `Core: ${book.core} ${book.core === 1 ? "holding" : "holdings"}, ${book.coreExposurePct}% of the account.` : "",
                 ]
@@ -123,7 +123,11 @@ export function BookPanel(props: Props) {
           <span className="faint">No open positions</span>
         ) : naked.length ? (
           <span className="unprotected">
-            {naked.length === 1 ? `${naked[0].symbol} has no protective stop` : `${naked.length} positions have no protective stop`}
+            {naked.length > 1
+              ? `${naked.length} positions have shares with no protective stop`
+              : naked[0].stop == null
+                ? `${naked[0].symbol} has no protective stop`
+                : `${naked[0].symbol}: ${naked[0].uncovered} of ${naked[0].qty} shares have no protective stop`}
           </span>
         ) : trades.length === 0 ? (
           <span className="faint">Core holdings only · no trades open</span>
@@ -178,6 +182,7 @@ function Positions(props: { rows: Position[]; active: string; open: Map<string, 
       size: (row) => row.pctAccount,
       stop: (row) => row.stop,
       stopPct: (row) => row.stopPct,
+      openRisk: (row) => row.openRisk,
       risk: (row) => row.riskR,
       trend: trendRank,
     },
@@ -204,7 +209,8 @@ function Positions(props: { rows: Position[]; active: string; open: Map<string, 
               {th("size", "Size", "Position value: shares × last. 100 shares at $1 is $100. In the holding's own currency")}
               {th("stop", "Stop")}
               {th("stopPct", "Stop %", "Stop distance from your average cost. $100 cost with a $99 stop is 1%. + = stop over cost")}
-              {th("risk", "Risk", "Risk to the stop, in R")}
+              {th("openRisk", "Open risk", "What you lose against your average cost if the stop fills at its price: (avg − stop) × shares. Moves with the stop. + = profit the stop locks in")}
+              {th("risk", "Risk", "From the last price down to the stop, in R. Includes open profit you would give back")}
               {th("trend", "Trend", "Above both EMAs, under the 10 EMA, then under the 20 EMA")}
             </tr>
           </thead>
@@ -244,8 +250,12 @@ function Positions(props: { rows: Position[]; active: string; open: Map<string, 
                 <td className={row.stop == null && !row.core ? "down" : row.stop == null ? "faint" : ""}>
                   {row.stop == null ? (row.core ? "—" : "none") : px(row.stop)}
                   <BeMark row={row} />
+                  {row.stop != null && row.uncovered && !row.core ? (
+                    <span className="down" title={`${row.uncovered} of ${row.qty} shares have no protective stop`}> −{row.uncovered} sh</span>
+                  ) : null}
                 </td>
                 <td className={row.stopPct != null && row.stopPct <= 0 ? "up" : ""}>{stopPctLabel(row.stopPct)}</td>
+                <td className={row.openRisk != null && row.openRisk <= 0 ? "up" : ""}>{openRiskLabel(row.openRisk, row.currency)}</td>
                 <td>{row.riskR == null ? "—" : num(row.riskR, 2)}</td>
                 <td className={row.belowEma20 ? "down" : row.belowEma10 ? "flat" : "up"}>
                   {row.belowEma20 ? "< 20E" : row.belowEma10 ? "< 10E" : row.belowEma10 == null ? "—" : "above"}
@@ -258,6 +268,12 @@ function Positions(props: { rows: Position[]; active: string; open: Map<string, 
       )}
     </ScrollList>
   );
+}
+
+/** "$21.84" at risk, "+$25.96" once the stop is over cost and locks in profit. */
+function openRiskLabel(value: number | null | undefined, currency?: string): string {
+  if (value == null) return "—";
+  return value < 0 ? `+${moneyIn(-value, currency)}` : moneyIn(value, currency);
 }
 
 const sum = (values: (number | null | undefined)[]) => values.reduce<number>((total, value) => total + (value ?? 0), 0);
@@ -285,6 +301,8 @@ function PositionTotals(props: { rows: Position[] }) {
         const day = rows.some((row) => row.dayPnl != null) ? sum(rows.map((row) => row.dayPnl)) : null;
         const realized = sum(rows.map((row) => row.realizedPnl));
         const unrealized = rows.some((row) => row.unrealizedPnl != null) ? sum(rows.map((row) => row.unrealizedPnl)) : null;
+        // Locked-in profit on one trade does not cancel the risk on another, so only the losing side is added.
+        const openRisk = rows.some((row) => row.openRisk != null) ? sum(rows.map((row) => Math.max(0, row.openRisk ?? 0))) : null;
         const openR = sum(props.rows.map((row) => row.openR));
         return (
           <tr key={currency} className="totals">
@@ -306,6 +324,7 @@ function PositionTotals(props: { rows: Position[] }) {
             <td>{moneyIn(sum(rows.map((row) => row.qty * row.last)), currency)}</td>
             <td />
             <td />
+            <td title="Open risk of the trades whose stop is under cost. Locked-in profit is not subtracted">{moneyIn(openRisk, currency)}</td>
             <td>{first ? (risked.length ? num(sum(risked.map((row) => row.riskR)), 2) : "—") : ""}</td>
             <td />
           </tr>

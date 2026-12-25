@@ -203,7 +203,7 @@ def test_the_order_goes_out_once_the_range_is_set_for_its_own_symbol(monkeypatch
     assert any("Armed entry sent" in text for text in desk.told)
     # The audit log files the request and the send under the entry's symbol, not the desk's.
     assert [(kind, symbol) for kind, symbol, _ in desk.logged if kind in {"request", "sent"}] == [("request", "GAPR"), ("sent", "GAPR")]
-    assert desk.logged[-2][2].startswith("BUY 483 GAPR STP LMT trigger 20.61 limit 20.72")
+    assert next(text for kind, _, text in desk.logged if kind == "sent").startswith("BUY 483 GAPR STP LMT trigger 20.61 limit 20.72")
 
 
 def test_the_one_minute_range_and_half_size_use_their_own_levels(monkeypatch):

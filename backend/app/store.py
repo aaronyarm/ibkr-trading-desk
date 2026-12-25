@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from pathlib import Path
 
@@ -67,6 +68,8 @@ class Store:
                 t1 integer, p1 real, t2 integer, p2 real, created real
             )"""
         )
+        # Chart load times, one JSON record per row (see chart_timing.py).
+        self.conn.execute("create table if not exists chart_timings (id integer primary key, record text not null)")
         self._trails_table()
         self._seed()
 
@@ -222,6 +225,23 @@ class Store:
             conn.commit()
         finally:
             conn.close()
+
+    def chart_timings(self, keep: int) -> list[dict]:
+        """The newest `keep` chart load times, oldest first."""
+        rows = self.conn.execute("select record from chart_timings order by id desc limit ?", (keep,)).fetchall()
+        return [json.loads(raw) for (raw,) in reversed(rows)]
+
+    def add_chart_timings(self, records: list[dict], keep: int) -> None:
+        """Store chart load times and drop all but the newest `keep`. Safe to call from a worker thread."""
+        own = self.path != ":memory:"
+        conn = sqlite3.connect(self.path, timeout=5) if own else self.conn
+        try:
+            with conn:
+                conn.executemany("insert into chart_timings (record) values (?)", [(json.dumps(row),) for row in records])
+                conn.execute("delete from chart_timings where id <= (select max(id) from chart_timings) - ?", (keep,))
+        finally:
+            if own:
+                conn.close()
 
     def pane_ext(self) -> dict[str, bool]:
         return {pane_id: bool(ext) for pane_id, ext in self.conn.execute("select id, coalesce(ext, 0) from panes")}

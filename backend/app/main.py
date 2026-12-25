@@ -67,6 +67,7 @@ async def lifespan(_app: FastAPI):
         asyncio.create_task(desk.run_trails()),
         asyncio.create_task(desk.run_news()),
         asyncio.create_task(desk.run_snapshots()),
+        asyncio.create_task(desk.run_chart_timings()),
         asyncio.create_task(desk.resume_gateway()),
         asyncio.create_task(desk.run_ep_feed()),
         asyncio.create_task(desk.alerts.run()),
@@ -100,9 +101,22 @@ async def state():
 
 
 @app.get("/api/chart-timing")
-async def chart_timing(recent: int = 50):
-    """Click-to-drawn chart times this session: p50/p95 for cached and fresh loads, and the latest switches."""
-    return desk.chart_timing.summary(max(0, min(recent, 1000)))
+async def chart_timing(recent: int = 50, since: str = ""):
+    """Click-to-drawn chart times, kept across restarts: p50/p95 for cached and fresh loads, and the latest
+    switches. `since` (a UTC date or time) leaves older ones out, to compare before and after a change."""
+    return desk.chart_timing.summary(max(0, min(recent, 1000)), since)
+
+
+@app.get("/api/page-perf")
+async def page_perf():
+    """?perf=1 page checks this session, newest first."""
+    return list(desk.page_perf)[::-1]
+
+
+@app.get("/api/plans")
+async def plans(since: str = "", mode: str = ""):
+    """Each entry's plan with its fills, for the trade journal. `since` is a New York day, `mode` paper or live."""
+    return desk.audit.plans(since, mode)
 
 
 @app.get("/api/audit")
