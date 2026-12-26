@@ -67,7 +67,7 @@ class Market(Server):
             self._soon(lambda: self.ib.wrapper.error(order_id, self.refuse[order_id], "IB says no", ""))
             return
         if row is None:
-            row = order(order_id, placed.action, placed.totalQuantity, placed.orderType, parent=placed.parentId, stop=placed.auxPrice)
+            row = order(order_id, placed.action, placed.totalQuantity, placed.orderType, parent=placed.parentId, stop=placed.auxPrice, symbol=contract.symbol)
             row["order"].lmtPrice = placed.lmtPrice
             self.orders[(1, order_id)] = row
         else:
