@@ -91,6 +91,8 @@ MOVE_SECONDS = 3.5
 # With these the order really is over. After any other error the desk asks IB before it believes that.
 GONE_CODES = {104, 135, 136, 161, 202, 10147, 10148}
 # Of those, the ones that can mean the order filled.
+# Of these, the ones by which IB says that it knows no such order. Its executions then decide without a wait.
+NOT_FOUND_CODES = {135, 10147}
 TOO_LATE_CODES = {104, 135, 136, 161, 10147, 10148}
 # IB kept the order but not the change that was asked for.
 CHANGE_REFUSED_CODES = {105, 110, 321, 329, 434, 2102}
@@ -1170,9 +1172,12 @@ class IbBroker:
 
     def can_accept(self, symbol: str) -> bool:
         """These do not come right by themselves when the shares or the order are really gone."""
-        return self.counts.full and (
-            self.counts.missing(symbol) or any(o.symbol == symbol for o in self._unlisted.values())
-            or any(row[0] == symbol and row[2] for row in self._maybe_filled.values()))
+        return self.counts.full and (self.counts.missing(symbol) or bool(self.lost_orders(symbol)))
+
+    def lost_orders(self, symbol: str) -> list[int]:
+        """Orders that IBKR's list leaves out, or that it calls filled without showing the fill."""
+        return sorted([number for number, order in self._unlisted.items() if order.symbol == symbol]
+                      + [number for number, row in self._maybe_filled.items() if row[0] == symbol and row[2]])
 
     def accept_count(self, symbol: str) -> None:
         """The trader looked at IBKR and confirmed its list, twice. Nothing is sent and no stop is touched."""
@@ -2577,7 +2582,8 @@ class IbBroker:
                 if order_id in self._leaving and _last_code(trade) in TOO_LATE_CODES:
                     said = str(trade.log[-1].message).lower()
                     if "state: cancelled" not in said and "state: apicancelled" not in said:
-                        self._maybe_filled[order_id] = (trade.contract.symbol, time.monotonic(), "state: filled" in said)
+                        since = float("-inf") if _last_code(trade) in NOT_FOUND_CODES else time.monotonic()
+                        self._maybe_filled[order_id] = (trade.contract.symbol, since, "state: filled" in said)
                 if trade.order.action == "BUY" and filled > 0:
                     try:
                         asyncio.get_running_loop().create_task(self._cut_after_buy(trade)).add_done_callback(_log_task_error)

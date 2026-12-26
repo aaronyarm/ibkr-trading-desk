@@ -32,7 +32,7 @@ Sections: **Added** (new features), **Changed** (behaviour changes), **Fixed** (
 - A stop key sends nothing when IBKR does not answer with its full lists. Before, it still moved the price.
 - An exit that IBKR's count does not support is refused. Before, it sold the smaller number.
 
-1,147 tests.
+1,151 tests.
 
 ---
 

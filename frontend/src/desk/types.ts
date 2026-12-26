@@ -275,8 +275,8 @@ export type Reconcile = {
   time: number;
   when: string;
   account: string;
-  // `told` and `expected`: a share count that the trader may confirm by hand.
-  items: { kind: string; symbol: string; ref: string; text: string; told?: number; expected?: number }[];
+  // `told` and `expected`: a share count that the trader may confirm by hand. `orders`: missing at IBKR.
+  items: { kind: string; symbol: string; ref: string; text: string; told?: number; expected?: number; orders?: number[] }[];
 };
 
 export type PastOrder = WorkingOrder & { time: string; filled: number; fillPrice: number | null };

@@ -148,6 +148,19 @@ def test_a_late_fill_told_by_status_execution_and_again_counts_for_one():
     assert counts.open_fills("RKLB") == -40
 
 
+def test_known_limit_an_outside_trade_of_the_same_size_hides_a_fill_until_ibs_count_shows_it():
+    """Not what we want, but what happens today. 50 sold in TWS without a word, then the desk's own 50 fill. While
+    IB's list still trails that fill, 50 and 50 look right although nothing is held. A test, so that a change shows."""
+    counts = held(100)
+    look(counts, 50, 10.0)
+    assert not counts.trusted("RKLB")
+    counts.fill("RKLB", "1:5", False, 50, 20.0, shares=50, made=WALL + 20, name="e1")
+    look(counts, 50, 20.5)
+    assert counts.trusted("RKLB"), "wrong: 0 are held"
+    look(counts, 0, 21.0)
+    assert not counts.trusted("RKLB"), "right as soon as IB's count shows the fill"
+
+
 # A restart of the desk.
 
 
@@ -243,10 +256,8 @@ def test_random_messages_never_make_a_wrong_count_look_certain(seed):
         if kind == "blip":
             counts.link_lost()
         if kind in {"list", "blip"}:
-            # Rows sent before the list came before it.
-            mail[:] = [item for item in mail if item[2] != "row"]
-            counts.full_list({("RKLB", 1): true}, now)
-            untold.clear()
+            # IB's list trails a fill just as its rows do.
+            counts.full_list({("RKLB", 1): counts.told("RKLB")}, now)
             counts.review(now, WALL + now)
         right()
     for item in mail:

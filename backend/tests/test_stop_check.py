@@ -986,7 +986,7 @@ def test_an_odd_answer_to_a_cancel_is_checked_and_does_not_block_exits_for_long(
             server.ib.client.cancelOrder = lambda number, *_: server._soon(lambda: server.ib.wrapper.error(number, 999, "?", ""))
         plan = Plan(cancel="symbol", intents=[Intent("RKLB", "SELL", 100, "MKT")])
         if gone:
-            if code != 999:
+            if code == 136:
                 # It may have filled just before, so the first press is refused.
                 with pytest.raises(DeskError, match="#11 may just have filled"):
                     await broker.send(plan)

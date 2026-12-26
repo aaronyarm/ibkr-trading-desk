@@ -14,13 +14,14 @@ const TITLES: Record<string, string> = {
  *  takes IBKR's count over. A changed number starts again from the first press. */
 function AcceptCount({ item, control }: { item: Item; control: Control }) {
   const { symbol, told, expected } = item;
+  const names = (item.orders ?? []).map((number) => `#${number}`).join(", ");
   const [asking, setAsking] = useState(false);
-  useEffect(() => setAsking(false), [symbol, told, expected]);
+  useEffect(() => setAsking(false), [symbol, told, expected, names]);
   const counts = `IBKR reports ${told}, the desk expected ${expected}.`;
   if (!asking) {
     return (
       <button className="btn ghost" onClick={() => setAsking(true)}>
-        IBKR is right about {symbol}…
+        {names ? `Order ${names} is really gone…` : `IBKR is right about ${symbol}…`}
       </button>
     );
   }
@@ -29,6 +30,7 @@ function AcceptCount({ item, control }: { item: Item; control: Control }) {
       <p>
         <strong>{counts}</strong> First look in TWS or IBKR Mobile. Do you really hold {told} {symbol} shares? The desk will use {told}
         {told === 0 ? " and will not sell or protect any" : ""}. No stop is cancelled.
+        {names ? <strong> Is order {names} really gone there too? If it still works, a sell from the desk could sell the same shares twice.</strong> : null}
       </p>
       <button className="btn ghost" onClick={() => setAsking(false)}>
         No, keep waiting
@@ -37,10 +39,10 @@ function AcceptCount({ item, control }: { item: Item; control: Control }) {
         className="btn danger"
         onClick={() => {
           setAsking(false);
-          control({ type: "countAccept", symbol, told, expected, confirmed: true });
+          control({ type: "countAccept", symbol, told, expected, orders: item.orders ?? [], confirmed: true });
         }}
       >
-        I checked IBKR: use {told}
+        I checked IBKR: {names ? `${names} is gone, ` : ""}use {told}
       </button>
     </div>
   );

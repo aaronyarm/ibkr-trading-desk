@@ -1,9 +1,10 @@
-"""Random days on the desk: fills told late, twice, in any order or not at all, link blips, trades made elsewhere,
+"""Random days on the desk: fills told late, twice, in any order or not at all, a share list that
+trails them, link blips, trades made elsewhere,
 and keys pressed in between. Fakes only, and the same days every time (seeded).
 
 What must hold:
 - a market or limit sell of the desk never sells more than IB holds at that moment;
-- after every key press each share that had a stop has one again, is on its way out, or has an urgent alert;
+- after every key press each share that had a stop has one again, or is on its way out;
 - in the end every count is certain and right, and Flatten closes each symbol exactly."""
 
 import asyncio
@@ -17,7 +18,7 @@ from app.book import Quote
 from app.ib import client as ib_client
 from tests.test_move_stop import Market, fast, order  # noqa: F401
 from tests.test_share_count import blip, try_press
-from tests.test_stop_check import _run, quick, restart, until  # noqa: F401
+from tests.test_stop_check import _run, phone, quick, restart, until  # noqa: F401
 
 SYMBOLS = ("RKLB", "NVDL")
 
@@ -36,6 +37,11 @@ class Day:
             if self.dice.random() < 0.5:
                 orders += [order(base + 2, "BUY", 30, "LMT", symbol=symbol), order(base + 3, "SELL", 30, parent=base + 2, stop=15, symbol=symbol)]
         self.server = Market(self.held, orders)
+        # What IB's position list says. It trails the fills, like the rows it streams.
+        self.shown = dict(self.held)
+        self.untold = {symbol: 0 for symbol in SYMBOLS}  # outside trades that IB's count does not show yet
+        self.server._positions = self.positions
+        self.server.ib.client.reqPositions = lambda: self.server._soon(self.positions)
         self.told = 0
         self.sold = {symbol: 0 for symbol in SYMBOLS}
         self.log = []
@@ -45,17 +51,37 @@ class Day:
     def later(self, call, most=0.12):
         asyncio.get_running_loop().call_later(self.dice.uniform(0, most), call)
 
+    def positions(self):
+        for symbol, shares in self.shown.items():
+            self.server.row(symbol, shares)
+        self.server.ib.wrapper.positionEnd()
+
+    def change(self, symbol, shares, outside=False):
+        """IB's count follows a moment later, in the order of the trades."""
+        self.server.held[symbol] = self.server.held.get(symbol, 0) + shares
+        self.untold[symbol] += outside
+        loop = asyncio.get_running_loop()
+        self.row_at = max(getattr(self, "row_at", 0), loop.time() + self.dice.uniform(0, 0.12)) + 0.001
+
+        def show():
+            self.shown[symbol] += shares
+            self.untold[symbol] -= outside
+            self.server.row(symbol, self.shown[symbol])
+
+        loop.call_at(self.row_at, show)
+
     def fill(self, number):
         server, row = self.server, self.server.orders[(1, number)]
         item, symbol, wrapper = row["order"], row["contract"].symbol, server.ib.wrapper
         left = item.totalQuantity - row["filled"]
-        shares = left if left < 2 or self.dice.random() < 0.5 else self.dice.randint(1, int(left) - 1)
+        # Ten or more, and trades made elsewhere one: the same size by coincidence has its own test.
+        shares = left if left < 30 or self.dice.random() < 0.5 else self.dice.randint(10, int(left) - 10)
         row["filled"] += shares
         total, left = row["filled"], left - shares
         row["status"] = "Submitted" if left else "Filled"
         if not left:
             del server.orders[(1, number)]
-        server.held[symbol] = server.held.get(symbol, 0) + (shares if item.action == "BUY" else -shares)
+        self.change(symbol, shares if item.action == "BUY" else -shares)
         self.told += 1
         if item.action == "SELL":
             self.sold[symbol] += shares
@@ -73,23 +99,25 @@ class Day:
             self.later(status)
         for _ in range(self.dice.randint(0, 2)):
             self.later(lambda: wrapper.execDetails(-1, row["contract"], execution))
-        self.later(lambda: server.row(symbol, server.held.get(symbol, 0)))
         if not left:
             self.later(status, 0.15)  # the end of an order is told at least once
+
+    def fill_all(self, number):
+        while (1, number) in self.server.orders:
+            self.fill(number)
 
     def outside(self):
         """A trade in TWS, on the phone or in another program. IB tells the execution, or it does not."""
         server, symbol = self.server, self.dice.choice(SYMBOLS)
         spare = server.held.get(symbol, 0) - self.sells(symbol)
         buy = self.dice.random() < 0.6 or spare < 2
-        shares = self.dice.randint(1, 9) if buy else self.dice.randint(1, int(min(spare, 9)))
-        server.held[symbol] = server.held.get(symbol, 0) + (shares if buy else -shares)
+        shares = 1
+        self.change(symbol, shares if buy else -shares, outside=True)
         self.told += 1
         if self.dice.random() < 0.5:
             contract = order(1, "BUY", 1, symbol=symbol)["contract"]
             server.executions.append((contract, Execution(execId=f"o{self.told}", orderId=0, clientId=0, permId=70_000 + self.told, shares=shares,
                                                           cumQty=shares, price=18, side="BOT" if buy else "SLD", acctNumber="DU1")))
-        self.later(lambda: server.row(symbol, server.held.get(symbol, 0)))
         self.log.append(("outside", symbol, shares if buy else -shares))
 
     def mine(self, symbol, kinds):
@@ -123,7 +151,7 @@ def test_a_random_day_never_oversells_or_leaves_shares_bare(seed, monkeypatch):
 
         def placed(number, contract, item):
             place(number, contract, item)
-            if item.action == "SELL" and item.orderType == "MKT" and day.leaving(contract.symbol) > server.held.get(contract.symbol, 0):
+            if item.action == "SELL" and item.orderType == "MKT" and day.leaving(contract.symbol) > server.held.get(contract.symbol, 0) + day.untold[contract.symbol]:
                 too_much.append((contract.symbol, item.totalQuantity, server.held.get(contract.symbol, 0)))
 
         server.ib.client.placeOrder = placed
@@ -148,7 +176,7 @@ def test_a_random_day_never_oversells_or_leaves_shares_bare(seed, monkeypatch):
             for name in SYMBOLS:
                 safe = day.covered(name) + day.leaving(name)
                 need = min(before[name] - day.sold[name], server.held.get(name, 0))
-                assert safe >= need or name in desk.bare_notices, f"{name}: {safe} of {need} safe. {day.log[-6:]}"
+                assert safe >= need, f"{name}: {safe} of {need} safe. {day.log[-6:]}"
 
         def some_fill():
             live = [number for (client, number), row in server.live().items() if client == 1 and row["order"].orderType in {"LMT", "MKT"}]
@@ -181,5 +209,14 @@ def test_a_random_day_never_oversells_or_leaves_shares_bare(seed, monkeypatch):
                 await asyncio.sleep(0.05)
                 assert day.leaving(symbol) == server.held[symbol] and not day.covered(symbol), (said, day.log)
         assert not too_much, (too_much, day.log)
+        # Nothing here takes a stop away for good, so no urgent alert may hide a fault. It has its own tests.
+        assert "URGENT" not in phone(desk)
+        # Every sell fills. Then no shares are left.
+        for symbol in SYMBOLS:
+            for row in day.mine(symbol, {"MKT", "LMT", "STP"}):
+                day.fill_all(row["order"].orderId)
+        await asyncio.sleep(0.4)
+        assert await until(lambda: not broker.unsure(), 4), (broker.unsure(), day.log)
+        assert not any(server.held.values()) and not broker.book.positions, day.log
 
     _run(go())

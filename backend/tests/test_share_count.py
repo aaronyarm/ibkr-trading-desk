@@ -523,6 +523,32 @@ def test_a_refused_flatten_answers_within_seconds_and_says_everything(silent, mo
     _run(go())
 
 
+@pytest.mark.parametrize("code", [161, 135])
+def test_too_late_to_cancel_with_the_real_waits(code, monkeypatch):
+    """IBKR knows no such order: its executions decide at once. It only can not cancel it: Flatten is refused within
+    seconds, the shares are called bare at once, and ten seconds later Flatten works."""
+    for name, value in {**REAL, "AGREE_AGAIN_SECONDS": 2.0, "TOO_LATE_SECONDS": 10.0}.items():
+        monkeypatch.setattr(ib_client, name, value)
+
+    async def go():
+        server, desk, broker = await start(100, [order(11, "SELL", 100, stop=16)])
+        server.ib.client.cancelOrder = lambda number, *_: (server.orders.pop((1, number), None), server._soon(
+            lambda: server.ib.wrapper.error(number, code, "no", "")))
+        clock = asyncio.get_running_loop().time
+        begun = clock()
+        said = await try_press(desk, "flatten")
+        if code == 135:
+            assert said == "Sent" and clock() - begun < 1.5
+            return
+        assert "#11 may just have filled" in said and clock() - begun < 4 and urgent(desk) and selling(server) == 0
+        assert await until(lambda: not broker.unsure(), 14)
+        await press(desk, "flatten")
+        await asyncio.sleep(0.03)
+        assert selling(server) == 100
+
+    _run(go())
+
+
 REAL = {name: getattr(ib_client, name) for name in ("AGREE_SECONDS", "AGREE_AGAIN_SECONDS", "AGREE_PAUSE_SECONDS", "MOVE_WAIT_SECONDS", "READ_WAIT_SECONDS",
                                                   "CANCEL_WAIT_SECONDS", "COUNT_LOOK_SECONDS")}
 
@@ -583,7 +609,8 @@ def test_the_desk_restarts_with_its_own_count():
     _run(go())
 
 
-def test_a_stop_missing_from_the_list_after_a_reconnect_is_told_and_blocks_until_it_is_clear():
+@pytest.mark.parametrize("confirmed", [False, True], ids=["IBKR says so", "the trader says so"])
+def test_a_stop_missing_from_the_list_after_a_reconnect_is_told_and_blocks_until_it_is_clear(confirmed):
     async def go():
         server, desk, broker = await start(100, [order(11, "SELL", 100, stop=16)])
         row = server.orders.pop((1, 11))
@@ -599,7 +626,19 @@ def test_a_stop_missing_from_the_list_after_a_reconnect_is_told_and_blocks_until
         broker.quote_ts["RKLB"] = ib_client.time.monotonic()
         said = await try_press(desk, "flatten")
         assert "Stop #11 (100 shares at 16) is not in IBKR's list" in said and server.log == []
-        assert broker.can_accept("RKLB")
+        assert await until(lambda: "RKLB" in desk.count_notices)
+        ask = {"type": "countAccept", "symbol": "RKLB", "told": 100, "expected": 100, "confirmed": True}
+        assert item(desk)["orders"] == [11]
+        for orders in ([], [12]):
+            with pytest.raises(DeskError, match="numbers changed"):
+                await desk.control({**ask, "orders": orders})
+        if confirmed:
+            await desk.control({**ask, "orders": [11]})
+            assert broker.counts.trusted("RKLB") and not broker.unsure() and server.log == []
+            await press(desk, "flatten")
+            await asyncio.sleep(0.03)
+            assert selling(server) == 100
+            return
         # IBKR's completed orders say that it was cancelled.
         row["status"] = "Cancelled"
         server.ended.append(row)

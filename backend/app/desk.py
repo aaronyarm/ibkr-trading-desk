@@ -523,13 +523,14 @@ class Desk:
         ib, symbol = self.ib if self.mode in BROKER_MODES else None, str(msg.get("symbol", "")).strip().upper()
         if ib is None or not ib.ready or not ib.can_accept(symbol):
             raise DeskError(f"There is nothing to confirm for {symbol} now. Look at the numbers again.")
-        told, expected = ib.counts.told(symbol), ib.counts.expected(symbol)
-        if (_optional_float(msg.get("told")), _optional_float(msg.get("expected"))) != (told, expected):
+        told, expected, orders = ib.counts.told(symbol), ib.counts.expected(symbol), ib.lost_orders(symbol)
+        if (_optional_float(msg.get("told")), _optional_float(msg.get("expected")), msg.get("orders") or []) != (told, expected, orders):
             raise DeskError(f"The {symbol} numbers changed: IBKR reports {told:g}, the desk expects {expected:g}. Nothing was changed. Check again.")
         if msg.get("confirmed") is not True:
             raise DeskError(f"{symbol}: IBKR reports {told:g} shares, the desk expects {expected:g}. Check IBKR first, then confirm. Nothing was changed.")
         ib.accept_count(symbol)
-        self.audit.log("reconcile", self.mode, symbol, message=f"{symbol}: the trader checked IBKR and confirmed {told:g} shares. The desk expected {expected:g}.")
+        self.audit.log("reconcile", self.mode, symbol, message=f"{symbol}: the trader checked IBKR and confirmed {told:g} shares. The desk expected {expected:g}."
+                       + (f" Confirmed as gone: orders {orders}." if orders else ""))
 
     async def update_settings(self, values: dict) -> None:
         clean: dict[str, str] = {}
@@ -1240,7 +1241,7 @@ class Desk:
         for symbol, text in self.count_notices.items():
             item = {"kind": "count", "symbol": symbol, "ref": "", "text": text}
             if self.ib is not None and self.ib.can_accept(symbol):
-                item |= {"told": self.ib.counts.told(symbol), "expected": self.ib.counts.expected(symbol)}
+                item |= {"told": self.ib.counts.told(symbol), "expected": self.ib.counts.expected(symbol), "orders": self.ib.lost_orders(symbol)}
             notices.append(item)
         notices += [{"kind": "stop-size", "symbol": symbol, "ref": "", "text": text} for symbol, text in [*self.move_notices.items(), *self.stop_notices.items()]]
         return {**base, "items": notices + base["items"]}
