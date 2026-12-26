@@ -199,6 +199,12 @@ tr.done td { opacity: 0.75; }
 .reconcile li:hover { border-color: var(--line-strong); }
 .reconcile li.position { border-left: 3px solid var(--stop); }
 .reconcile li.stop-size { border-left: 3px solid var(--down); }
+.reconcile li.count { border-left: 3px solid var(--stop); }
+.reconcile li.bare { border: 1px solid var(--down); border-left-width: 6px; font-size: 14px; font-weight: 600; }
+.reconcile li .btn { margin-top: 6px; }
+.reconcile-ask { margin-top: 6px; }
+.reconcile-ask p { margin: 0; }
+.reconcile-ask .btn + .btn { margin-left: 8px; }
 .reconcile li.order-gone { border-left: 3px solid var(--faint); }
 .reconcile li.order-new { border-left: 3px solid var(--orh); }
 .reconcile-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }

@@ -17,6 +17,7 @@ import { AlertsPanel, chime } from "./AlertsPanel";
 import { MacroButtons } from "./Macros";
 import { SessionClock } from "./SessionClock";
 import { PhoneStatus } from "./PhoneStatus";
+import { ReconcilePanel } from "./ReconcilePanel";
 import { Frozen } from "./Frozen";
 import { setTheme, useTheme } from "./theme";
 import { usePhoneViewport } from "./viewport";
@@ -1297,36 +1298,16 @@ export function Desk(props: { popout?: string }) {
         }}
       />
       {state.reconcile ? (
-        <div className="reconcile" role="alertdialog" aria-label="Changes while away">
-          <div className="reconcile-head">
-            <Icon path="M12 9v4M12 17h.01M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z" />
-            <strong>{state.reconcile.items[0]?.kind === "stop-size" ? "Check your stops" : `Account changed ${state.reconcile.when}`}</strong>
-            <span className="faint">{state.reconcile.account}</span>
-          </div>
-          <ul>
-            {state.reconcile.items.slice(0, 8).map((item, index) => (
-              <li key={index} className={item.kind} onClick={() => item.symbol && pickSymbol(item.symbol)}>
-                {item.text}
-              </li>
-            ))}
-          </ul>
-          {state.reconcile.items.length > 8 ? <p className="quiet">and {state.reconcile.items.length - 8} more in the Log tab</p> : null}
-          <div className="reconcile-foot">
-            <button
-              className="btn ghost"
-              onClick={() => {
-                setDockTab("orders");
-                setLayout((current) => ({ ...current, dockOpen: true }));
-                setTab("book");
-              }}
-            >
-              Show orders
-            </button>
-            <button className="btn primary" onClick={() => control({ type: "reconcileAck" })}>
-              Got it
-            </button>
-          </div>
-        </div>
+        <ReconcilePanel
+          report={state.reconcile}
+          control={control}
+          onSymbol={pickSymbol}
+          onOrders={() => {
+            setDockTab("orders");
+            setLayout((current) => ({ ...current, dockOpen: true }));
+            setTab("book");
+          }}
+        />
       ) : null}
       <Toasts items={toasts} />
       <PendingActions items={state.pendingActions ?? []} onAnswer={(alertId, send) => control({ type: "alertConfirm", alertId, send })} />

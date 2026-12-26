@@ -75,6 +75,8 @@ class Order:
     parent: str = ""
     # Shares already sold or bought. `qty` stays the full size.
     filled: int = 0
+    # IBKR's own number for the order, the same for every app.
+    perm: int = 0
 
 
 @dataclass

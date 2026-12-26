@@ -136,7 +136,7 @@ class _Sent:
         self.mode = "live"
         self.plans = []
 
-    def exit_first(self):
+    def exit_first(self, _symbols):
         return nullcontext()
 
     async def send(self, plan):

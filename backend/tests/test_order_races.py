@@ -1,4 +1,4 @@
-"""Part-filled brackets, a fresh position count before sells, and double-pressed buys."""
+"""A fresh position count before sells, and double-pressed buys."""
 
 import asyncio
 from types import SimpleNamespace
@@ -12,22 +12,14 @@ from app.hotkeys import Intent, Plan
 from app.ib import client as ib_client
 from app.ib.client import IbBroker
 from app.store import Store
+from tests.fakes import Lists, holds
 
 
 def _run(coro):
     return asyncio.run(coro)
 
 
-def _trade(order_id, action, qty, order_type, status, filled=0, parent=0, symbol="RKLB"):
-    return SimpleNamespace(
-        order=SimpleNamespace(orderId=order_id, action=action, totalQuantity=qty, orderType=order_type,
-                              parentId=parent, lmtPrice=None, auxPrice=17.5, tif="GTC", orderRef=""),
-        contract=SimpleNamespace(symbol=symbol, secType="STK"),
-        orderStatus=SimpleNamespace(status=status, filled=filled, remaining=qty - filled, avgFillPrice=18.0, whyHeld=""),
-    )
-
-
-class _IB:
+class _IB(Lists):
     def __init__(self, positions=None, slow=False):
         self.placed = []
         self.rows = positions or []
@@ -56,50 +48,6 @@ def _broker(ib):
     return broker
 
 
-def test_part_filled_buy_cuts_its_stop_to_the_shares_bought():
-    broker = _broker(_IB())
-    parent = _trade(10, "BUY", 100, "LMT", "Cancelled", filled=40)
-    stop = _trade(11, "SELL", 100, "STP", "PreSubmitted", parent=10)
-    broker._trades = {10: parent, 11: stop}
-    broker._on_status(parent)
-    assert stop.order.totalQuantity == 40
-    assert broker.ib.placed == [("RKLB", 11, 40)]
-    assert "cut to 40" in broker.book.note
-
-
-def test_part_filled_add_keeps_the_shares_already_held_covered():
-    """Held 100, added 50 with one stop for 150; 20 filled. The stop must cover 120, not 20."""
-    broker = _broker(_IB())
-    parent = _trade(10, "BUY", 50, "LMT", "Cancelled", filled=20)
-    stop = _trade(11, "SELL", 150, "STP", "PreSubmitted", parent=10)
-    broker._trades = {10: parent, 11: stop}
-    broker._on_status(parent)
-    assert stop.order.totalQuantity == 120
-    assert broker.ib.placed == [("RKLB", 11, 120)]
-
-
-@pytest.mark.parametrize("filled", [0, 100])
-def test_unfilled_or_fully_filled_buy_leaves_its_stop_alone(filled):
-    broker = _broker(_IB())
-    parent = _trade(10, "BUY", 100, "LMT", "Filled" if filled else "Cancelled", filled=filled)
-    stop = _trade(11, "SELL", 100, "STP", "PreSubmitted", parent=10)
-    broker._trades = {10: parent, 11: stop}
-    broker._on_status(parent)
-    assert stop.order.totalQuantity == 100
-    assert broker.ib.placed == []
-
-
-def test_trim_skips_exits_already_done_or_smaller():
-    broker = _broker(_IB())
-    parent = _trade(10, "BUY", 100, "LMT", "Cancelled", filled=40)
-    gone = _trade(11, "SELL", 100, "STP", "Cancelled", parent=10)
-    small = _trade(12, "SELL", 30, "LMT", "Submitted", parent=10)
-    other = _trade(13, "SELL", 100, "STP", "Submitted", parent=99)
-    broker._trades = {10: parent, 11: gone, 12: small, 13: other}
-    broker._on_status(parent)
-    assert broker.ib.placed == []
-
-
 def _row(symbol, qty, account="DU1"):
     return SimpleNamespace(contract=SimpleNamespace(symbol=symbol, secType="STK"), account=account, position=qty, avgCost=17.0)
 
@@ -115,25 +63,26 @@ def test_sell_is_checked_against_ibs_count_not_the_stale_stream():
     _run(go())
 
 
-def test_position_refresh_drops_a_long_ib_no_longer_shows():
+def test_position_refresh_keeps_a_long_ib_no_longer_shows_and_ignores_other_accounts():
     async def go():
         broker = _broker(_IB(positions=[_row("SOUN", 10), _row("XYZ", 5, account="DU9")]))
-        broker.book.positions["RKLB"] = Position("RKLB", 100, 17.0)
-        await broker._fresh_positions()
-        assert set(broker.book.positions) == {"SOUN"}
+        holds(broker, RKLB=100, SOUN=10)
+        assert await broker._share_list(1)
+        assert set(broker.book.positions) == {"RKLB", "SOUN"} and list(broker.unsure()) == ["RKLB"]
 
     _run(go())
 
 
-def test_slow_position_refresh_falls_back_to_the_stream(monkeypatch):
-    monkeypatch.setattr(ib_client, "POSITIONS_WAIT_SECONDS", 0.05)
+def test_slow_position_refresh_is_fine_while_the_stream_and_the_fills_agree(monkeypatch):
+    monkeypatch.setattr(ib_client, "MOVE_WAIT_SECONDS", 0.05)
 
     async def go():
         broker = _broker(_IB(slow=True))
-        broker.book.positions["RKLB"] = Position("RKLB", 100, 17.0)
-        broker._place = lambda intent, parent, transmit=True: 1
+        holds(broker, RKLB=100)
+        sent = []
+        broker._place = lambda intent, parent, transmit=True: sent.append(intent.qty) or 1
         await broker.send(Plan(intents=[Intent("RKLB", "SELL", 50, "LMT", limit_price=18.4)]))
-        assert broker.book.positions["RKLB"].qty == 100
+        assert sent == [50]
 
     _run(go())
 

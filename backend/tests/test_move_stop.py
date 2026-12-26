@@ -5,6 +5,7 @@ Fakes only. IB is the one from test_stop_check, on ib_async's real wrapper."""
 import asyncio
 
 import pytest
+from ib_async import Execution
 
 from app.book import Position
 from app.desk import Desk
@@ -82,7 +83,8 @@ class Market(Server):
         if order_id in self.keep:
             return
         for (client, number), row in list(self.live().items()):
-            if client == 1 and (number == order_id or row["order"].parentId == order_id and self.orders[(1, order_id)]["filled"] <= 0):
+            parent = self.orders.get((1, order_id))
+            if client == 1 and (number == order_id or row["order"].parentId == order_id and parent is not None and parent["filled"] <= 0):
                 row["status"] = "Cancelled"
                 self._soon(lambda row=row: self.finish(row))
         self.note()
@@ -101,19 +103,24 @@ class Market(Server):
 def fast(monkeypatch):
     monkeypatch.setattr(ib_client, "MOVE_WAIT_SECONDS", 0.15, raising=False)
     monkeypatch.setattr(ib_client, "MOVE_SECONDS", 0.6, raising=False)
-    monkeypatch.setattr(ib_client, "FILL_SETTLE_SECONDS", 0.05, raising=False)
+    monkeypatch.setattr(ib_client, "AGREE_SECONDS", 0.4)
+    monkeypatch.setattr(ib_client, "AGREE_AGAIN_SECONDS", 0.4)
+    monkeypatch.setattr(ib_client, "TOO_LATE_SECONDS", 0.8)
+    monkeypatch.setattr(ib_client, "DRAG_SECONDS", 0.05)
+    monkeypatch.setattr(ib_client, "AGREE_PAUSE_SECONDS", 0.03)
     monkeypatch.setattr(ib_client, "CANCEL_WAIT_SECONDS", 0.15)
     monkeypatch.setattr(ib_client, "LIVE_LOOK_SECONDS", 0.02)
 
 
-async def start(held, orders):
-    server = Market({"RKLB": held} if held else {}, orders)
+async def start(held, orders, **others):
+    server = Market({**({"RKLB": held} if held else {}), **others}, orders)
     desk, broker = await restart(server)
     desk._stop_task.cancel()  # the check after a reconnect has its own tests
     await asyncio.sleep(0.03)
     broker.quote_ts["RKLB"] = ib_client.time.monotonic()
     broker.beat_fails = 0
     server.low = server.high = server.covered()
+    server.next = 100  # the first order of a test is number 101, whatever the connect asked for
     return server, desk, broker
 
 
@@ -331,13 +338,13 @@ def test_a_drop_or_crash_at_any_change_leaves_every_share_covered(step, arrived)
 
 
 @pytest.mark.parametrize("missing", ["positions", "orders"])
-def test_without_the_full_lists_only_the_price_moves(missing):
+def test_without_the_full_lists_nothing_is_sent(missing):
     async def go():
         server, desk, _ = await start(100, [order(11, "SELL", 60, stop=16), order(12, "SELL", 5, "LMT")])
         server.answer[missing] = False
         with pytest.raises(DeskError, match="full list"):
             await press(desk, "stop_lod")
-        assert server.stops() == {11: (60, 16.99)} and server.cancelled == []
+        assert server.stops() == {11: (60, 16)} and server.sent == [] and server.cancelled == []
 
     _run(go())
 
@@ -516,9 +523,9 @@ def test_a_sell_that_fills_while_it_is_cancelled_never_leads_to_a_larger_stop():
     async def go():
         server, desk, _ = await start(100, [order(11, "SELL", 60, stop=16), order(12, "SELL", 40, "LMT")])
         _fill_instead_of_cancel(server, 12, 60)
-        with pytest.raises(DeskError, match="filled while"):
-            await press(desk, "stop_lod")
-        assert server.stops() == {11: (60, 16.99)} and "filled while" in phone(desk)
+        await press(desk, "stop_lod")
+        await asyncio.sleep(0.03)
+        assert server.stops() == {11: (60, 16.99)} and server.high == 60
 
     _run(go())
 
@@ -528,9 +535,9 @@ def test_a_buy_that_fills_while_it_is_cancelled_keeps_its_own_stop():
         server, desk, _ = await start(100, [order(11, "SELL", 100, stop=16), order(20, "BUY", 50, "LMT"),
                                             order(21, "SELL", 50, parent=20, stop=16)])
         _fill_instead_of_cancel(server, 20, 150)
-        with pytest.raises(DeskError, match="filled while"):
-            await press(desk, "stop_lod")
-        assert server.stops() == {11: (100, 16.99), 21: (50, 16)}, "all 150 shares are covered"
+        await press(desk, "stop_lod")
+        await asyncio.sleep(0.03)
+        assert server.stops() == {11: (100, 16.99), 21: (50, 16.99)}, "all 150 shares are covered"
 
     _run(go())
 
@@ -538,7 +545,6 @@ def test_a_buy_that_fills_while_it_is_cancelled_keeps_its_own_stop():
 def test_a_second_press_after_silence_sends_the_move_again():
     async def go():
         server, desk, broker = await start(100, [order(11, "SELL", 100, stop=16)])
-        real, server.answer = server.answer, {"positions": False, "orders": False}
         server.silent.add(11)
         for _ in range(2):
             with pytest.raises(DeskError, match="did not confirm"):
@@ -563,19 +569,28 @@ def test_a_drag_and_a_key_together_each_get_their_own_answer():
     _run(go())
 
 
-def test_a_part_filled_sell_leaves_no_leftover_stop():
+@pytest.mark.parametrize("known", [True, False], ids=["with its execution", "without a word"])
+def test_shares_sold_elsewhere_meanwhile_leave_no_leftover_stop(known):
     async def go():
         server, desk, _ = await start(100, [order(11, "SELL", 60, stop=16), order(12, "SELL", 40, stop=15), order(13, "SELL", 5, "LMT")])
         real = server.finish
 
         def finish(row):
-            server.held["RKLB"] = 60  # sold elsewhere meanwhile
+            server.held["RKLB"] = 60
+            if known:
+                server.executions.append((row["contract"], Execution(execId="x1", orderId=4, clientId=0, permId=77, shares=40, cumQty=40, price=18,
+                                                                     side="SLD", acctNumber="DU1")))
             real(row)
 
         server.finish = finish
-        await press(desk, "stop_lod")
-        await asyncio.sleep(0.03)
-        assert server.stops() == {11: (60, 16.99)}
+        if known:
+            await press(desk, "stop_lod")
+            await asyncio.sleep(0.03)
+            assert server.stops() == {11: (60, 16.99)}
+        else:
+            with pytest.raises(DeskError, match="IBKR reports 60 shares, the desk expected 100"):
+                await press(desk, "stop_lod")
+            assert server.stops() == {11: (60, 16.99), 12: (40, 16.99)}, "the stops stay until the count is trusted"
 
     _run(go())
 
@@ -678,9 +693,7 @@ def test_an_unconfirmed_close_all_does_not_stop_the_key():
 
 def test_the_other_symbols_stop_is_still_followed_after_an_exit():
     async def go():
-        server, desk, broker = await start(100, [order(11, "SELL", 100, stop=16)])
-        server.held["ABC"] = 50
-        server.row("ABC", 50)
+        server, desk, broker = await start(100, [order(11, "SELL", 100, stop=16)], ABC=50)
         broker.book.quotes["ABC"] = broker.book.quotes["RKLB"]
         server.silent.add(11)
         key = asyncio.ensure_future(press(desk, "stop_lod"))
@@ -691,7 +704,7 @@ def test_the_other_symbols_stop_is_still_followed_after_an_exit():
         assert isinstance(said, DeskError) and _sold(server) == [50] and server.cancelled == []
         server.ib.wrapper.error(11, 201, "IB says no", "")
         assert await until(lambda: "#11" in phone(desk) and "old stop" in phone(desk))
-        assert broker.book.orders[0].stop_price == 16
+        assert next(o for o in broker.book.orders if o.id == "11").stop_price == 16
 
     _run(go())
 
@@ -729,7 +742,7 @@ def test_after_silence_the_real_stop_is_looked_up_and_told(moved, how, monkeypat
         server, desk, broker = await start(100, [order(11, "SELL", 100, stop=16)])
         row = server.orders[(1, 11)]
         server.silent.add(11)
-        server.answer["orders"] = False
+        server.on_change = lambda _number: server.answer.update(orders=False)
         if how == "key":
             with pytest.raises(DeskError):
                 await press(desk, "stop_lod")
@@ -945,9 +958,9 @@ def test_an_opening_range_buy_leaves_an_outside_stop_alone():
     _run(go())
 
 
-def test_too_late_to_cancel_counts_as_a_fill():
+def test_a_filled_order_blocks_sizes_until_its_fill_shows():
     async def go():
-        server, desk, _ = await start(100, [order(11, "SELL", 60, stop=16), order(12, "SELL", 40, "LMT")])
+        server, desk, broker = await start(100, [order(11, "SELL", 60, stop=16), order(12, "SELL", 40, "LMT")])
         server.keep.add(12)
         real = server.ib.client.cancelOrder
 
@@ -956,8 +969,13 @@ def test_too_late_to_cancel_counts_as_a_fill():
             server._soon(lambda: server.ib.wrapper.error(number, 10148, "can not be cancelled, state: Filled", ""))
 
         server.ib.client.cancelOrder = cancel
-        with pytest.raises(DeskError, match="filled while"):
+        with pytest.raises(DeskError, match="#12 may just have filled"):
             await press(desk, "stop_lod")
+        assert server.stops() == {11: (60, 16.99)}
+        assert broker.can_accept("RKLB"), "never blocked for good"
+        _fills(server, 12, 40)
+        assert not broker.unsure()
+        await press(desk, "stop_lod")
         assert server.stops() == {11: (60, 16.99)}
 
     _run(go())
@@ -965,15 +983,9 @@ def test_too_late_to_cancel_counts_as_a_fill():
 
 def test_a_stop_that_is_gone_is_never_called_still_there():
     async def go():
-        server, desk, broker = await start(150, [order(11, "SELL", 100, stop=16), order(12, "SELL", 50, stop=15)])
-        real = broker.read_account
-
-        async def read(end=None):
-            now = await real(end)
-            _fills(server, 11, 100) if (1, 11) in server.orders else None
-            return now
-
-        broker.read_account = read
+        server, desk, _ = await start(150, [order(11, "SELL", 100, stop=16), order(12, "SELL", 50, stop=15)])
+        server.silent.add(11)
+        server.on_change = _once(lambda: _fills(server, 11, 100))
         with pytest.raises(DeskError, match="#11 was not moved: it is Filled") as told:
             await press(desk, "stop_lod")
         assert "still there" not in told.value.message
@@ -1046,7 +1058,7 @@ def test_an_exit_from_the_same_tab_does_not_wait_either(first, action, more, mon
         assert await until(lambda: "c" in tab.acks, 0.4), tab.acks
         assert tab.acks["c"]["ok"] and not tab.acks["a"]["ok"] and not tab.acks["b"]["ok"]
         assert _sold(server) == [100] and not [r for r in server.orders.values() if r["order"].action == "BUY"]
-        assert broker._exits == 0 and not desk.lock.locked()
+        assert not broker._exits and not desk.lock.locked()
         task.cancel()
 
     _run(go())
@@ -1075,7 +1087,7 @@ def test_messages_of_a_tab_keep_their_order_and_a_closed_tab_starts_only_exits(m
         await asyncio.sleep(0)
         tab.inbox.put_nowait(WebSocketDisconnect(1006))
         await asyncio.wait_for(task, 1)
-        assert "d" in seen and "e" in seen and "f" not in seen and broker._exits == 0
+        assert "d" in seen and "e" in seen and "f" not in seen and not broker._exits
 
     _run(go())
 
@@ -1131,7 +1143,6 @@ def test_flatten_sells_shares_a_buy_brought_at_the_last_moment():
 @pytest.mark.parametrize("how", ["manual", "trail"])
 def test_a_new_stop_is_not_held_up_by_a_buy_that_keeps_filling(how, monkeypatch):
     from app.trail import make_trail
-    monkeypatch.setattr(ib_client, "FILL_SETTLE_SECONDS", 1.0)
 
     async def go():
         server, desk, broker = await start(100, [order(20, "BUY", 500, "LMT")])
@@ -1249,7 +1260,7 @@ def test_a_buy_key_right_after_a_fill_the_count_does_not_show_changes_nothing():
         server, desk, _ = await start(0, [order(20, "BUY", 50, "LMT"), order(21, "SELL", 50, parent=20, stop=16)])
         row = server.orders.pop((1, 20))
         server.ib.wrapper.orderStatus(20, "Filled", 50, 0, 18, row["order"].permId, 0, 18, 1, "")
-        with pytest.raises(DeskError, match="just filled"):
+        with pytest.raises(DeskError, match="the desk expected 50.*buy was not sent"):
             await press(desk, "buy_10")
         assert server.covered() == 50 and server.cancelled == []
 
@@ -1258,9 +1269,19 @@ def test_a_buy_key_right_after_a_fill_the_count_does_not_show_changes_nothing():
 
 def test_chasing_a_buy_that_did_not_fill_still_works():
     async def go():
-        server, desk, _ = await start(0, [order(20, "BUY", 50, "LMT"), order(21, "SELL", 50, parent=20, stop=16), order(30, "SELL", 5, stop=15)])
+        server, desk, _ = await start(0, [order(20, "BUY", 50, "LMT"), order(21, "SELL", 50, parent=20, stop=16)])
         await press(desk, "buy_10")
         assert {number for _, number in server.live()} == {101, 102}
+
+    _run(go())
+
+
+def test_a_buy_never_takes_a_stop_that_still_works_although_no_shares_show():
+    async def go():
+        server, desk, _ = await start(0, [order(30, "SELL", 5, stop=15)])
+        with pytest.raises(DeskError, match="stop still works.*buy was not sent.*cancel that stop first"):
+            await press(desk, "buy_10")
+        assert server.covered() == 5 and server.cancelled == server.sent == []
 
     _run(go())
 
@@ -1279,7 +1300,7 @@ def test_an_exit_waiting_in_a_closed_page_is_still_sent(action, more, monkeypatc
         tab.press("c", "stop_lod")
         tab.inbox.put_nowait(WebSocketDisconnect(1006))
         await asyncio.wait_for(task, 2)
-        assert _sold(server) == [100] and broker._exits == 0
+        assert _sold(server) == [100] and not broker._exits
         assert "page lost its link" in phone(desk) and "not sent" in phone(desk)
 
     _run(go())
@@ -1324,6 +1345,31 @@ def test_an_exit_waits_for_the_fill_behind_too_late_to_cancel(code):
     _run(go())
 
 
+@pytest.mark.parametrize("state", ["Filled", "", "Cancelled"])
+def test_too_late_to_cancel_without_a_fill_restores_a_stop_that_can_not_oversell(state):
+    async def go():
+        server, desk, broker = await start(100, [order(11, "SELL", 100, stop=16), order(13, "SELL", 50, "LMT")])
+        real = server.ib.client.cancelOrder
+
+        def cancel(number, *rest):
+            if number != 13:
+                return real(number, *rest)
+            server._soon(lambda: server.ib.wrapper.error(13, 10148, f"can not be cancelled, state: {state}", ""))
+
+        server.ib.client.cancelOrder = cancel
+        if state == "Cancelled":
+            await press(desk, "flatten")
+            assert _sold(server) == [100]
+            return
+        with pytest.raises(DeskError, match="#13 may just have filled.*put back: 50 RKLB @ 16"):
+            await press(desk, "flatten")
+        await asyncio.sleep(0.05)
+        assert _sold(server) == [] and server.covered() == 50 and "RKLB" in desk.bare_notices, "50 may be sold, 50 may be bare"
+        assert await until(lambda: not broker.unsure(), 2) is (state == ""), "only IBKR's own word Filled waits for the fill or the trader"
+
+    _run(go())
+
+
 def test_a_link_blip_does_not_forget_a_fill():
     async def go():
         server, desk, broker = await start(100, [order(11, "SELL", 50, stop=16), order(13, "SELL", 50, "LMT")])
@@ -1332,6 +1378,10 @@ def test_a_link_blip_does_not_forget_a_fill():
         server.ib.wrapper.error(-1, 1100, "lost", "")
         server.ib.wrapper.error(-1, 1102, "restored", "")
         assert await until(lambda: broker.ready)
+        with pytest.raises(DeskError, match="IBKR reports 100 shares, the desk expected 50"):
+            await press(desk, "flatten")
+        assert server.covered() == 50
+        server.held["RKLB"] = 50
         broker.quote_ts["RKLB"] = ib_client.time.monotonic()
         await press(desk, "flatten")
         assert _sold(server) == [50]
@@ -1340,20 +1390,19 @@ def test_a_link_blip_does_not_forget_a_fill():
 
 
 @pytest.mark.parametrize("arrives", [True, False])
-def test_an_exit_waits_for_the_count_of_a_buy_that_just_filled(arrives, monkeypatch):
-    monkeypatch.setattr(ib_client, "FILL_SETTLE_SECONDS", 0.3)
-
+def test_an_exit_waits_for_the_count_of_a_buy_that_just_filled(arrives):
     async def go():
         server, desk, _ = await start(100, [order(11, "SELL", 100, stop=16), order(20, "BUY", 50, "LMT"), order(21, "SELL", 50, parent=20, stop=16)])
         row = server.orders.pop((1, 20))
         server.ib.wrapper.orderStatus(20, "Filled", 50, 0, 18, row["order"].permId, 0, 18, 1, "")
         if arrives:
             asyncio.get_running_loop().call_later(0.12, lambda: server.held.update(RKLB=150))
-        ack = await press(desk, "flatten")
         if arrives:
-            assert _sold(server) == [150] and ack["message"] == "Sent"
+            assert (await press(desk, "flatten"))["message"] == "Sent" and _sold(server) == [150]
         else:
-            assert _sold(server) == [100] and "just bought" in ack["message"] and "just bought" in phone(desk)
+            with pytest.raises(DeskError, match="IBKR reports 100 shares, the desk expected 150.*#11 is still active.*Sell in TWS or IBKR Mobile"):
+                await press(desk, "flatten")
+            assert _sold(server) == [] and server.covered() == 150 and server.cancelled == []
 
     _run(go())
 
@@ -1393,13 +1442,14 @@ def test_the_fill_ledger_counts_stock_only_and_keeps_hand_orders_apart():
         _, _, broker = await start(100, [])
 
         def fill(number, perm, sec="STK"):
-            broker._filled_now(N(contract=N(symbol="RKLB", secType=sec), order=N(clientId=0, orderId=number, permId=perm, action="SELL")), 20, 0)
+            broker._count_order(N(contract=N(symbol="RKLB", secType=sec), order=N(clientId=0, orderId=number, permId=perm, action="SELL"), orderStatus=N(filled=20)))
 
         fill(44, 1, "OPT")
-        assert broker._held("RKLB") == 100
+        assert broker.counts.expected("RKLB") == 100
         fill(0, 501)
         fill(0, 502)
-        assert broker._held("RKLB") == 60
+        fill(0, 502)
+        assert broker.counts.expected("RKLB") == 60
 
     _run(go())
 
@@ -1411,19 +1461,20 @@ def test_a_holding_missing_from_ibs_list_settles_its_sale():
         server.ib.wrapper.orderStatus(11, "Filled", 100, 0, 16, row["order"].permId, 0, 16, 1, "")
         server.held.clear()
         server.ib.wrapper.positions["DU1"].clear()
-        await broker._fresh_positions()
-        assert broker._held("RKLB") == 0 and not broker._late.get("RKLB")
+        assert await broker._share_list(1)
+        assert broker.counts.trusted("RKLB") and "RKLB" not in broker.book.positions
 
     _run(go())
 
 
-def test_an_exit_that_sells_less_than_ibs_count_says_so():
+def test_an_exit_never_sells_less_than_ibs_count_on_a_guess():
     async def go():
         server, desk, _ = await start(100, [order(11, "SELL", 50, stop=16), order(13, "SELL", 50, "LMT")])
         row = server.orders.pop((1, 13))
         server.ib.wrapper.orderStatus(13, "Filled", 50, 0, 18, row["order"].permId, 0, 18, 1, "")
-        ack = await press(desk, "flatten")
-        assert _sold(server) == [50] and "50 of 100 RKLB" in ack["message"] and "no shares are left" in ack["message"]
+        with pytest.raises(DeskError, match="IBKR reports 100 shares, the desk expected 50"):
+            await press(desk, "flatten")
+        assert _sold(server) == [] and server.covered() == 50 and server.cancelled == []
 
     _run(go())
 

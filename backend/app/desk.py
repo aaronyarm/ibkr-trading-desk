@@ -162,6 +162,10 @@ class Desk:
         self.stop_notices: dict[str, str] = {}
         # Stops IB did not move, until the next move works or the trader clears them.
         self.move_notices: dict[str, str] = {}
+        # Symbols whose share count is uncertain. Got it does not clear them: only a clear count does.
+        self.count_notices: dict[str, str] = {}
+        # Shares that may have no stop after a refused exit. Stays until IBKR confirms a stop or the shares are gone.
+        self.bare_notices: dict[str, str] = {}
         self._stop_task: asyncio.Task | None = None
         # What went to Telegram about each symbol, and when. Outlives a short drop, so it is not said twice.
         self._stop_said: dict[str, dict[str, float]] = {}
@@ -269,14 +273,24 @@ class Desk:
             return nullcontext()
         held = [symbol for symbol, position in ib.book.positions.items() if position.qty > 0]
         wanted = str(msg.get("symbol") or ib.book.symbol).strip().upper()
-        if action == "flatten" and wanted in held or action == "panic" and msg.get("confirmed") is True and held:
-            return ib.exit_first()
+        if action == "flatten" and wanted in held:
+            return ib.exit_first([wanted])
+        if action == "panic" and msg.get("confirmed") is True and held:
+            return ib.exit_first(["*"])
         return nullcontext()
+
+    def _order_lock(self, msg: dict):
+        """Orders are planned and sent one at a time, so that two are never sized off the same shares or cash.
+        Flatten and Close all size nothing here: the broker sells what it counts, one action per symbol. So they
+        do not wait for an order of another symbol."""
+        if self.mode in BROKER_MODES and msg.get("type") == "order" and msg.get("action") in EXITS:
+            return nullcontext()
+        return self.lock
 
     def page_gone(self, msg: dict, text: str) -> None:
         """An order message ended badly, or was dropped, after its page had lost the link. Say it on the phone."""
         try:
-            symbol = _plan_symbol(msg) or self._active().book.symbol
+            symbol = str(msg.get("symbol") or "").strip().upper() or _plan_symbol(msg) or self._active().book.symbol
             text = f"The page lost its link. {_describe_request(msg)}: {text}"
             if self.mode in BROKER_MODES:
                 self.alerts.notify(f"{symbol}: {text}", category="protection")
@@ -292,7 +306,7 @@ class Desk:
         ib = None
         entry_plan: dict | None = None
         await self._ensure_opening_range(msg)
-        async with self.lock:
+        async with self._order_lock(msg):
             if self._remember(str(msg.get("id", ""))):
                 raise DeskError("Duplicate order")
             self._require_ready()
@@ -357,7 +371,7 @@ class Desk:
                 elapsed = int((time.perf_counter() - started) * 1_000_000)
                 # Paper: logged only once IB took it, with the time from request to the socket write.
                 sent = [f"Cancel {outbound[1]}"] if isinstance(outbound, tuple) else describe_plan(ib.book, outbound)["lines"]
-                sent_symbol = _plan_symbol(msg) or ib.book.symbol
+                sent_symbol = _plan_symbol(msg) or (outbound.intents[0].symbol if msg.get("action") == "flatten" else ib.book.symbol)
                 self.audit.log(
                     "sent", self.mode, sent_symbol, str(msg.get("id", "")), "; ".join(sent),
                     lines=sent, latency_us=elapsed, **_timing(msg, received_at),
@@ -497,7 +511,25 @@ class Desk:
             self.move_notices.clear()
             await self.push_book()
             return
+        if kind == "countAccept":
+            self._accept_count(msg)
+            await self.push_book()
+            return
         raise DeskError("Unknown message")
+
+    def _accept_count(self, msg: dict) -> None:
+        """Take over IBKR's count for a holding or an order that its list leaves out. Only for the numbers the
+        trader saw, and only with the second confirmation. It sends nothing and cancels nothing."""
+        ib, symbol = self.ib if self.mode in BROKER_MODES else None, str(msg.get("symbol", "")).strip().upper()
+        if ib is None or not ib.ready or not ib.can_accept(symbol):
+            raise DeskError(f"There is nothing to confirm for {symbol} now. Look at the numbers again.")
+        told, expected = ib.counts.told(symbol), ib.counts.expected(symbol)
+        if (_optional_float(msg.get("told")), _optional_float(msg.get("expected"))) != (told, expected):
+            raise DeskError(f"The {symbol} numbers changed: IBKR reports {told:g}, the desk expects {expected:g}. Nothing was changed. Check again.")
+        if msg.get("confirmed") is not True:
+            raise DeskError(f"{symbol}: IBKR reports {told:g} shares, the desk expects {expected:g}. Check IBKR first, then confirm. Nothing was changed.")
+        ib.accept_count(symbol)
+        self.audit.log("reconcile", self.mode, symbol, message=f"{symbol}: the trader checked IBKR and confirmed {told:g} shares. The desk expected {expected:g}.")
 
     async def update_settings(self, values: dict) -> None:
         clean: dict[str, str] = {}
@@ -661,6 +693,7 @@ class Desk:
         from app.ib.client import IbBroker
 
         async with self.lock:
+            await self._let_finish()
             old, self.ib = self.ib, None
             if old is not None:
                 old.close()
@@ -671,6 +704,7 @@ class Desk:
         broker.events = self._broker_event
         broker.on_drop = lambda: self._remember_book(broker)
         broker.on_resync = lambda: self._check_after_resync(broker)
+        broker.load_ledger = self._saved_ledger
         broker.on_moved = lambda symbol: self.move_notices.pop(symbol, None)
         broker.on_unsure = lambda: self.start_stop_check(broker)
         broker.on_panes = self._on_panes
@@ -837,6 +871,7 @@ class Desk:
 
     async def disconnect(self) -> None:
         async with self.lock:
+            await self._let_finish()
             was = self.mode if self.mode in BROKER_MODES else "paper"
             if self.ib is not None:
                 self.ib.close()
@@ -849,6 +884,7 @@ class Desk:
 
     async def use_demo(self) -> None:
         async with self.lock:
+            await self._let_finish()
             if self.ib is not None:
                 self.ib.close()
             self.ib = None
@@ -857,8 +893,32 @@ class Desk:
             self.alerts.tag = ""
         await self._send(self.state())
 
+    async def _let_finish(self) -> None:
+        """Before the link is closed on purpose: an exit between its cancel and its sell must not be cut off,
+        and what the desk knows about the shares is saved."""
+        if isinstance(self.mode, str) and self.mode in BROKER_MODES and hasattr(self.ib, "idle"):
+            await self.ib.idle()
+            self._save_ledger()
+
+    def _save_ledger(self) -> None:
+        if self.mode in BROKER_MODES and hasattr(self.ib, "ledger") and self.ib.book.account_id:
+            snap = self._full_snapshot()
+            self._saved_snapshot = json.dumps(snap, sort_keys=True)
+            self.store.set_setting(_snapshot_key(snap["account"]), self._saved_snapshot)
+
+    def _full_snapshot(self) -> dict:
+        """What the page shows last, and what the next run needs to know about the shares."""
+        snap = self._last_snapshot or _snapshot(self.ib.book)
+        return {**snap, "ledger": self.ib.ledger(), "bare": self.bare_notices} if hasattr(self.ib, "ledger") else snap
+
+    def _saved_ledger(self, account: str) -> dict:
+        saved = json.loads(self.store.get_setting(_snapshot_key(account)) or "{}")
+        self.bare_notices.update(saved.get("bare", {}))
+        return saved.get("ledger", {})
+
     def shutdown(self) -> None:
         if self.ib is not None:
+            self._save_ledger()
             self.ib.close()
             self.ib = None
         self.audit.close()
@@ -1173,10 +1233,16 @@ class Desk:
 
     def _reconcile_view(self) -> dict | None:
         """The reconnect report, with stops that are too large on top."""
-        if not (self.stop_notices or self.move_notices) or self.mode == "demo":
+        if not (self.stop_notices or self.move_notices or self.count_notices or self.bare_notices) or self.mode == "demo":
             return self.reconcile
         base = self.reconcile or {"time": time.time(), "when": "", "account": "", "items": []}
-        notices = [{"kind": "stop-size", "symbol": symbol, "ref": "", "text": text} for symbol, text in [*self.move_notices.items(), *self.stop_notices.items()]]
+        notices = [{"kind": "bare", "symbol": symbol, "ref": "", "text": text} for symbol, text in self.bare_notices.items()]
+        for symbol, text in self.count_notices.items():
+            item = {"kind": "count", "symbol": symbol, "ref": "", "text": text}
+            if self.ib is not None and self.ib.can_accept(symbol):
+                item |= {"told": self.ib.counts.told(symbol), "expected": self.ib.counts.expected(symbol)}
+            notices.append(item)
+        notices += [{"kind": "stop-size", "symbol": symbol, "ref": "", "text": text} for symbol, text in [*self.move_notices.items(), *self.stop_notices.items()]]
         return {**base, "items": notices + base["items"]}
 
     # Stops larger than the position
@@ -1230,7 +1296,10 @@ class Desk:
                     age = {symbol: at - stamp for symbol, (stamp, _) in steady.items()}
                     sure = {symbol for symbol in age if age[symbol] >= STOP_CHECK_CUT_AFTER}
                     found = {item.symbol: item for item in stop_check.findings(now, sure)}
-                    self._stops_fixed(told, cut, fine, found, now)
+                    # Without a certain share count nothing can be said about the stops. The count has its own notice.
+                    unsure = broker.unsure()
+                    found = {symbol: item for symbol, item in found.items() if symbol not in unsure}
+                    self._stops_fixed(told, cut, fine, found, now, unsure)
                     since = {symbol: since.get(symbol, at) for symbol in found}
                     for symbol, item in found.items():
                         if age[symbol] >= STOP_CHECK_SETTLE or at - since[symbol] >= STOP_CHECK_TELL_AFTER:
@@ -1272,7 +1341,7 @@ class Desk:
             cut[item.symbol] = item.cut
         self._tell_stop(told, item.symbol, f"{head} Cutting {change}. Waiting for IBKR.")
 
-    def _stops_fixed(self, told: dict[str, str], cut: dict[str, stop_check.Cut], fine: dict[str, int], found: dict, now) -> None:
+    def _stops_fixed(self, told: dict[str, str], cut: dict[str, stop_check.Cut], fine: dict[str, int], found: dict, now, unsure: dict) -> None:
         for symbol, sent in list(cut.items()):
             # Only what IB itself lists counts as confirmed: the trader may have fixed it by hand.
             if any(o.client == now.client and o.id == sent.id and o.qty == sent.to for o in now.orders):
@@ -1284,7 +1353,7 @@ class Desk:
         for symbol in list(fine):
             if symbol in found:
                 del fine[symbol]
-        for symbol in [symbol for symbol in self._stop_said if symbol not in found]:
+        for symbol in [symbol for symbol in self._stop_said if symbol not in found and symbol not in unsure]:
             # One look can miss an order that IB lists late, so it takes two.
             fine[symbol] = fine.get(symbol, 0) + 1
             if fine[symbol] < 2:
@@ -1315,6 +1384,7 @@ class Desk:
             snap = self._last_snapshot
             if self.mode not in BROKER_MODES or snap is None:
                 continue
+            snap = self._full_snapshot()
             raw = json.dumps(snap, sort_keys=True)
             if raw == self._saved_snapshot:
                 continue
@@ -1533,6 +1603,21 @@ class Desk:
             else:
                 self.move_notices[symbol] = f"{symbol}: {message}"
             self.alerts.notify(f"{symbol}: {message}", category="protection")
+        elif kind == "count":
+            message = f"{symbol}: {data.get('status', '')}" if symbol else str(data.get("status", ""))
+            if not data.get("ok"):
+                self.count_notices[symbol] = message
+            else:
+                self.count_notices.pop(symbol, None)
+                if "Check the size" in message:
+                    self.move_notices[symbol] = message
+            self.alerts.notify(message, category="protection")
+        elif kind == "bare":
+            # No category: this one can not be switched off.
+            message = f"{symbol}: {data.get('status', '')}"
+            self.bare_notices[symbol] = message
+            self.alerts.notify(f"URGENT · {message}")
+            self._on_ib()
         elif kind in {"disconnect", "connect"}:
             message = str(data.get("status", ""))
             if self.mode in BROKER_MODES:
@@ -1541,7 +1626,7 @@ class Desk:
             message = f"Realized {data.get('value')}"
         else:
             message = str(data.get("status", ""))
-        self.audit.log("reconcile" if kind == "stop" else kind, self.mode, symbol, ref, message, **data)
+        self.audit.log("reconcile" if kind in {"stop", "count", "bare"} else kind, self.mode, symbol, ref, message, **data)
         if kind in {"fill", "trail"}:
             self._forget_marks(symbol)
 
@@ -1600,12 +1685,28 @@ class Desk:
             except Exception:
                 log.exception("watch pass failed")
             try:
+                await self.end_bare()
+            except Exception:
+                log.exception("checking the urgent alerts failed")
+            try:
                 async with self.lock:
                     pulled = self._pull_buys()
                 if pulled:
                     self._on_ib()
             except Exception:
                 log.exception("kill switch pass failed")
+
+    async def end_bare(self) -> None:
+        """Take an urgent alert off once IBKR's own lists show that every share has a stop, also one placed in TWS."""
+        ib = self.ib if self.mode in BROKER_MODES else None
+        now = await ib.read_account() if ib is not None and self.bare_notices else None
+        if now is None or self.ib is not ib:
+            return
+        for symbol in [symbol for symbol in self.bare_notices if ib.is_safe(symbol, now)]:
+            del self.bare_notices[symbol]
+            left = "every share has a working stop again" if ib.counts.told(symbol) else "no shares are left"
+            self.alerts.notify(f"{symbol}: {left}. The urgent alert is over.")
+            self._on_ib()
 
     def watch_once(self, now: float | None = None) -> None:
         now = time.monotonic() if now is None else now
@@ -1710,7 +1811,10 @@ class Desk:
     def _plan(self, book, msg: dict) -> Plan:
         action = str(msg.get("action", ""))
         buying = msg.get("side") != "SELL" if msg.get("type") == "manual" else _is_buy(action)
-        view = make_view(book, buying=buying, exiting=msg.get("type") == "order" and action in EXITS)
+        exiting = msg.get("type") == "order" and action in EXITS
+        # Flatten closes the stock its page showed, also when the desk has not moved there yet.
+        symbol = str(msg.get("symbol") or "").strip().upper() if exiting and action == "flatten" else ""
+        view = make_view(book, symbol or None, buying=buying, exiting=exiting)
         if msg.get("type") == "manual":
             return build_manual(
                 view,
@@ -2516,7 +2620,7 @@ def _check_symbol(book, msg: dict) -> None:
     another symbol since (a second device, an alert action), refuse rather than trade the other stock.
     Messages without a symbol (older pages, the desk's own steps) are planned on the desk's symbol."""
     wanted = msg.get("symbol")
-    if wanted in (None, "") or msg.get("action") in DESK_WIDE_ACTIONS:
+    if wanted in (None, "") or msg.get("action") in DESK_WIDE_ACTIONS or msg.get("action") == "flatten":
         return
     wanted = str(wanted).strip().upper()
     if wanted != book.symbol:

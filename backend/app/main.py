@@ -7,7 +7,7 @@ import json
 import logging
 import os
 import subprocess
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from pathlib import Path
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
@@ -145,15 +145,16 @@ async def socket(ws: WebSocket):
         return
     await ws.accept()
     desk.sockets.add(ws)
-    # One message after the other, in the order they came. They are read while an earlier one is still at work,
-    # because Flatten and Close all have to end the wait of a stop key pressed before them in the same tab.
-    waiting: asyncio.Queue = asyncio.Queue()
-    open_, worker = True, None
+    # Messages are read while earlier ones are still at work. Each keeps its turn, except Flatten and Close all:
+    # they start at once, end a stop key or a buy of their symbol that waits, and never wait for another symbol.
+    open_ = True
+    running: list[tuple[str | None, asyncio.Task]] = []
 
-    async def work() -> None:
+    async def work(message: dict, hold, exits: bool, before: list[asyncio.Task]) -> None:
         nonlocal open_
-        while (item := await waiting.get()) is not None:
-            message, hold = item
+        with hold:
+            if before and not exits:
+                await asyncio.wait(before)
             try:
                 order, answer = message.get("type") in tuple(ORDER_TYPES), None
                 # A closed page has shown its orders as lost, so none may start now. An exit still goes:
@@ -169,13 +170,13 @@ async def socket(ws: WebSocket):
                     desk.page_gone(message, answer["message"] if answer else "not sent")
             except Exception:
                 log.exception("a message of the page failed")
-            finally:
-                hold.__exit__(None, None, None)
+            if before and exits:
+                # Keys pressed before the exit must not go out after it. They end as long as it is held.
+                await asyncio.wait(before)
 
     try:
         await ws.send_json(desk.state())
         await ws.send_text(await desk.news.payload_json(desk.state()["symbol"]))
-        worker = asyncio.create_task(work())
         while True:
             raw = await ws.receive_text()
             try:
@@ -186,16 +187,36 @@ async def socket(ws: WebSocket):
                 await ws.send_json({"type": "ack", "id": "", "ok": False, "message": "Message is not JSON"})
                 continue
             hold = desk.exit_first(message)
-            hold.__enter__()
-            await waiting.put((message, hold))
+            exits = not isinstance(hold, nullcontext)
+            symbol = str(message.get("symbol") or "").strip().upper() if exits and message.get("action") == "flatten" else ""
+            # Only an exit of a named symbol lets later messages of other symbols pass.
+            wanted = str(message.get("symbol") or "").strip().upper() if message.get("type") in tuple(ORDER_TYPES) else ""
+            running = [(name, task) for name, task in running if not task.done()]
+            before = [task for name, task in running if not name or not wanted or name == wanted]
+            # The hold starts now, before the earlier messages get another turn.
+            held = _Held(hold)
+            running.append((symbol, asyncio.create_task(work(message, held, exits, before))))
     except WebSocketDisconnect:
         pass
     finally:
         open_ = False
         desk.sockets.discard(ws)
-        if worker is not None:
-            await waiting.put(None)
-            await worker
+        if running:
+            await asyncio.wait([task for _, task in running])
+
+
+class _Held:
+    """A context that was entered already and only has to end."""
+
+    def __init__(self, context):
+        self.context = context
+        context.__enter__()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_error):
+        self.context.__exit__(None, None, None)
 
 
 async def _handle(message: dict) -> dict:

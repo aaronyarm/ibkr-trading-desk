@@ -21,7 +21,6 @@ def todo(why):
 
 
 ALL = todo("F3: the All key does not wait until IB has cancelled the stop")
-RESTART = todo("After a reconnect the desk works with a list that IB did not send in full")
 
 
 def fill(server, number, *parts):
@@ -211,7 +210,6 @@ def test_a_restart_with_full_lists_reports_nothing():
     _run(go())
 
 
-@RESTART
 @pytest.mark.parametrize("what", LOST)
 def test_a_missing_share_list_is_not_called_a_closed_position(what):
     async def go():
@@ -223,7 +221,6 @@ def test_a_missing_share_list_is_not_called_a_closed_position(what):
     _run(go())
 
 
-@RESTART
 def test_a_share_list_that_stays_empty_never_brings_the_advice_to_cancel_the_stop(monkeypatch):
     """The desk saw the shares before the restart and no order sold them, so the list is what is wrong."""
     async def go():
@@ -238,7 +235,6 @@ def test_a_share_list_that_stays_empty_never_brings_the_advice_to_cancel_the_sto
     _run(go())
 
 
-@RESTART
 @pytest.mark.parametrize("what", LOST)
 def test_a_buy_after_a_restart_never_takes_the_stop_of_shares_the_desk_cannot_see(what):
     async def go():
@@ -254,7 +250,6 @@ def test_a_buy_after_a_restart_never_takes_the_stop_of_shares_the_desk_cannot_se
     _run(go())
 
 
-@RESTART
 def test_close_all_after_a_restart_never_takes_a_stop_without_selling_the_shares():
     async def go():
         server, desk, broker = await two_holdings()
@@ -270,7 +265,6 @@ def test_close_all_after_a_restart_never_takes_a_stop_without_selling_the_shares
     _run(go())
 
 
-@RESTART
 def test_flatten_after_a_restart_never_sells_beside_a_stop_the_desk_cannot_see():
     async def go():
         server, desk, broker = await two_holdings()

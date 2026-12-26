@@ -11,6 +11,7 @@ from app.errors import DeskError
 from app.hotkeys import View, build_manual, build_plan
 from app.ib.client import IbBroker, _num, is_paper_account
 from app.store import Store
+from tests.fakes import Lists, holds
 
 
 def _run(coro):
@@ -173,7 +174,7 @@ def test_ib_unset_double_and_paper_accounts():
     assert not is_paper_account("U1234567")
 
 
-class _FakeIB:
+class _FakeIB(Lists):
     def __init__(self):
         self.placed = []
         self.cancelled = []
@@ -218,6 +219,7 @@ def _paper_broker():
     broker.ready = True
     broker.book.symbol = "RKLB"
     broker.book.quotes["RKLB"] = Quote(18.41, 18.43, 18.42, 18.3, 19, 17, 1000)
+    holds(broker)
     return broker
 
 

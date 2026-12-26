@@ -11,6 +11,7 @@ import pytest
 from ib_async import IB, Contract, Order, OrderState
 
 from app import desk as desk_module
+from app import share_count
 from app.book import Quote
 from app.desk import Desk
 from app.errors import DeskError
@@ -43,7 +44,9 @@ class Server:
         self.up = True
         self.sent = []  # (order id, size) of every order the desk places or changes
         self.cancelled = []
-        self.answer = {"positions": True, "orders": True}
+        self.answer = {"positions": True, "orders": True, "executions": True}
+        self.executions = []  # (contract, execution) that IB gives when it is asked for today's
+        self.ended = []  # rows of orders that ended today
         self.on_place = "accept"
         self.reads = 0
         self.before_orders = None  # called with the count of order reads, before IB answers
@@ -59,6 +62,8 @@ class Server:
         client.reqPositions = lambda: self._soon(self._positions)
         client.reqAllOpenOrders = lambda: self._soon(lambda: self._orders(None))
         client.reqOpenOrders = lambda: self._soon(lambda: self._orders(1))
+        client.reqExecutions = lambda number, _filter: self._soon(lambda: self._executions(number))
+        client.reqCompletedOrders = lambda _own: self._soon(self._completed)
         client.placeOrder = self._place
         client.cancelOrder = lambda order_id, *_: self.cancelled.append(order_id)
         client.updateReqId = lambda *_: None
@@ -81,6 +86,18 @@ class Server:
         for symbol, qty in self.held.items():
             self.row(symbol, qty)
         self.ib.wrapper.positionEnd()
+
+    def _executions(self, number):
+        if not self.answer.get("executions", True):
+            return
+        for contract, execution in self.executions:
+            self.ib.wrapper.execDetails(number, contract, execution)
+        self.ib.wrapper.execDetailsEnd(number)
+
+    def _completed(self):
+        for row in self.ended:
+            self.ib.wrapper.completedOrder(row["contract"], row["order"], OrderState(status=row["status"]))
+        self.ib.wrapper.completedOrdersEnd()
 
     def row(self, symbol, qty):
         contract = Contract(symbol=symbol, secType="STK", conId=1 if symbol == "RKLB" else 2, currency="USD")
@@ -132,6 +149,9 @@ def quick(monkeypatch):
     monkeypatch.setattr(desk_module, "STOP_CHECK_CUT_AFTER", 0.03, raising=False)
     monkeypatch.setattr(desk_module, "STOP_CHECK_LATER", (0.1, 0.2), raising=False)
     monkeypatch.setattr(ib_client, "READ_WAIT_SECONDS", 0.03, raising=False)
+    monkeypatch.setattr(ib_client, "AGREE_SECONDS", 0.4)
+    monkeypatch.setattr(ib_client, "AGREE_PAUSE_SECONDS", 0.03)
+    monkeypatch.setattr(ib_client, "COUNT_LOOK_SECONDS", 0.03)
 
 
 async def restart(server, desk=None):
@@ -217,6 +237,8 @@ def test_the_lowest_stop_is_cut_first():
 
 @pytest.mark.parametrize("path", ["gateway drop", "link restored"])
 def test_every_other_way_back_runs_the_check(path, monkeypatch):
+    monkeypatch.setattr(share_count, "STEADY_SECONDS", 0.1)  # the shares were sold elsewhere, without a word
+
     async def go():
         server = Server({"RKLB": 100}, [order(11, "SELL", 100)])
         desk, broker = await restart(server)
@@ -533,8 +555,6 @@ class SlowList:
 @pytest.mark.parametrize("first", ["check", "sell"])
 def test_a_slow_share_list_never_makes_close_all_drop_a_position(monkeypatch, first):
     """One gives up waiting, the other asks again and gets the tail of the first answer: a holding seems gone."""
-    monkeypatch.setattr(ib_client, "POSITIONS_WAIT_SECONDS", 0.03 if first == "sell" else 0.2)
-
     async def go():
         server = Server({"RKLB": 100, "NVDL": 50}, [])
         desk, broker = await restart(server)
@@ -545,9 +565,9 @@ def test_a_slow_share_list_never_makes_close_all_drop_a_position(monkeypatch, fi
         both = {"RKLB": 100, "NVDL": 50}
         if first == "check":
             assert await broker.read_account() is None
-            await broker._fresh_positions()
+            await broker._share_list(0.2)
         else:
-            await broker._fresh_positions()
+            assert not await broker._share_list(0.03)
             now = await broker.read_account()
             assert now is None or {h.symbol: h.qty for h in now.holdings} == both
         assert {s: p.qty for s, p in broker.book.positions.items()} == both
@@ -606,12 +626,11 @@ def test_a_sell_does_not_trust_the_first_list_after_a_lost_answer():
         desk._stop_task.cancel()
         broker._doubt["positions"] = 2
         server.held.clear()
-        await broker._fresh_positions()
-        assert broker.book.positions["RKLB"].qty == 40
-        for _ in range(2):
-            await broker.read_account()
-        await broker._fresh_positions()
-        assert "RKLB" not in broker.book.positions
+        await asyncio.sleep(0.03)
+        assert not await broker._share_list(1) and broker.counts.told("RKLB") == 40
+        assert not await broker._share_list(1) or broker.counts.missing("RKLB")
+        assert await broker._share_list(1)
+        assert broker.counts.missing("RKLB") and broker.book.positions["RKLB"].qty == 40, "missing is not sold"
 
     _run(go())
 
@@ -698,6 +717,7 @@ def test_orders_that_ib_lists_late_are_still_checked():
 
 
 def test_an_empty_share_list_after_login_does_not_say_cancel_the_stop(monkeypatch):
+    monkeypatch.setattr(share_count, "STEADY_SECONDS", 0.1)
     monkeypatch.setattr(desk_module, "STOP_CHECK_CUT_AFTER", 0.3)
 
     async def go():
@@ -855,6 +875,23 @@ def test_the_end_of_a_buy_never_cuts_its_stop_below_what_it_bought(size, want):
     _run(go())
 
 
+@pytest.mark.parametrize("held,bought,stops", [
+    (100, 100, [order(21, "SELL", 100, parent=20)]),
+    (40, 40, [order(21, "SELL", 30, parent=20)]),
+    (140, 40, [order(9, "SELL", 100), order(21, "SELL", 40, parent=20)]),
+], ids=["filled whole", "stop is smaller", "stop of older shares"])
+def test_the_end_of_a_buy_leaves_stops_that_fit_alone(held, bought, stops):
+    async def go():
+        server = Server({"RKLB": held}, [order(20, "BUY", 100, "LMT", filled=bought), *stops])
+        desk, _ = await restart(server)
+        desk._stop_task.cancel()
+        server.ib.wrapper.orderStatus(20, "Filled" if bought == 100 else "Cancelled", bought, 100 - bought, 0, 9120, 0, 0, 1, "")
+        await asyncio.sleep(0.1)
+        assert server.sent == [] and server.cancelled == []
+
+    _run(go())
+
+
 @pytest.mark.parametrize("answer", ["silent", "reject"])
 def test_a_stop_that_could_not_be_cut_after_a_buy_is_told(answer, monkeypatch):
     monkeypatch.setattr(ib_client, "LIVE_LOOK_SECONDS", 0.02)
@@ -905,7 +942,7 @@ def test_an_order_placed_by_hand_under_the_desks_client_id_is_not_the_desks():
 
 
 @pytest.mark.parametrize("gone", [False, True])
-def test_a_list_that_misses_a_holding_is_asked_again(gone):
+def test_a_holding_missing_from_the_list_stays_until_ib_shows_it_again(gone):
     async def go():
         server = Server({"RKLB": 100}, [])
         desk, broker = await restart(server)
@@ -920,8 +957,10 @@ def test_a_list_that_misses_a_holding_is_asked_again(gone):
             server.ib.wrapper.positionEnd()
 
         server.ib.client.reqPositions = lambda: server._soon(short)
-        await broker._fresh_positions()
-        assert len(asked) == 2 and ("RKLB" in broker.book.positions) is not gone
+        await broker._share_list(1)
+        assert broker.counts.missing("RKLB") and not broker.counts.trusted("RKLB")
+        await broker._share_list(1)
+        assert broker.counts.trusted("RKLB") is not gone and "RKLB" in broker.book.positions
 
     _run(go())
 
@@ -931,7 +970,10 @@ def test_a_list_that_misses_a_holding_is_asked_again(gone):
 
 @pytest.mark.parametrize("code", [135, 136, 999])
 @pytest.mark.parametrize("gone", [True, False])
-def test_an_odd_answer_to_a_cancel_is_checked_and_does_not_block_exits(code, gone):
+def test_an_odd_answer_to_a_cancel_is_checked_and_does_not_block_exits_for_long(code, gone, monkeypatch):
+    monkeypatch.setattr(ib_client, "TOO_LATE_SECONDS", 0.5)
+    monkeypatch.setattr(ib_client, "AGREE_AGAIN_SECONDS", 0.2)
+
     async def go():
         server = Server({"RKLB": 100}, [order(11, "SELL", 100)])
         desk, broker = await restart(server)
@@ -944,6 +986,11 @@ def test_an_odd_answer_to_a_cancel_is_checked_and_does_not_block_exits(code, gon
             server.ib.client.cancelOrder = lambda number, *_: server._soon(lambda: server.ib.wrapper.error(number, 999, "?", ""))
         plan = Plan(cancel="symbol", intents=[Intent("RKLB", "SELL", 100, "MKT")])
         if gone:
+            if code != 999:
+                # It may have filled just before, so the first press is refused.
+                with pytest.raises(DeskError, match="#11 may just have filled"):
+                    await broker.send(plan)
+                assert server.sent == [] and await until(lambda: not broker.unsure(), 2)
             await broker.send(plan)
             assert len(server.sent) == 1
         else:

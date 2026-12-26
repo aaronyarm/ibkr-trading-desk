@@ -9,6 +9,7 @@ from app.bars import NY
 from app.desk import Desk, diff_snapshots
 from app.errors import DeskError
 from app.health import STALE_SECONDS, assess, in_regular_session
+from tests.fakes import holds
 from tests.test_review_fixes import _paper_broker
 
 
@@ -37,8 +38,8 @@ def test_regular_session_window():
 def _paper_desk():
     desk = Desk()
     broker = _paper_broker()
-    broker.book.positions["RKLB"] = __import__("app.book", fromlist=["Position"]).Position("RKLB", 100, 17.0)
-    broker.book.account_id = "DU1"
+    broker.counts = type(broker.counts)()
+    holds(broker, RKLB=100)
     desk.ib = broker
     desk.mode = "paper"
     return desk, broker
