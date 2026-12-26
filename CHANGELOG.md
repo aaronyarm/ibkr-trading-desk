@@ -6,6 +6,26 @@ Sections: **Added** (new features), **Changed** (behaviour changes), **Fixed** (
 
 ---
 
+## 2026-12-27 — One trusted share count
+
+### Safety
+
+- **The desk sells, buys or moves a stop only when IBKR's share count matches the fills it knows.** Before, several timers and special cases each guessed what a late count meant, and in rare orders of events an exit could sell more than you held or leave bought shares without a stop. One shared count replaces them all.
+- **When the two do not match, nothing is sent and your stops stay.** Within a few seconds you see IBKR's count, the count the desk expected, whether each stop is still active, and "Sell in TWS or IBKR Mobile". Other symbols are not held up.
+- **Trades made elsewhere and stock splits clear by themselves**: at once when IBKR reports the execution, else after its count held still for 30 seconds. A fill that arrives after that is never counted twice.
+- **A holding or an order that is missing from IBKR's list is not taken for sold or cancelled.** Buys and Close all leave its stop alone. If it is really gone you can confirm that, in two steps that show both counts. "Got it" never does this.
+- **Shares that may have no stop bring an urgent alert at once**, on the page and on Telegram, when a Flatten cancelled the stop, could not sell and could not put every stop back. It stays until IBKR shows a stop again.
+- **A stop that still works while IBKR shows no shares** is never cancelled by a buy key or Close all any more. Cancel it yourself if you hold none.
+
+### Changed
+
+- A stop key sends nothing when IBKR does not answer with its full lists. Before, it still moved the price.
+- An exit that IBKR's count does not support is refused. Before, it sold the smaller number.
+
+1,147 tests.
+
+---
+
 ## 2026-12-25 — Stale chart loads are cancelled
 
 ### Changed

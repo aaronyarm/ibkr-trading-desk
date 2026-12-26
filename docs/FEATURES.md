@@ -251,7 +251,7 @@ A stop is refused if the price is already through it.
 - Exits never wait for the confirm card and are never blocked by the kill switch, the feed watchdog or the live guard.
 - A sell can never be larger than the position. Resting stops shrink when a sell takes shares.
 - A sell that replaces working orders waits for IB to confirm the old ones are cancelled (up to 2 s). It is refused if the cancel is not confirmed, if an old sell filled meanwhile, or if the position no longer covers it. This prevents two sells filling into a short.
-- Before every sell the desk asks IB for its current position count (1.5 s, then it uses the streamed count).
+- Before every order the desk checks that IB's share count matches the fills it knows. If not, it sends nothing, keeps your stops and tells you both counts (see [Order safety](ORDER_SAFETY.md#one-trusted-share-count)).
 
 ---
 
@@ -407,6 +407,8 @@ When `DESK_EP_URL` points at the EP Desk scanner on the same server, names the s
 ## Reconnect report
 
 The desk saves a snapshot of positions and open orders every 5 seconds. After a Gateway drop or a desk restart, it compares the snapshot with what IB reports and lists every difference: positions that changed, orders filled or cancelled while away, orders placed outside the desk. The list stays until dismissed, and each line is in the Log.
+
+**Share count lines.** When IB's share count and the desk's do not match, a line shows both numbers and orders for that symbol wait. It goes away by itself once they match. Only when IB's list leaves out a holding or an order does the line carry a button, **IBKR is right about …**: look in TWS or IBKR Mobile first, then confirm a second time. It cancels nothing. **Got it** does not clear these lines, nor the red **URGENT** line about shares that may have no stop.
 
 **Stops larger than the position.** After every connect, reconnect and restored link, the desk also asks IB for the full list of positions and open orders and compares each symbol's stops with the shares held. A stop that would sell more than you hold is shown at the top of the report and sent to Telegram. When it is safe the desk cuts the stop to fit; otherwise it only tells you. The rules are in `ORDER_SAFETY.md`.
 

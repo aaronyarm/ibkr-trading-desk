@@ -28,7 +28,8 @@ One Python process (the desk) owns the IB connection, the order path, alerts, tr
 | `desk.py` | The desk: mode switching, `submit` (the order path and every guard), previews, settings, trails, custom buttons, alert actions, watchdog loops, Telegram events, reconnect report, state snapshots for the page |
 | `hotkeys.py` | Pure order planning, no network: every action → a `Plan` of `Intent`s (orders) and `Modify`s. Sizing (`size_for_risk`), stop levels, tick rounding (`round_up`, `round_down`) |
 | `book.py` | The in-memory book (quotes, positions, orders, fills, panes, settings), `make_view` (what a hotkey sees), `fit_sells`, `plan_moves`, `describe_plan` (preview), per-mode settings, `FakeBroker` (demo mode) |
-| `ib/client.py` | `IbBroker`, the IB adapter on ib_async: connect, sync, account gate, streams (quotes, depth, tape, bars, PnL), `send` (cancel-confirm-replace, position recount, place), bracket trim, status/fill/error handlers, reconnect loop, heartbeat |
+| `ib/client.py` | `IbBroker`, the IB adapter on ib_async: connect, sync, account gate, streams (quotes, depth, tape, bars, PnL), `send` (trusted count, cancel-confirm, count again, place), bracket trim, status/fill/error handlers, reconnect loop, heartbeat |
+| `share_count.py` | One trusted share count per symbol: IB's count against the known fills, and when a new count is taken over. Pure |
 | `ib/session.py` | Localhost and port-per-mode checks; reconnect backoff |
 | `gateway.py` | Paper and live Gateway targets from the environment; start/stop the systemd units; `modes()` for the page |
 | `health.py` | Watchdog: `assess` (IB answering, book synced, RTH quote age), `entry_check` (data type, quote age 4:00–20:00), session helpers |
@@ -57,6 +58,7 @@ One Python process (the desk) owns the IB connection, the order path, alerts, tr
 | `chartExtras.tsx` | Levels and studies menus, RS line, overlays |
 | `indicators.ts` | EMA, SMA, VWAP, ATR, Donchian, Keltner on the page |
 | `TradePanel.tsx` | Entry planner, manage, trail, ticket, news tabs |
+| `ReconcilePanel.tsx` | Reconnect report, share count lines with their two-step confirm, urgent line |
 | `BookPanel.tsx` | Positions, orders, fills, tape, depth, Flatten / Close all |
 | `Watchlist.tsx`, `watchColumns.ts` | Lists, columns, heat, sorting |
 | `AlertsPanel.tsx` | Price alerts, Telegram categories, the chime |
