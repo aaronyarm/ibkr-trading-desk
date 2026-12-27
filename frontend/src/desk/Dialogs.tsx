@@ -33,8 +33,31 @@ function Dialog(props: { open: boolean; title: string; onClose: () => void; chil
   );
 }
 
+/** Another exit or stop key too soon after the last: nothing was sent yet. */
+export function CheckFirstDialog(props: { message: string; onDrop: () => void; onSend: () => void }) {
+  return (
+    <Dialog
+      open={Boolean(props.message)}
+      title="Check IBKR first"
+      onClose={props.onDrop}
+      foot={
+        <>
+          <button className="btn" onClick={props.onDrop}>
+            Do not send
+          </button>
+          <button className="btn primary danger" onClick={props.onSend}>
+            I checked IBKR, send it
+          </button>
+        </>
+      }
+    >
+      <p>{props.message}</p>
+    </Dialog>
+  );
+}
+
 /** Close all sells every position at market. It goes only after the trader types the words. */
-export function CloseAllDialog(props: { open: boolean; live: boolean; positions: number; onClose: () => void; onConfirm: () => void }) {
+export function CloseAllDialog(props: { open: boolean; live: boolean; positions: number; checks: Record<string, string>; onClose: () => void; onConfirm: () => void }) {
   const [words, setWords] = useState("");
   const ok = words.trim().toLowerCase() === "close all";
   useEffect(() => {
@@ -65,6 +88,16 @@ export function CloseAllDialog(props: { open: boolean; live: boolean; positions:
         Cancels every working order, stops included, and sells all {props.positions} position{props.positions === 1 ? "" : "s"} at market
         {props.live ? ", with real money, long-term holdings included" : ""}.
       </p>
+      {Object.keys(props.checks).length ? (
+        <div className="lock-note">
+          Check your shares and orders in IBKR first:
+          {Object.entries(props.checks).map(([symbol, why]) => (
+            <div key={symbol}>
+              <b>{symbol}</b>: {why}
+            </div>
+          ))}
+        </div>
+      ) : null}
       <input
         className="live-word"
         autoFocus

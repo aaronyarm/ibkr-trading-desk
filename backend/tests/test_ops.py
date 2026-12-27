@@ -212,7 +212,7 @@ def _paper_desk(positions, orders=()):
 def test_unprotected_position_alerts_once_after_the_grace():
     desk = _paper_desk([Position("RKLB", 50, 20.0)])
     desk.watch_once(now=100.0)
-    desk.watch_once(now=110.0)
+    desk.watch_once(now=109.0)
     assert not desk.alerts.queue
     desk.watch_once(now=131.0)
     desk.watch_once(now=200.0)

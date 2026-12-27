@@ -202,6 +202,14 @@ tr.done td { opacity: 0.75; }
 .reconcile li.order-new { border-left: 3px solid var(--orh); }
 .reconcile-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }
 
+/* Stop problems stay on screen until they are fixed. They never cover the keys: clicks go through. */
+.stop-alerts {
+  position: fixed; bottom: 34px; left: 50%; transform: translateX(-50%); z-index: 44; width: min(620px, calc(100vw - 32px));
+  background: var(--raised); color: var(--text); border: 2px solid var(--down); border-radius: 10px; padding: 8px 12px; font-size: 13px; pointer-events: none;
+}
+.reconcile .holdings { max-height: 28vh; overflow: auto; }
+.reconcile .holdings + .holdings { margin-top: 8px; }
+
 /* Hotkey editor */
 dialog.wide { width: min(960px, calc(100vw - 32px)); }
 .key-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px 18px; max-height: min(62vh, 640px); overflow: auto; }

@@ -156,7 +156,7 @@ function MacroForm(props: { macro?: Macro; onSave: (macro: Omit<Macro, "lines">)
         >
           <option value="">+ Add a step…</option>
           {STEP_CHOICES.map((choice, index) => (
-            <option key={choice.label} value={index}>
+            <option key={choice.label} value={index} hidden={choice.label === "Sell all"}>
               {choice.label}
             </option>
           ))}

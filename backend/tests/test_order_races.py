@@ -186,7 +186,7 @@ def test_same_buy_after_the_window_goes_out(monkeypatch):
 def test_sells_are_never_held_back_as_repeats(monkeypatch):
     desk, sent = _desk(monkeypatch)
     _run(desk.submit({"type": "order", "id": "a", "action": "sell_50"}))
-    _run(desk.submit({"type": "order", "id": "b", "action": "sell_50"}))
+    _run(desk.submit({"type": "order", "id": "b", "action": "sell_50", "checked": ["RKLB", "SOUN"]}))
     assert len(sent.plans) == 2
 
 

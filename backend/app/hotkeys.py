@@ -14,6 +14,8 @@ NY = ZoneInfo("America/New_York")
 # IB takes market-on-open orders until 9:28 New York (Nasdaq's cutoff; NYSE's is 9:28 too).
 MOO_CUTOFF_MINUTES = 9 * 60 + 28
 MOO_ACTIONS = {f"moo_{size}_{basis}" for size in ("100", "50") for basis in ("pct", "l3")}
+# It sent its sell before IBKR confirmed that the stop was cancelled, so both could fill.
+ALL_OFF = "\"All\" at the bid is turned off. Use Flatten to sell everything."
 RISK_BUYS = {f"buy_{size}_{basis}" for size in ("100", "50") for basis in ("lod", "mid", "l3", "pct")}
 # Opening range breakouts: buy_orh_1 / buy_orh_5 risk 1R, the _50 keys half of it.
 ORH_BUYS = {"buy_orh_1", "buy_orh_5", "buy_orh_1_50", "buy_orh_5_50"}
@@ -358,10 +360,7 @@ def build_plan(view: View, action: str, price: float | None, shares: int | None)
         return Plan(intents=[Intent(symbol, "SELL", qty, "LMT", limit_price=_bid_sell(view), label="sell 50")])
 
     if action == "sell_100":
-        _require_long(view.qty, view.qty)
-        return Plan(
-            intents=[Intent(symbol, "SELL", view.qty, "LMT", limit_price=_bid_sell(view), label="sell 100")]
-        )
+        raise DeskError(ALL_OFF)
 
     if action == "sell_pct":
         # A custom button's sell: the share count is worked out by the desk from the long.

@@ -248,6 +248,12 @@ export type DeskState = {
   history: PastOrder[];
   health: Health;
   reconcile: Reconcile | null;
+  // Synced with IBKR since the trader last confirmed the holdings: buys are off until then.
+  holdingsCheck?: boolean;
+  // Positions with no stop, or stops that do not match the shares, past the grace.
+  stopAlerts?: string[];
+  // Held symbols whose next exit asks first, and why.
+  exitChecks?: Record<string, string>;
   drawings: Drawing[];
 };
 

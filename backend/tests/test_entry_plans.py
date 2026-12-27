@@ -101,6 +101,7 @@ def test_only_sent_entries_are_kept():
         # The order is out: a plan that cannot be logged must not read as a failed send.
         real = desk.audit.log
         desk.audit.log = lambda kind, *args, **kw: broken() if kind == "plan" else real(kind, *args, **kw)
+        desk._active().book.orders.clear()  # the first buy is done: a second waits while one is open
         ack = await desk.submit({"type": "manual", "id": "t2", "side": "BUY", "qty": 6, "orderType": "LMT", "price": 20})
         assert ack["ok"]
 
