@@ -59,7 +59,7 @@ def test_daily_loss_limit_blocks_entries_but_never_exits():
         preview = await desk.preview({"kind": "order", "action": "buy_50_lod", "key": "k"})
         assert preview["ok"] is False and "locked" in preview["message"]
         await desk.submit({"type": "order", "id": "x1", "action": "sell_33"})
-        await desk.submit({"type": "order", "id": "x2", "action": "stop_be"})
+        await desk.submit({"type": "order", "id": "x2", "action": "stop_be", "checked": ["RKLB"]})
         assert desk.audit.recent(1, kind="lock")
 
     _run(go())
@@ -73,7 +73,7 @@ def test_losing_trade_limit_and_zero_means_off():
         assert desk.state()["guard"]["locked"] is False
         await desk._set_symbol("NVDL")
         # NVDL is held at 46.50 and trades near 44, so selling it is a loser.
-        await desk.submit({"type": "order", "id": "s1", "action": "sell_100"})
+        await desk.submit({"type": "order", "id": "s1", "action": "flatten"})
         assert desk.audit.losing_trades(mode="demo") == 1
         with pytest.raises(DeskError, match="1 losing trade today"):
             await desk.submit({"type": "manual", "id": "b1", "side": "BUY", "qty": 1, "orderType": "MKT"})
@@ -183,10 +183,10 @@ def test_an_order_for_a_symbol_the_desk_left_is_refused():
         desk = Desk()
         await desk._set_symbol("NVDL")
         with pytest.raises(DeskError, match="moved to NVDL"):
-            await desk.submit({"type": "order", "id": "o1", "action": "sell_100", "symbol": "RKLB"})
+            await desk.submit({"type": "order", "id": "o1", "action": "flatten", "symbol": "RKLB"})
         with pytest.raises(DeskError, match="moved to NVDL"):
             await desk.submit({"type": "manual", "id": "o2", "side": "BUY", "qty": 1, "orderType": "MKT", "symbol": "RKLB"})
-        preview = await desk.preview({"kind": "order", "action": "sell_100", "symbol": "RKLB", "key": "k"})
+        preview = await desk.preview({"kind": "order", "action": "flatten", "symbol": "RKLB", "key": "k"})
         assert preview["ok"] is False and "moved to NVDL" in preview["message"]
         await desk.control({"type": "macro", "op": "save", "macro": {"name": "Third", "steps": [{"do": "sell", "pct": 33}]}})
         with pytest.raises(DeskError, match="moved to NVDL"):
@@ -195,7 +195,7 @@ def test_an_order_for_a_symbol_the_desk_left_is_refused():
         await desk.submit({"type": "order", "id": "o3", "action": "sell_33", "symbol": "nvdl"})
         await desk.submit({"type": "manual", "id": "o4", "side": "BUY", "qty": 1, "orderType": "MKT"})
         # Close all never names a symbol and is never held back by one.
-        await desk.submit({"type": "order", "id": "o5", "action": "panic", "confirmed": True, "symbol": "RKLB"})
+        await desk.submit({"type": "order", "id": "o5", "action": "panic", "confirmed": True, "symbol": "RKLB", "checked": ["NVDL"]})
 
     _run(go())
 

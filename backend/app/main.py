@@ -16,7 +16,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.desk import Desk
-from app.errors import DeskError
+from app.errors import DeskError, NeedsCheck
 from app.store import Store
 
 log = logging.getLogger("desk")
@@ -176,6 +176,8 @@ async def _handle(message: dict) -> dict:
             return {"type": "ack", "id": message_id, **ack}
         await desk.control(message)
         return {"type": "ack", "id": message_id, "ok": True, "message": ""}
+    except NeedsCheck as exc:
+        return {"type": "ack", "id": message_id, "ok": False, "message": exc.message, "check": exc.symbols}
     except DeskError as exc:
         return {"type": "ack", "id": message_id, "ok": False, "message": exc.message}
     except Exception:

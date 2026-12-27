@@ -172,6 +172,8 @@ class IbBroker:
         # Set by the desk: called right before a drop clears anything, and after every resync.
         self.on_drop = None
         self.on_resync = None
+        # How many times the book was read from IB. The desk asks for the holdings to be confirmed after each.
+        self.syncs = 0
         # Set by the desk: called when a chart load lands, so the page gets the new bars.
         self.on_panes = None
         self._last_status: dict[int, str] = {}
@@ -340,6 +342,7 @@ class IbBroker:
                 self._pnl = self.ib.reqPnL(self.book.account_id)
             except Exception as exc:
                 log.warning("PnL stream failed: %s", exc)
+        self.syncs += 1
         self.ready = True
 
     async def open_streams(self) -> None:

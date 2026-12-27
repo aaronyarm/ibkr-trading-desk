@@ -17,9 +17,12 @@ key press / button / alert / custom button
       ├─ build the plan (hotkeys.py, pure)
       ├─ fit_sells: sells inside the position, stops shrink to what is left
       ├─ kill switch (daily loss)             buys only
+      ├─ holdings confirmed since the sync?   buys only
       ├─ health: IB answering, quote live and fresh   buys only
       ├─ live guard: confirm + live cap        buys only, live only
       ├─ double press                          buys only
+      ├─ another buy open on the symbol?      buys only
+      ├─ second exit too soon or unfinished?  ask once, then send
       └─ IbBroker.send()  (under the order lock)
            ├─ cancel the symbol's working orders, wait for IB to confirm (≤ 2 s)
            ├─ ask IB for the position count (≤ 1.5 s)
@@ -51,6 +54,15 @@ key press / button / alert / custom button
 | Double press | The same buy (symbol, size, type) within the double-press window → refused | `desk._enforce_repeat` |
 | Moved buys | Dragging a working buy limit **up**, or moving a buy stop either way, passes the kill switch, size caps, IB health, quote checks, live confirm and live cap like a new buy. Dragging a buy limit down is always free. The attached stop does not move with the entry, so the live confirm card shows the new risk | `desk._enforce_move` |
 
+## Warnings and questions (`caution.py`)
+
+These may only warn, ask, or block a buy or "All". They never send, change or cancel an order themselves, and one confirm always lets Flatten and Close all through (`test_caution.py` tries every mix).
+
+- **"All" at the bid is off**, as a key and as a "Sell all" step in a custom button. Use Flatten.
+- **A second exit or stop key** on the same symbol asks you to check IBKR and confirm when it comes within 10 seconds of the last, or while an earlier sell is still working or a stop is still being cancelled. A resting sell limit counts as unfinished. Close all and custom buttons ask once, before anything is sent. Exits run by an alert do not ask, because nobody is there to answer. Dragging or cancelling a single order does not ask either.
+- **One open buy per symbol**: a new buy is refused while another is open.
+- **Holdings check**: after every sync with IBKR (start, connect, reconnect) buys are refused until you confirm the holdings on the page. If they change while you look, you are asked to compare again. Exits work and carry a warning. An armed entry due before you confirm is refused.
+
 ## Armed opening-range entries
 
 An armed entry is sent by the desk, not by a key press, so these rules are its own:
@@ -72,7 +84,7 @@ An armed entry is sent by the desk, not by a key press, so these rules are its o
 - **A refused replace puts the old stop back**: when a stop key, sell or entry has cancelled the symbol's orders and is then refused (IB did not confirm every cancel in time, an old sell filled meanwhile, or the long no longer covers the new sell), the desk re-places each old stop IB confirmed **Cancelled**, at its old price and time in force. Together with every sell still working or still on its way out, the restored stops never cover more than the long IB reports, so they can never sell into a short. A stop whose cancel IB has not confirmed is not put back, since it may still be live. A stop the price has already fallen through (at or above the last) is not put back, because it would sell at once; the refusal says so and that the position is unprotected. The refusal says what came back (`client._restore_stops`). The trail and a drag move every stop on the symbol at that price together, so the two stops an add leaves behave as one.
 - **Stops trigger** (Settings) sets `outsideRth` on protective sell stops: regular hours only, or extended hours too.
 - **No stop through the market**: a stop at or above the last is refused.
-- **Watchdog**: a position with any shares no working stop covers for 30 s sends a Telegram alert, with the count when stops cover only part of it (`book.uncovered`). Shares behind a working sell limit count as uncovered, since the limit does not protect them. If more shares go bare later, it alerts again. A **short** is alerted at once, with no grace: the desk is long only, so a short is always an accident.
+- **Watchdog**: a position with any shares no working stop covers for 10 s (checked every 5 s) shows on the page and sends a Telegram alert, with the count when stops cover only part of it (`book.uncovered`). Shares behind a working sell limit count as uncovered, since the limit does not protect them. If more shares go bare later, it alerts again. A **short** is alerted at once, with no grace: the desk is long only, so a short is always an accident. Stops for **more** shares than you hold are told the same way after 10 s. Core holdings are skipped.
 - **Trails belong to their mode**: a trailing stop set on demo, paper or live runs only in that mode, so a paper trail never places or moves a stop on a live holding. (Trails saved before this became one per mode, unchanged, when the desk first started with it.)
 
 ## Rules for sells
@@ -84,7 +96,7 @@ An armed entry is sent by the desk, not by a key press, so these rules are its o
   - an old sell filled while it was being cancelled;
   - the position no longer covers the new sell.
 - **Fresh count**: before every sell, IB is asked for the current position (`client._fresh_positions`, 1.5 s). If IB does not answer, the streamed count is used.
-- **Exits are never held back** by the kill switch, the quote checks, the live guard or the confirm card.
+- **Exits are never held back** by the kill switch, the quote checks, the live guard or the confirm card. A second one may ask first: see Warnings and questions.
 
 ## Prices
 

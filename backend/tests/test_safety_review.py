@@ -277,9 +277,9 @@ def test_second_order_waits_until_the_first_send_finishes():
         gate = _Gate(book)
         desk.ib = gate
         desk.mode = "paper"
-        first = asyncio.create_task(desk.submit({"type": "order", "id": "a", "action": "sell_100"}))
+        first = asyncio.create_task(desk.submit({"type": "order", "id": "a", "action": "sell_50"}))
         await asyncio.wait_for(gate.started.wait(), 1)
-        second = asyncio.create_task(desk.submit({"type": "order", "id": "b", "action": "sell_100"}))
+        second = asyncio.create_task(desk.submit({"type": "order", "id": "b", "action": "sell_50", "checked": ["SOUN"]}))
         await asyncio.sleep(0.05)
         assert gate.entered == 1
         gate.release.set()

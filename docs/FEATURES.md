@@ -249,6 +249,8 @@ A stop is refused if the price is already through it.
 
 **Rules:**
 - Exits never wait for the confirm card and are never blocked by the kill switch, the feed watchdog or the live guard.
+- A second exit or stop key on a symbol within 10 seconds, or while an earlier one is unfinished, asks you to check IBKR and confirm.
+- "All" at the bid is turned off. Use Flatten.
 - A sell can never be larger than the position. Resting stops shrink when a sell takes shares.
 - A sell that replaces working orders waits for IB to confirm the old ones are cancelled (up to 2 s). It is refused if the cancel is not confirmed, if an old sell filled meanwhile, or if the position no longer covers it. This prevents two sells filling into a short.
 - Before every sell the desk asks IB for its current position count (1.5 s, then it uses the streamed count).
@@ -352,7 +354,7 @@ Messages go to one chat (`DESK_TELEGRAM_TOKEN`, `DESK_TELEGRAM_CHAT`), queued of
 | Stop hits | A protective stop filled |
 | Order rejections | IB rejected an order, in plain words plus IB's text |
 | Price alerts | Alert fired, and the ask-first prompt for alert actions |
-| Position without a stop | A position held 30 s with no working stop, or with stops that cover only part of it |
+| Position without a stop | A position held 10 s with no working stop, or with stops for fewer or more shares than you hold. Long-term holdings are skipped |
 | Gateway drops and connects | A drop that outlasts a normal reconnect (150 s), once per outage with a reminder every 3 h, naming a logged-out Gateway and its fix; the recovery, refused reconnects, failed connects, the live 2FA prompt |
 | Stale feed / IB not answering | Entries blocked for 30 s by the watchdog, and the recovery |
 | Kill switch | Entries locked for the day |

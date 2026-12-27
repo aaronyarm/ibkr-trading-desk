@@ -174,7 +174,7 @@ def test_live_buy_with_a_confirm_goes_out(monkeypatch):
 def test_live_sells_and_stops_never_wait_for_a_confirm(monkeypatch):
     desk, sent = _live_desk(monkeypatch)
     _run(desk.submit({"type": "order", "id": "s", "action": "sell_50"}))
-    _run(desk.submit({"type": "order", "id": "f", "action": "flatten"}))
+    _run(desk.submit({"type": "order", "id": "f", "action": "flatten", "checked": ["RKLB", "SOUN"]}))
     assert len(sent.plans) == 2
     assert all(intent.side == "SELL" for plan in sent.plans for intent in plan.intents)
 

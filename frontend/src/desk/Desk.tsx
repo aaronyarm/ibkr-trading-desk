@@ -10,9 +10,9 @@ import { LogPanel } from "./LogPanel";
 import { Splitter } from "./Splitter";
 import { LayoutMenu } from "./LayoutMenu";
 import { SymbolSearch } from "./SymbolSearch";
-import { CloseAllDialog, KeysDialog, SettingsDialog } from "./Dialogs";
+import { CheckFirstDialog, CloseAllDialog, KeysDialog, SettingsDialog } from "./Dialogs";
 import { money, moneyIn, num, pct, px, signed, tone } from "./format";
-import { CHART_ONLY, CHART_PRESETS, IMMEDIATE, bindingFor, comboOf, keymap, lookup, typing } from "./keys";
+import { BINDINGS, CHART_ONLY, CHART_PRESETS, IMMEDIATE, bindingFor, comboOf, keymap, lookup, typing } from "./keys";
 import { AlertsPanel, chime } from "./AlertsPanel";
 import { MacroButtons } from "./Macros";
 import { SessionClock } from "./SessionClock";
@@ -95,6 +95,24 @@ export function Desk(props: { popout?: string }) {
   const [pickMode, setPickMode] = useState<"paper" | "live">("paper");
   const [liveWord, setLiveWord] = useState("");
   const [closeAll, setCloseAll] = useState(false);
+  // An exit the desk wants checked in IBKR first: what to send again once the trader says so.
+  const [askExit, setAskExit] = useState<{ payload: Record<string, unknown>; symbols: string[]; message: string } | null>(null);
+  const sentPayload = useRef(new Map<string, Record<string, unknown>>());
+  const askExitOpen = useRef(false);
+  askExitOpen.current = askExit !== null;
+  const [holdingsLater, setHoldingsLater] = useState(false);
+  // The holdings on the card, as first shown: what the trader compares is what gets confirmed.
+  const [shownHoldings, setShownHoldings] = useState<Record<string, number> | null>(null);
+  const holdingsCheck = Boolean(state?.holdingsCheck);
+  useEffect(() => setHoldingsLater(false), [holdingsCheck]);
+  const holdingsOpen = holdingsCheck && !holdingsLater && Boolean(state?.ready);
+  const heldNow = JSON.stringify(Object.fromEntries((state?.positions ?? []).map((item) => [item.symbol, item.qty] as const).sort((a, b) => a[0].localeCompare(b[0]))));
+  useEffect(() => setShownHoldings(holdingsOpen ? JSON.parse(heldNow) : null), [holdingsOpen]);
+  const holdingsMoved = shownHoldings !== null && JSON.stringify(shownHoldings) !== heldNow;
+  const stopAlertCount = state?.stopAlerts?.length ?? 0;
+  useEffect(() => {
+    if (stopAlertCount) chime();
+  }, [stopAlertCount]);
   // Real money shows in the tab name too, so a live window is never mistaken for paper.
   useEffect(() => {
     const base = document.title.replace(/^LIVE · /, "");
@@ -195,6 +213,7 @@ export function Desk(props: { popout?: string }) {
         if (lost) {
           notify(`${lost} order(s) not confirmed before the socket dropped. Not sent again. Check the book.`, "warn");
           setPending([]);
+          sentPayload.current.clear();
         }
       };
       ws.onclose = () => {
@@ -244,6 +263,16 @@ export function Desk(props: { popout?: string }) {
           const onRefused = refused.current.get(message.id);
           refused.current.delete(message.id);
           if (!message.ok) onRefused?.();
+          const payload = sentPayload.current.get(message.id);
+          sentPayload.current.delete(message.id);
+          if (Array.isArray(message.check) && payload) {
+            chime();
+            // One question at a time: a second refused key is told, never swapped in under the button.
+            if (askExitOpen.current) notify("Another exit key was not sent. Answer the open question first.", "warn");
+            else setAskExit({ payload, symbols: message.check, message: message.message });
+            return;
+          }
+          if (message.warning) notify(message.warning, "warn");
           if (typeof message.message === "string" && (message.message.startsWith("Alert:") || message.message.startsWith("Alert action"))) chime();
           if (!message.ok && message.message) notify(message.message, "error");
           else if (message.ok && message.message) {
@@ -315,6 +344,7 @@ export function Desk(props: { popout?: string }) {
     if (onRefused) refused.current.set(id, onRefused);
     setPending((items) => [...items, { id, label }]);
     sentAt.current.set(id, performance.now());
+    sentPayload.current.set(id, payload);
     // pressedAt lets the desk log the full key-press-to-IB time next to its own steps.
     ws.send(JSON.stringify({ ...payload, id, pressedAt: Date.now() }));
   }
@@ -430,8 +460,28 @@ export function Desk(props: { popout?: string }) {
 
   const macroArm = useRef<{ id: string; at: number } | null>(null);
 
+  function runMacroMessage(payload: Record<string, unknown>) {
+    const id = messageId();
+    if (control({ ...payload, id })) sentPayload.current.set(id, payload);
+  }
+
+  // The desk plans it again from what is held now, so nothing old is sent.
+  function sendChecked() {
+    if (!askExit) return;
+    const payload = { ...askExit.payload, checked: askExit.symbols };
+    setAskExit(null);
+    if (askExit.payload.type === "macro") runMacroMessage(payload);
+    else send(payload);
+  }
+
+  function exitName(payload?: Record<string, unknown>) {
+    if (!payload) return "";
+    const button = state?.macros?.find((item) => item.id === payload.macroId);
+    return `${button?.name ?? BINDINGS.find((item) => item.id === payload.action)?.label ?? "Sell order"} · ${payload.symbol ?? state?.symbol ?? ""}`;
+  }
+
   function runMacro(id: string) {
-    control({ type: "macro", op: "run", macroId: id, symbol: state?.symbol });
+    runMacroMessage({ type: "macro", op: "run", macroId: id, symbol: state?.symbol });
   }
 
   function sendConfirm() {
@@ -449,7 +499,7 @@ export function Desk(props: { popout?: string }) {
   }
 
   onKeyRef.current = (event: KeyboardEvent) => {
-    if (settingsOpen || keysOpen) return;
+    if (settingsOpen || keysOpen || askExit) return;
     if (confirm && event.key === "Enter") {
       event.preventDefault();
       sendConfirm();
@@ -735,6 +785,7 @@ export function Desk(props: { popout?: string }) {
         <div className="popout-confirm">{previewCard}</div>
         <div className="popout-body">{chartView(pane, "popout", true)}</div>
         <Toasts items={toasts} />
+        <CheckFirstDialog what={exitName(askExit?.payload)} message={askExit?.message ?? ""} onDrop={() => setAskExit(null)} onSend={sendChecked} />
       </main>
     );
   }
@@ -793,6 +844,11 @@ export function Desk(props: { popout?: string }) {
             <Icon path="M12 9v4M12 17h.01M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z" />
             {feed.reason} · entries blocked
           </span>
+        ) : null}
+        {holdingsCheck ? (
+          <button className="lock-pill" onClick={() => setHoldingsLater(false)} title="Compare your holdings with IBKR. Exits still work.">
+            Buys off · check holdings
+          </button>
         ) : null}
         <SessionClock calendar={state.calendar ?? []} />
         {quote?.halted ? <span className="lock-pill halt" title="IB reports this symbol halted">{state.symbol} halted</span> : null}
@@ -1267,12 +1323,21 @@ export function Desk(props: { popout?: string }) {
         open={closeAll}
         live={state?.mode === "live"}
         positions={state?.positions.length ?? 0}
+        checks={state.exitChecks ?? {}}
         onClose={() => setCloseAll(false)}
         onConfirm={() => {
           closePreview();
-          send({ ...orderFor("panic"), confirmed: true }, "Close all");
+          send({ ...orderFor("panic"), confirmed: true, checked: Object.keys(state.exitChecks ?? {}) }, "Close all");
         }}
       />
+      <CheckFirstDialog what={exitName(askExit?.payload)} message={askExit?.message ?? ""} onDrop={() => setAskExit(null)} onSend={sendChecked} />
+      {state.stopAlerts?.length ? (
+        <div className="stop-alerts" role="alert">
+          {state.stopAlerts.map((text) => (
+            <div key={text}>{text}</div>
+          ))}
+        </div>
+      ) : null}
       <SettingsDialog
         open={settingsOpen}
         settings={state.settings}
@@ -1296,7 +1361,46 @@ export function Desk(props: { popout?: string }) {
           }
         }}
       />
-      {state.reconcile ? (
+      {holdingsCheck && !holdingsLater ? (
+        <div className="reconcile" role="alertdialog" aria-label="Confirm your holdings">
+          <div className="reconcile-head">
+            <strong>Do these holdings match IBKR?</strong>
+            <span className="faint">Buys are off until you confirm. Exits still work.</span>
+          </div>
+          <ul className="holdings">
+            {Object.entries(shownHoldings ?? {}).map(([symbol, qty]) => (
+              <li key={symbol} onClick={() => pickSymbol(symbol)}>
+                <b>{symbol}</b> {qty} shares
+              </li>
+            ))}
+            {shownHoldings && !Object.keys(shownHoldings).length ? <li>No shares held</li> : null}
+          </ul>
+          {state.reconcile ? (
+            <ul className="holdings">
+              {state.reconcile.items.map((item, index) => (
+                <li key={index} className={item.kind}>
+                  {item.text}
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          <div className="reconcile-foot">
+            <button className="btn ghost" onClick={() => setHoldingsLater(true)}>
+              Later
+            </button>
+            <button
+              className="btn primary"
+              disabled={!shownHoldings}
+              onClick={() => {
+                if (holdingsMoved) setShownHoldings(JSON.parse(heldNow));
+                else control({ type: "holdingsOk", positions: shownHoldings });
+              }}
+            >
+              {holdingsMoved ? "Holdings changed: show new list" : "They match IBKR"}
+            </button>
+          </div>
+        </div>
+      ) : state.reconcile ? (
         <div className="reconcile" role="alertdialog" aria-label="Changes while away">
           <div className="reconcile-head">
             <Icon path="M12 9v4M12 17h.01M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z" />

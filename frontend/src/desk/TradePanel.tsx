@@ -343,7 +343,7 @@ export function TradePanel(props: Props) {
                 <Key action="sell_33" label="33%" kind="sell" disabled={flat} />
                 <Key action="sell_50_last" label="50%" kind="sell" disabled={flat} />
                 <Key action="sell_70" label="70% + BE" kind="sell" disabled={flat} title="Sell 70%, stop the rest at cost" />
-                <Key action="sell_100" label="All" sub="bid" kind="sell" disabled={flat} />
+                <Key action="sell_100" label="All" sub="use Flatten" kind="sell" disabled title="Turned off. Use Flatten to sell everything." />
                 <Key action="arm_trim" label="At click" sub="33%" disabled={flat} />
               </Group>
               {position ? (

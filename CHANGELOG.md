@@ -4,6 +4,20 @@ All notable changes to the desk, newest first. Dates are UTC. Each entry links i
 
 Sections: **Added** (new features), **Changed** (behaviour changes), **Fixed** (bugs), **Safety** (order-safety rules), **Ops** (server and deploy).
 
+## 2026-12-27 — Warnings before a second exit, and holdings checked after a reconnect
+
+### Safety
+
+- **"All" at the bid is turned off.** Use Flatten. Custom buttons with a "Sell all" step are refused too.
+- **A second exit or stop key asks first** when it comes within 10 seconds of the last on that symbol, or while an earlier one is unfinished. Close all asks once and lists the symbols.
+- **A buy is refused while another buy is open** on the same symbol.
+- **After a restart or reconnect, buys are off** until you confirm that the holdings on the page match IBKR. Exits still work and show a warning.
+- **A missing stop, or stops that do not match the shares held, is told after 10 seconds** on the page and by Telegram (it was 30 seconds, and Telegram only). Long-term holdings are skipped.
+
+None of this sends, changes or cancels an order, and none of it can fully block Flatten or Close all.
+
+444 tests.
+
 ---
 
 ## 2026-12-25 — Python packages are locked

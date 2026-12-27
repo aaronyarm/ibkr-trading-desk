@@ -37,9 +37,10 @@ from app.alerts import CATEGORIES, Alerts
 from app.chart_timing import KEEP as TIMINGS_KEEP, ChartTimings
 from app.audit import Audit, ny_day
 from app.health import STALE_SECONDS as HEALTH_STALE_SECONDS, assess, before_open, entry_check, extended_hours, in_regular_session, minutes_into_session
-from app.errors import DeskError, GatewayUnreachable
+from app.caution import AUTO, Exits, exit_symbols, open_buy, oversized_stops
+from app.errors import DeskError, GatewayUnreachable, NeedsCheck
 from app import gateway
-from app.hotkeys import Intent, Modify, Plan, build_manual, build_plan, fraction_qty, round_px
+from app.hotkeys import ALL_OFF, Intent, Modify, Plan, build_manual, build_plan, fraction_qty, round_px
 from app.ib.session import assert_local
 from app import armed
 from app import ep_feed
@@ -62,7 +63,9 @@ DROP_GRACE = 150
 DROP_REMIND = 3 * 3600
 # Reconnects in a row that time out with the port open: the Gateway is logged out, not restarting.
 LOGGED_OUT_TIMEOUTS = 2
-UNPROTECTED_GRACE = 30
+# A position with no stop, or stops that do not match its shares, is told about after this long.
+UNPROTECTED_GRACE = 10
+HOLDINGS_WARNING = "Holdings are not confirmed since the reconnect: check IBKR."
 # Working buys the kill switch cancels: ask IB again this often (seconds), this many times, then tell the trader.
 PULL_RETRY = 10
 PULL_TRIES = 3
@@ -128,6 +131,12 @@ class Desk:
         # trader was told about; feed problem -> when it started.
         self._unprotected_since: dict[str, float] = {}
         self._unprotected_alerted: dict[str, int] = {}
+        # Symbol -> when its stops were first seen for more shares than are held; the ones told about.
+        self._oversized_since: dict[str, float] = {}
+        self._oversized_alerted: set[str] = set()
+        # When exits last went out, and the broker sync whose holdings the trader confirmed.
+        self.exits = Exits()
+        self._holdings_ok: tuple | None = None
         self._short_alerted: set[str] = set()
         self._feed_bad_since: float | None = None
         self._feed_alerted = False
@@ -226,6 +235,10 @@ class Desk:
         payload["guard"] = self.guard()
         payload["health"] = self.health()
         payload["reconcile"] = self.reconcile
+        payload["holdingsCheck"] = self._holdings_unconfirmed()
+        payload["stopAlerts"] = self._stop_alerts()
+        now = time.monotonic()
+        payload["exitChecks"] = {symbol: why for symbol in book.positions if (why := self.exits.why(self.mode, symbol, book, now))}
 
     async def submit(self, msg: dict) -> dict:
         symbol = _plan_symbol(msg) or self._active().book.symbol
@@ -242,6 +255,7 @@ class Desk:
         outbound: Plan | tuple | None = None
         ib = None
         entry_plan: dict | None = None
+        leaving: list[str] = []
         await self._ensure_opening_range(msg)
         async with self.lock:
             if self._remember(str(msg.get("id", ""))):
@@ -278,9 +292,14 @@ class Desk:
                 plan = msg["_plan"] if isinstance(msg.get("_plan"), Plan) else self._plan(broker.book, msg)
                 fit_sells(broker.book, plan)
                 self._enforce_guard(plan)
+                self._enforce_holdings(plan)
                 self._enforce_health(plan)
                 self._enforce_live(broker.book, plan, msg)
                 buy_key = self._enforce_repeat(plan)
+                self._enforce_one_buy(broker.book, plan)
+                leaving = exit_symbols(plan)
+                self._ask_first(broker.book, leaving, msg)
+                self.exits.mark(self.mode, leaving, time.monotonic())
                 described = describe_plan(broker.book, plan)
                 lines = described["lines"]
                 # Worked out before the send: a fill changes the position it is judged against.
@@ -305,6 +324,9 @@ class Desk:
                     raise
                 except Exception as exc:
                     raise DeskError(f"The order did not reach IB. {exc}") from exc
+                finally:
+                    # Counted from the end too: waiting for a cancel can take seconds.
+                    self.exits.mark(self.mode, leaving, time.monotonic())
                 elapsed = int((time.perf_counter() - started) * 1_000_000)
                 # Paper: logged only once IB took it, with the time from request to the socket write.
                 sent = [f"Cancel {outbound[1]}"] if isinstance(outbound, tuple) else describe_plan(ib.book, outbound)["lines"]
@@ -323,7 +345,10 @@ class Desk:
         log.info("order %s %dus", msg.get("action") or msg.get("type"), elapsed)
         # The ack goes out now; the book follows on the next push.
         self._on_ib()
-        return {"ok": True, "message": "Sent", "latencyUs": elapsed}
+        reply = {"ok": True, "message": "Sent", "latencyUs": elapsed}
+        if leaving and self._holdings_unconfirmed():
+            reply["warning"] = HOLDINGS_WARNING
+        return reply
 
     def _log_plan(self, plan: Plan, data: dict) -> None:
         """Keep an entry's plan for the trade journal. The order is already out, so a failure here is only logged."""
@@ -350,6 +375,8 @@ class Desk:
                 plan = self._plan(book, order)
                 fit_sells(book, plan)
                 self._enforce_guard(plan)
+                self._enforce_holdings(plan)
+                self._enforce_one_buy(book, plan)
                 return {**reply, "ok": True, "message": "", **describe_plan(book, plan)}
         except DeskError as exc:
             return {**reply, "ok": False, "message": exc.message}
@@ -441,6 +468,9 @@ class Desk:
                 self.core.discard(symbol)
             self.store.set_setting(CORE_KEY, json.dumps(sorted(self.core)))
             await self.push_book()
+            return
+        if kind == "holdingsOk":
+            await self.confirm_holdings(msg.get("positions"))
             return
         if kind == "reconcileAck":
             self.reconcile = None
@@ -1166,6 +1196,49 @@ class Desk:
             if dollars > book.max_notional:
                 raise DeskError(f"${dollars:,.0f} is over the live cap of ${book.max_notional:,.0f} per order")
 
+    def _holdings_unconfirmed(self) -> bool:
+        """True after every sync with IBKR (a start, a connect, a reconnect) until the trader confirms the holdings."""
+        if self.mode not in BROKER_MODES or self.ib is None:
+            return False
+        syncs = getattr(self.ib, "syncs", 0)
+        if not syncs:
+            return False
+        done = self._holdings_ok
+        return done is None or done[0] is not self.ib or done[1] != syncs
+
+    async def confirm_holdings(self, shown) -> None:
+        """The trader compared the holdings on the page with IBKR. Refused when they are not what the desk holds now."""
+        async with self.lock:
+            self._require_ready()
+            held = {symbol: position.qty for symbol, position in self._active().book.positions.items()}
+            if shown != held:
+                raise DeskError("The holdings changed while you were checking. Compare them with IBKR again.")
+            self._holdings_ok = (self.ib, getattr(self.ib, "syncs", 0))
+            self.reconcile = None  # its changes were on the same card
+            self.audit.log("holdings", self.mode, message="Holdings confirmed against IBKR: " + (", ".join(f"{s} {q}" for s, q in held.items()) or "none"))
+        await self.push_book()
+
+    def _enforce_holdings(self, plan: Plan) -> None:
+        if self._holdings_unconfirmed() and any(intent.side == "BUY" and intent.qty >= 1 for intent in plan.intents):
+            raise DeskError("Buys are off until you confirm that your holdings match IBKR. Exits still work.")
+
+    def _enforce_one_buy(self, book, plan: Plan) -> None:
+        for intent in plan.intents:
+            if intent.side == "BUY" and intent.qty >= 1 and (order := open_buy(book, intent.symbol)):
+                raise DeskError(f"{intent.symbol}: {order} is still open, so this buy was not sent. Wait for it to fill, or cancel it first.")
+
+    def _ask_first(self, book, symbols: list[str], msg: dict) -> None:
+        """Another exit or stop key too soon, or with one unfinished: ask once, naming every symbol. Never a final no."""
+        if msg.get("_auto") is AUTO:
+            return
+        now = time.monotonic()
+        found = {symbol: why for symbol in symbols if (why := self.exits.why(self.mode, symbol, book, now))}
+        checked = msg.get("checked")
+        if set(found) <= set(checked if isinstance(checked, list) else []):
+            return
+        text = "; ".join(f"{symbol}: {why}" for symbol, why in found.items())
+        raise NeedsCheck(list(found), f"Not sent yet. {text}. Check your shares and orders in IBKR, then confirm.")
+
     def _enforce_move(self, book, order_id: str, price: float, msg: dict) -> None:
         """A moved buy passes the checks a new one does. Moving a sell, or a buy limit down, is always free.
 
@@ -1176,6 +1249,7 @@ class Desk:
             return
         plan = _moved_buy(book, order, price)
         self._enforce_guard(plan)
+        self._enforce_holdings(plan)
         buy = plan.intents[0]
         dollars = buy.qty * float(buy.limit_price or buy.stop_price or price)
         if buy.qty > book.max_shares or dollars > book.max_notional:
@@ -1384,7 +1458,10 @@ class Desk:
         while True:
             await asyncio.sleep(5)
             try:
+                told = self._stop_alerts()
                 self.watch_once()
+                if self._stop_alerts() != told:
+                    self._on_ib()
             except Exception:
                 log.exception("watch pass failed")
             try:
@@ -1407,6 +1484,7 @@ class Desk:
                 pass
         if self.mode not in BROKER_MODES or self.ib is None or not self.ib.ready:
             self._unprotected_since.clear()
+            self._oversized_since.clear()
             self._feed_bad_since = None
             return
         book = self.ib.book
@@ -1454,6 +1532,7 @@ class Desk:
                     held_text = f"short {abs(qty)}" if qty < 0 else str(qty)
                     text = f"{symbol}: {held_text} shares held with NO protective stop."
                 self.alerts.notify(text, category="protection")
+        self._watch_oversized(book, now)
         health = self.health()
         if health["ok"]:
             if self._feed_alerted:
@@ -1466,6 +1545,36 @@ class Desk:
         if now - self._feed_bad_since >= FEED_GRACE and not self._feed_alerted:
             self._feed_alerted = True
             self.alerts.notify(f"{health['reason']}. New entries are blocked until it recovers.", key="feed", cooldown=900, category="feed")
+
+    def _watch_oversized(self, book, now: float) -> None:
+        """Stops for more shares than are held would sell short. Told once, after the same grace."""
+        found = oversized_stops(book, self.core)
+        self._oversized_since = {symbol: self._oversized_since.get(symbol, now) for symbol in found}
+        for symbol in list(self._oversized_alerted):
+            if symbol not in found:
+                self._oversized_alerted.discard(symbol)
+                position = book.positions.get(symbol)
+                if symbol in self.core or (position and position.qty < 0):
+                    continue  # skipped or now short, not put right: the short has its own alert
+                self.alerts.notify(f"{symbol}: the stops no longer cover more shares than you hold.", category="protection")
+        for symbol, since in self._oversized_since.items():
+            if symbol not in self._oversized_alerted and now - since >= UNPROTECTED_GRACE:
+                self._oversized_alerted.add(symbol)
+                self.alerts.notify(_oversized_text(symbol, *found[symbol]), category="protection")
+
+    def _stop_alerts(self) -> list[str]:
+        """The stop problems the trader was told about that are still there, for the page."""
+        if self.mode not in BROKER_MODES or self.ib is None:
+            return []
+        book = self.ib.book
+        texts = []
+        for symbol in self._unprotected_alerted:
+            shares = uncovered(book, symbol)
+            if shares > 0 and symbol not in self.core:
+                texts.append(f"{symbol}: {shares} of {abs(book.positions[symbol].qty)} shares have no stop.")
+        found = oversized_stops(book, self.core)
+        texts += [_oversized_text(symbol, *found[symbol]) for symbol in sorted(self._oversized_alerted) if symbol in found]
+        return texts
 
     def _stream_audit(self, entry: dict) -> None:
         try:
@@ -1953,7 +2062,7 @@ class Desk:
                     item = next((entry for entry in macros.load(self.store.get_setting(macros.KEY)) if entry["id"] == action[6:]), None)
                     if item is None:
                         raise DeskError("That button is gone")
-                    text = await self.run_macro(item, f"alert{alert_id}-{time.time_ns()}")
+                    text = await self.run_macro(item, f"alert{alert_id}-{time.time_ns()}", {"_auto": AUTO})
                 else:
                     order = {"type": "order", "id": f"alert{alert_id}-{time.time_ns()}", "action": action}
                     if confirmed:
@@ -2030,7 +2139,7 @@ class Desk:
             if item is None:
                 raise DeskError("That button is gone")
             _check_symbol(self._active().book, msg)
-            text = await self.run_macro(item, str(msg.get("id") or ""))
+            text = await self.run_macro(item, str(msg.get("id") or ""), msg)
             await self._send({"type": "ack", "id": "", "ok": True, "message": text})
             return
         else:
@@ -2038,9 +2147,18 @@ class Desk:
         self.store.set_setting(macros.KEY, json.dumps(items))
         await self.push_book()
 
-    async def run_macro(self, item: dict, ref: str) -> str:
-        """Run a button's steps in order on the active symbol. The first refused step stops the rest."""
+    async def run_macro(self, item: dict, ref: str, msg: dict | None = None) -> str:
+        """Run a button's steps in order on the active symbol. The first refused step stops the rest.
+
+        One press is one exit: it is asked about once, before the first step, and never between steps.
+        """
+        if any(step["do"] == "sell" and step["pct"] == 100 for step in item["steps"]):
+            raise DeskError(f"{item['name']}: {ALL_OFF}")
         symbol = self._active().book.symbol
+        leaving = [symbol] if any(step["do"] in {"sell", "stop", "flatten"} for step in item["steps"]) else []
+        async with self.lock:
+            self._ask_first(self._active().book, leaving, msg or {})
+            self.exits.mark(self.mode, leaving, time.monotonic())
         done: list[str] = []
         stamp = ref or f"m{time.time_ns()}"
         for index, step in enumerate(item["steps"]):
@@ -2053,16 +2171,13 @@ class Desk:
                 if step["do"] == "sell":
                     position = book.positions.get(symbol)
                     held = position.qty if position else 0
-                    if step["pct"] == 100:
-                        qty = held
-                    else:
-                        qty = fraction_qty(held, step["pct"] / 100)
-                    await self.submit({"type": "order", "id": message_id, "action": "sell_pct", "shares": qty})
+                    qty = fraction_qty(held, step["pct"] / 100)
+                    await self.submit({"type": "order", "id": message_id, "action": "sell_pct", "shares": qty, "_auto": AUTO})
                 elif step["do"] == "stop":
                     action = macros.STOP_AT[step["at"]]
                     stop = _primary_stop(book, symbol)
                     if stop is None:
-                        await self.submit({"type": "order", "id": message_id, "action": action})
+                        await self.submit({"type": "order", "id": message_id, "action": action, "_auto": AUTO})
                     else:
                         plan = build_plan(make_view(book), action, None, None)
                         target = next(intent.stop_price for intent in plan.intents if intent.stop_price)
@@ -2074,12 +2189,13 @@ class Desk:
                     for order in [o for o in book.orders if o.symbol == symbol and o.side == "BUY" and o.status in WORKING]:
                         await self.submit({"type": "cancel", "id": f"{message_id}-{order.id}", "orderId": order.id})
                 elif step["do"] == "flatten":
-                    await self.submit({"type": "order", "id": message_id, "action": "flatten"})
+                    await self.submit({"type": "order", "id": message_id, "action": "flatten", "_auto": AUTO})
             except DeskError as exc:
                 ran = f" after {', '.join(done)}" if done else ""
                 raise DeskError(f"{item['name']}: stopped at '{label}'{ran}. {exc.message}") from exc
             done.append(label)
-        return f"{item['name']} on {symbol}: {', '.join(done)}"
+        warning = f". {HOLDINGS_WARNING}" if leaving and self._holdings_unconfirmed() else ""
+        return f"{item['name']} on {symbol}: {', '.join(done)}{warning}"
 
     def start_ep_refresh(self) -> None:
         """The Refresh button: rescan in the background, so the socket stays free while EP Desk scrapes."""
@@ -2295,6 +2411,10 @@ class Desk:
                 dead.append(socket)
         for socket in dead:
             self.sockets.discard(socket)
+
+
+def _oversized_text(symbol: str, stops: int, held: int) -> str:
+    return f"{symbol}: stops are for {stops} shares but you hold {held}. The extra {stops - held} could sell you short: check IBKR."
 
 
 def _check_symbol(book, msg: dict) -> None:
