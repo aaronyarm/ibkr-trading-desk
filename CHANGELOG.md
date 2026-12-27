@@ -6,6 +6,17 @@ Sections: **Added** (new features), **Changed** (behaviour changes), **Fixed** (
 
 ---
 
+## 2026-12-25 — Python packages are locked
+
+### Changed
+
+- **FastAPI 0.115.6 to 0.141.1, Starlette 0.41.3 to 1.3.1.** The old Starlette could be frozen for seconds by one request with a crafted `Range` header (GHSA-7f5h-v6xp-fcq8). No other package changed version.
+- **`requirements.txt` now locks every package**, with checksums, so a deploy installs exactly what was tested. The packages the desk uses directly are in `requirements.in`, which also says how to rebuild the lock.
+
+385 tests.
+
+---
+
 ## 2026-12-25 — Stale chart loads are cancelled
 
 ### Changed
