@@ -1214,6 +1214,7 @@ class Desk:
             if shown != held:
                 raise DeskError("The holdings changed while you were checking. Compare them with IBKR again.")
             self._holdings_ok = (self.ib, getattr(self.ib, "syncs", 0))
+            self.reconcile = None  # its changes were on the same card
             self.audit.log("holdings", self.mode, message="Holdings confirmed against IBKR: " + (", ".join(f"{s} {q}" for s, q in held.items()) or "none"))
         await self.push_book()
 
@@ -1552,6 +1553,9 @@ class Desk:
         for symbol in list(self._oversized_alerted):
             if symbol not in found:
                 self._oversized_alerted.discard(symbol)
+                position = book.positions.get(symbol)
+                if symbol in self.core or (position and position.qty < 0):
+                    continue  # skipped or now short, not put right: the short has its own alert
                 self.alerts.notify(f"{symbol}: the stops no longer cover more shares than you hold.", category="protection")
         for symbol, since in self._oversized_since.items():
             if symbol not in self._oversized_alerted and now - since >= UNPROTECTED_GRACE:

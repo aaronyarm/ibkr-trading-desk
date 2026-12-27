@@ -274,9 +274,12 @@ def test_buys_wait_for_the_holdings_after_a_start_and_after_each_reconnect():
         assert ack["ok"] and ack["warning"] == HOLDINGS_WARNING
         calls = list(ib.calls)
         for wrong in (None, {}, {"RKLB": 99}, {"RKLB": 100, "NVDL": 1}):
+            desk.reconcile = {"items": []}
             with pytest.raises(DeskError, match="holdings changed"):
                 await desk.control({"type": "holdingsOk", "positions": wrong})
+            assert desk.reconcile is not None
         await desk.control({"type": "holdingsOk", "positions": {"RKLB": 100}})
+        assert desk.reconcile is None
         assert desk.state()["holdingsCheck"] is False and ib.calls == calls
         assert (await desk.submit({**BUY, "id": "b2"}))["ok"]
         desk.ib.syncs += 1
@@ -352,6 +355,16 @@ def test_stops_for_more_shares_than_held_are_told_after_ten_seconds(held):
     desk.ib.book.positions["RKLB"] = Position("RKLB", 100, 17.0)
     desk.watch_once(125.0)
     assert desk.state()["stopAlerts"] == [] and ib.calls == []
+
+
+def test_no_all_clear_when_the_position_went_short():
+    desk, ib = _desk({"RKLB": 40})
+    ib.add(11, "RKLB", "SELL", 100, "STP", 16.0)
+    desk.watch_once(100.0)
+    desk.watch_once(110.0)
+    desk.ib.book.positions["RKLB"] = Position("RKLB", -60, 17.0)
+    desk.watch_once(115.0)
+    assert not any("no longer cover more" in text for text in _alerts(desk))
 
 
 def test_long_term_holdings_are_skipped():

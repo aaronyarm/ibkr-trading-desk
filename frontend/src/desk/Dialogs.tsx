@@ -34,7 +34,7 @@ function Dialog(props: { open: boolean; title: string; onClose: () => void; chil
 }
 
 /** Another exit or stop key too soon after the last: nothing was sent yet. */
-export function CheckFirstDialog(props: { message: string; onDrop: () => void; onSend: () => void }) {
+export function CheckFirstDialog(props: { what: string; message: string; onDrop: () => void; onSend: () => void }) {
   return (
     <Dialog
       open={Boolean(props.message)}
@@ -51,6 +51,9 @@ export function CheckFirstDialog(props: { message: string; onDrop: () => void; o
         </>
       }
     >
+      <p>
+        <b>{props.what}</b>
+      </p>
       <p>{props.message}</p>
     </Dialog>
   );

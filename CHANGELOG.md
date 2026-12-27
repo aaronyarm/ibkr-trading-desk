@@ -16,7 +16,7 @@ Sections: **Added** (new features), **Changed** (behaviour changes), **Fixed** (
 
 None of this sends, changes or cancels an order, and none of it can fully block Flatten or Close all.
 
-443 tests.
+444 tests.
 
 ---
 

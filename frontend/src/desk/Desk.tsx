@@ -12,7 +12,7 @@ import { LayoutMenu } from "./LayoutMenu";
 import { SymbolSearch } from "./SymbolSearch";
 import { CheckFirstDialog, CloseAllDialog, KeysDialog, SettingsDialog } from "./Dialogs";
 import { money, moneyIn, num, pct, px, signed, tone } from "./format";
-import { CHART_ONLY, CHART_PRESETS, IMMEDIATE, bindingFor, comboOf, keymap, lookup, typing } from "./keys";
+import { BINDINGS, CHART_ONLY, CHART_PRESETS, IMMEDIATE, bindingFor, comboOf, keymap, lookup, typing } from "./keys";
 import { AlertsPanel, chime } from "./AlertsPanel";
 import { MacroButtons } from "./Macros";
 import { SessionClock } from "./SessionClock";
@@ -98,9 +98,17 @@ export function Desk(props: { popout?: string }) {
   // An exit the desk wants checked in IBKR first: what to send again once the trader says so.
   const [askExit, setAskExit] = useState<{ payload: Record<string, unknown>; symbols: string[]; message: string } | null>(null);
   const sentPayload = useRef(new Map<string, Record<string, unknown>>());
+  const askExitOpen = useRef(false);
+  askExitOpen.current = askExit !== null;
   const [holdingsLater, setHoldingsLater] = useState(false);
+  // The holdings on the card, as first shown: what the trader compares is what gets confirmed.
+  const [shownHoldings, setShownHoldings] = useState<Record<string, number> | null>(null);
   const holdingsCheck = Boolean(state?.holdingsCheck);
   useEffect(() => setHoldingsLater(false), [holdingsCheck]);
+  const holdingsOpen = holdingsCheck && !holdingsLater && Boolean(state?.ready);
+  const heldNow = JSON.stringify(Object.fromEntries((state?.positions ?? []).map((item) => [item.symbol, item.qty] as const).sort((a, b) => a[0].localeCompare(b[0]))));
+  useEffect(() => setShownHoldings(holdingsOpen ? JSON.parse(heldNow) : null), [holdingsOpen]);
+  const holdingsMoved = shownHoldings !== null && JSON.stringify(shownHoldings) !== heldNow;
   const stopAlertCount = state?.stopAlerts?.length ?? 0;
   useEffect(() => {
     if (stopAlertCount) chime();
@@ -259,7 +267,9 @@ export function Desk(props: { popout?: string }) {
           sentPayload.current.delete(message.id);
           if (Array.isArray(message.check) && payload) {
             chime();
-            setAskExit({ payload, symbols: message.check, message: message.message });
+            // One question at a time: a second refused key is told, never swapped in under the button.
+            if (askExitOpen.current) notify("Another exit key was not sent. Answer the open question first.", "warn");
+            else setAskExit({ payload, symbols: message.check, message: message.message });
             return;
           }
           if (message.warning) notify(message.warning, "warn");
@@ -462,6 +472,12 @@ export function Desk(props: { popout?: string }) {
     setAskExit(null);
     if (askExit.payload.type === "macro") runMacroMessage(payload);
     else send(payload);
+  }
+
+  function exitName(payload?: Record<string, unknown>) {
+    if (!payload) return "";
+    const button = state?.macros?.find((item) => item.id === payload.macroId);
+    return `${button?.name ?? BINDINGS.find((item) => item.id === payload.action)?.label ?? "Sell order"} · ${payload.symbol ?? state?.symbol ?? ""}`;
   }
 
   function runMacro(id: string) {
@@ -769,7 +785,7 @@ export function Desk(props: { popout?: string }) {
         <div className="popout-confirm">{previewCard}</div>
         <div className="popout-body">{chartView(pane, "popout", true)}</div>
         <Toasts items={toasts} />
-        <CheckFirstDialog message={askExit?.message ?? ""} onDrop={() => setAskExit(null)} onSend={sendChecked} />
+        <CheckFirstDialog what={exitName(askExit?.payload)} message={askExit?.message ?? ""} onDrop={() => setAskExit(null)} onSend={sendChecked} />
       </main>
     );
   }
@@ -1314,7 +1330,7 @@ export function Desk(props: { popout?: string }) {
           send({ ...orderFor("panic"), confirmed: true, checked: Object.keys(state.exitChecks ?? {}) }, "Close all");
         }}
       />
-      <CheckFirstDialog message={askExit?.message ?? ""} onDrop={() => setAskExit(null)} onSend={sendChecked} />
+      <CheckFirstDialog what={exitName(askExit?.payload)} message={askExit?.message ?? ""} onDrop={() => setAskExit(null)} onSend={sendChecked} />
       {state.stopAlerts?.length ? (
         <div className="stop-alerts" role="alert">
           {state.stopAlerts.map((text) => (
@@ -1352,12 +1368,12 @@ export function Desk(props: { popout?: string }) {
             <span className="faint">Buys are off until you confirm. Exits still work.</span>
           </div>
           <ul className="holdings">
-            {state.positions.map((item) => (
-              <li key={item.symbol} onClick={() => pickSymbol(item.symbol)}>
-                <b>{item.symbol}</b> {item.qty} shares
+            {Object.entries(shownHoldings ?? {}).map(([symbol, qty]) => (
+              <li key={symbol} onClick={() => pickSymbol(symbol)}>
+                <b>{symbol}</b> {qty} shares
               </li>
             ))}
-            {state.positions.length ? null : <li>No shares held</li>}
+            {shownHoldings && !Object.keys(shownHoldings).length ? <li>No shares held</li> : null}
           </ul>
           {state.reconcile ? (
             <ul className="holdings">
@@ -1374,13 +1390,13 @@ export function Desk(props: { popout?: string }) {
             </button>
             <button
               className="btn primary"
-              disabled={!state.ready}
+              disabled={!shownHoldings}
               onClick={() => {
-                const positions = Object.fromEntries(state.positions.map((item) => [item.symbol, item.qty]));
-                if (control({ type: "holdingsOk", positions }) && state.reconcile) control({ type: "reconcileAck" });
+                if (holdingsMoved) setShownHoldings(JSON.parse(heldNow));
+                else control({ type: "holdingsOk", positions: shownHoldings });
               }}
             >
-              They match IBKR
+              {holdingsMoved ? "Holdings changed: show new list" : "They match IBKR"}
             </button>
           </div>
         </div>
