@@ -4,6 +4,14 @@ All notable changes to the desk, newest first. Dates are UTC. Each entry links i
 
 Sections: **Added** (new features), **Changed** (behaviour changes), **Fixed** (bugs), **Safety** (order-safety rules), **Ops** (server and deploy).
 
+## 2026-12-28 — Bar countdown moved to the top left
+
+### Fixed
+
+- **The bar countdown no longer covers the name of a price line.** In the top right it could sit on a name such as `52w H` when that line was near the top of the chart, most easily on a phone held sideways. It is now in the top left.
+
+---
+
 ## 2026-12-28 — Bar countdown moved off the price axis
 
 ### Fixed

@@ -1,5 +1,5 @@
-// Time left until the forming bar closes, shown under the live price on the price axis
-// the way TradingView does. Times are Unix seconds; sessions are New York regular hours
+// Time left until the forming bar closes, shown in the top left of the chart.
+// Times are Unix seconds; sessions are New York regular hours
 // (9:30-16:00), or 4:00-20:00 when the chart includes extended hours.
 // Holidays and early closes are not known here, so on those days the count runs to the normal close.
 
