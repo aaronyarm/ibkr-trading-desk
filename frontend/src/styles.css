@@ -270,11 +270,11 @@ body.resizing .plot { pointer-events: none; }
 .pane-error { color: var(--down); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .plot-wrap { position: relative; min-height: 0; display: grid; }
 .plot { min-height: 0; }
-/* Time left in the forming bar, under the live price label on the price axis. */
+/* Time left in the forming bar, in the top right of the plot, clear of the price axis. */
 .bar-countdown {
-  position: absolute; top: 0; right: 0; height: 16px; line-height: 16px; text-align: center;
-  font: 11px Inter, system-ui, sans-serif; font-variant-numeric: tabular-nums; color: #0b1018;
-  border-top: 1px solid rgba(11, 16, 24, 0.35); pointer-events: none; z-index: 3; will-change: transform;
+  position: absolute; top: 8px; right: 0; padding: 2px 6px; border-radius: 4px;
+  font: 11px/16px Inter, system-ui, sans-serif; font-variant-numeric: tabular-nums; color: var(--muted);
+  background: var(--raised); border: 1px solid var(--line-strong); pointer-events: none; z-index: 3;
 }
 .plot-empty { position: absolute; inset: 0; display: grid; place-items: center; color: var(--faint); font-size: 12px; pointer-events: none; }
 .pane-head .spacer { flex: 1; }

@@ -29,8 +29,8 @@ type Overlay = { key: string; label: string; color: string; calc: (bars: Bar[]) 
 export type Goto = { id: number; time: number } | null;
 
 const VOL_MA = 50;
-// Half the height of the live price label, so the countdown sits directly under it.
-const COUNT_GAP = 9;
+// Space between the bar countdown and the price axis.
+const COUNT_GAP = 8;
 const DAILY = ["1 day", "1 week", "1 month"];
 const HOLD_MS = 2500;
 // Daily bars are stamped at midnight UTC of their session date.
@@ -783,9 +783,9 @@ export function ChartPane(props: Props) {
     [props.paneId, props.barSize],
   );
 
-  // Time left in the forming bar, in a box under the live price label on the price axis.
-  // A frame loop keeps it on the label while the chart scrolls or rescales, and writes to the
-  // DOM directly so the pane does not re-render every second.
+  // Time left in the forming bar, in the top right of the plot. It stays off the price axis, where
+  // it would cover the crosshair price. A frame loop keeps it beside the axis as the axis changes
+  // width, and writes to the DOM directly so the pane does not re-render every second.
   const countRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     let frame = 0;
@@ -795,17 +795,16 @@ export function ChartPane(props: Props) {
       const box = countRef.current;
       const chart = chartRef.current;
       const candles = candleRef.current;
-      // The series' own last bar is what its price label shows, so follow that, not props.
+      // The series' own last bar is the one on screen, so follow that, not props.
       const bar = candles?.dataByIndex(Number.MAX_SAFE_INTEGER, MismatchDirection.NearestLeft) as
-        | { time: number; open: number; close: number }
+        | { time: number }
         | null
         | undefined;
       if (!box) return;
       const now = Date.now() / 1000;
       const end = chart && candles && bar ? barCloseAt(props.barSize, bar.time, now, props.ext) : null;
-      const y = end != null && candles && bar ? candles.priceToCoordinate(bar.close) : null;
-      const height = plotRef.current?.clientHeight ?? 0;      const width = chart ? chart.priceScale("right").width() : 0;
-      if (!bar || end == null || y == null || y < 0 || y > height || width <= 0) {
+      const width = chart ? chart.priceScale("right").width() : 0;
+      if (end == null || width <= 0) {
         if (box.style.display !== "none") box.style.display = "none";
         return;
       }
@@ -815,9 +814,7 @@ export function ChartPane(props: Props) {
         shownText = text;
       }
       box.style.display = "";
-      box.style.width = `${width}px`;
-      box.style.transform = `translateY(${Math.round(y + COUNT_GAP)}px)`;
-      box.style.background = bar.close >= bar.open ? C.up : C.down;
+      box.style.right = `${width + COUNT_GAP}px`;
     };
     frame = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(frame);
