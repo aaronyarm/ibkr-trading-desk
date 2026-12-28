@@ -29,8 +29,6 @@ type Overlay = { key: string; label: string; color: string; calc: (bars: Bar[]) 
 export type Goto = { id: number; time: number } | null;
 
 const VOL_MA = 50;
-// Space between the bar countdown and the price axis.
-const COUNT_GAP = 8;
 const DAILY = ["1 day", "1 week", "1 month"];
 const HOLD_MS = 2500;
 // Daily bars are stamped at midnight UTC of their session date.
@@ -783,9 +781,9 @@ export function ChartPane(props: Props) {
     [props.paneId, props.barSize],
   );
 
-  // Time left in the forming bar, in the top right of the plot. It stays off the price axis, where
-  // it would cover the crosshair price. A frame loop keeps it beside the axis as the axis changes
-  // width, and writes to the DOM directly so the pane does not re-render every second.
+  // Time left in the forming bar, in the top left of the plot. On the right it would cover the
+  // crosshair price or the names of the price lines. A frame loop writes to the DOM directly so
+  // the pane does not re-render every second.
   const countRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     let frame = 0;
@@ -803,8 +801,7 @@ export function ChartPane(props: Props) {
       if (!box) return;
       const now = Date.now() / 1000;
       const end = chart && candles && bar ? barCloseAt(props.barSize, bar.time, now, props.ext) : null;
-      const width = chart ? chart.priceScale("right").width() : 0;
-      if (end == null || width <= 0) {
+      if (end == null) {
         if (box.style.display !== "none") box.style.display = "none";
         return;
       }
@@ -814,7 +811,6 @@ export function ChartPane(props: Props) {
         shownText = text;
       }
       box.style.display = "";
-      box.style.right = `${width + COUNT_GAP}px`;
     };
     frame = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(frame);

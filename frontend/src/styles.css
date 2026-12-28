@@ -270,9 +270,9 @@ body.resizing .plot { pointer-events: none; }
 .pane-error { color: var(--down); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .plot-wrap { position: relative; min-height: 0; display: grid; }
 .plot { min-height: 0; }
-/* Time left in the forming bar, in the top right of the plot, clear of the price axis. */
+/* Time left in the forming bar, in the top left of the plot, clear of the price axis and the line names. */
 .bar-countdown {
-  position: absolute; top: 8px; right: 0; padding: 2px 6px; border-radius: 4px;
+  position: absolute; top: 8px; left: 8px; padding: 2px 6px; border-radius: 4px;
   font: 11px/16px Inter, system-ui, sans-serif; font-variant-numeric: tabular-nums; color: var(--muted);
   background: var(--raised); border: 1px solid var(--line-strong); pointer-events: none; z-index: 3;
 }
