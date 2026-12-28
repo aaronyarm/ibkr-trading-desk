@@ -4,6 +4,14 @@ All notable changes to the desk, newest first. Dates are UTC. Each entry links i
 
 Sections: **Added** (new features), **Changed** (behaviour changes), **Fixed** (bugs), **Safety** (order-safety rules), **Ops** (server and deploy).
 
+## 2026-12-28 — Bar countdown moved off the price axis
+
+### Fixed
+
+- **The bar countdown no longer covers the crosshair price.** It moved from under the live price on the price axis to the top right of the chart. It also stays visible when the live price is scrolled out of view.
+
+---
+
 ## 2026-12-27 — Warnings before a second exit, and holdings checked after a reconnect
 
 ### Safety
